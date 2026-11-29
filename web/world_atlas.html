@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>奇點世界｜銀鷗島實況全開大地圖・設計者審閱台</title>
-<link rel="stylesheet" href="/world-atlas.css?v=20261126r2" />
+<link rel="stylesheet" href="/world-atlas.css?v=20261129r22" />
 </head>
 <body>
 <header class="wa-header">
@@ -80,7 +80,7 @@
 
   <main class="wa-center" id="waCenter">
     <div class="wa-scale-bar" id="scaleBar">
-      <button type="button" class="active" data-scale="island">全島無縫水彩 (93格)</button>
+      <button type="button" class="active" data-scale="island">全島 5m 實尺地圖</button>
       <button type="button" data-scale="town:white_gull_harbor">白鷗港</button>
       <button type="button" data-scale="town:gull_tail_port">鷗尾漁港</button>
       <button type="button" data-scale="town:west_strait_ferry">西峽渡口</button>
@@ -99,7 +99,7 @@
     </div>
 
     <div class="wa-map-viewport" id="mapViewport">
-      <canvas id="waCanvas" class="wa-map-canvas" role="img" aria-label="銀鷗島無迷霧全開水彩活態輿圖"></canvas>
+      <div id="wa5mHost" class="wa-map-canvas" role="img" aria-label="銀鷗島無迷霧全開 5m 實尺活態輿圖"></div>
       <div class="wa-svg-host hidden" id="svgHost"></div>
 
       <div class="wa-map-zoom">
@@ -120,8 +120,8 @@
   </aside>
 </div>
 
-<script src="/island-parchment-map.js?v=20261126r8"></script>
-<script src="/world-atlas-panels.js?v=20261126r2"></script>
-<script src="/world-atlas.js?v=20261126r2"></script>
+<script src="/island-5m-engine.js?v=20261129r22"></script>
+<script src="/world-atlas-panels.js?v=20261129r22"></script>
+<script src="/world-atlas.js?v=20261129r22"></script>
 </body>
 </html>

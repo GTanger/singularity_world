@@ -132,14 +132,28 @@ pub fn compose_live_scene_desc(
     }
 
     if !node.indoor {
+        let is_town_street = node.id.starts_with("oi:white_gull_harbor:")
+            || matches!(
+                node.kind.as_str(),
+                "plaza" | "street" | "alley" | "harbor" | "dock" | "market" | "gate" | "town" | "town_square"
+            );
         if clock.is_night && present_count <= 1 {
+            if is_town_street {
+                return format!(
+                    "{base_desc} 夜色深沉（{}），石板街巷空寂少人，唯聞遠處海潮與風聲。",
+                    td.tide_name
+                );
+            }
             return format!(
-                "{base_desc} 夜色深沉（{}），石板街巷空寂少人，唯聞遠處海潮與風聲。",
+                "{base_desc} 夜色深沉（{}），夜風掠過山脊與林梢，四野蟲鳴稀落。",
                 td.tide_name
             );
         }
         if td.weather_zh == "微雨" {
-            return format!("{base_desc} 天空飄著微涼細雨，屋簷滴水落入石縫。");
+            if is_town_street {
+                return format!("{base_desc} 天空飄著微涼細雨，屋簷滴水落入石縫。");
+            }
+            return format!("{base_desc} 天空飄著微涼細雨，草葉與土道泛起濕潤微光。");
         }
     }
 

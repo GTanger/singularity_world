@@ -1,13 +1,17 @@
-// PWA Service Worker（v20261128r11：取消跨區讀秒等待，改以156處真實插值沿途路標＋逐點真座標平滑推進拉出大島尺度）
-const CACHE = 'sw-shell-v20261128r11';
+// PWA Service Worker（v20261129r22：西北順光多樹種手繪樹海、等高光影立體花崗岩山脈、日夜光影燈暈、草皮去磁磚波紋、林緣去直角、野外界石柱與實距路標）
+const CACHE = 'sw-shell-v20261129r22';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261128r11',
-  '/town-basemaps.js?v=20261128r11',
-  '/static-node-map.js?v=20261128r11',
-  '/island-ui.js?v=20261128r11',
-  '/map-stamps.json?v=20261128r8',
+  '/island-ui.css?v=20261129r22',
+  '/town-basemaps.js?v=20261129r22',
+  '/static-node-map.js?v=20261129r22',
+  '/island-5m-engine.js?v=20261129r22',
+  '/island-ui.js?v=20261129r22',
+  '/data/island-5m-world.json?v=20261129r22',
+  '/maps/basemap/manifest.json?v=20261129r22',
+  '/maps/basemap/0/0/0.webp?v=20261129r22',
+  '/maps/tiles5m/terrain_lut.png?v=20261129r22',
   '/icon.svg',
   '/manifest.webmanifest'
 ];

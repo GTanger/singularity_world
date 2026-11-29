@@ -766,9 +766,9 @@ button, input, select {
   font-weight: 600;
 }
 
-/* 桌機右側常駐彩色輿圖側欄 */
+/* 桌機右側常駐 5m×5m 全方塊實尺輿圖側欄 */
 .oi-desktop-aside {
-  flex: 0 0 400px;
+  flex: 0 0 clamp(440px, 50vw, 660px);
   border-left: 1px solid var(--border-line);
   background: var(--bg-surface);
   display: flex;
@@ -1472,11 +1472,12 @@ button, input, select {
 /* 室內單行出門條（進入屋舍／酒館／店鋪時收合底部地圖，將視口空間還給對話與實物） */
 .oi-indoor-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 6px 10px;
+  padding: 8px 10px;
   border-radius: 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-line);
@@ -1533,6 +1534,8 @@ button, input, select {
 }
 
 .oi-desktop-aside.is-indoor-collapsed {
+  flex: 0 0 320px;
+  min-width: 260px;
   justify-content: flex-start;
 }
 
@@ -1766,4 +1769,128 @@ button, input, select {
   .oi-origin-grid {
     grid-template-columns: 1fr;
   }
+}
+
+/* ═══ 5m×5m 全方塊實尺輿圖引擎（主介面嵌入式與全螢幕共用） ═══ */
+.m5-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #619eac;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m5-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+
+.m5-canvas:active {
+  cursor: grabbing;
+}
+
+.m5-top-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
+  display: flex;
+  gap: 5px;
+}
+
+.oi-map-modal .m5-top-controls {
+  top: 12px;
+  right: 12px;
+}
+
+.oi-map-modal .oi-map-tabs {
+  display: none;
+}
+
+.m5-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.82;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.72));
+  transition: transform 0.12s ease, opacity 0.12s ease, filter 0.12s ease;
+}
+
+.m5-pill:hover {
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+.m5-pill.active {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(255, 220, 140, 0.85)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.78));
+}
+
+.m5-door-prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(24, 20, 16, 0.92);
+  border: 1px solid rgba(232, 168, 86, 0.72);
+  border-radius: 999px;
+  padding: 6px 14px;
+  color: #fff3dd;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+
+.m5-door-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(232, 168, 86, 0.24);
+  border: 1px solid rgba(232, 168, 86, 0.55);
+  color: #ffdca4;
+}
+
+.m5-scale {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(18, 24, 32, 0.72);
+  color: #f3ece0;
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.m5-scale-bar {
+  display: inline-block;
+  height: 5px;
+  border: 1.5px solid #f3ece0;
+  border-top: none;
 }

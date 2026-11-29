@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<title>銀鷗島 5m×5m 實尺全幅輿圖｜奇點世界</title>
+<link rel="stylesheet" href="/island-ui.css?v=20261129r22" />
+<style>
+  :root {
+    --panel: rgba(18, 22, 28, 0.84);
+    --panel-border: rgba(235, 224, 200, 0.22);
+    --text: #f3ece0;
+    --muted: #c2b7a3;
+    --accent: #e09a48;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #121820; color: var(--text);
+    font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif;
+  }
+  #stageHost {
+    position: fixed; inset: 0; width: 100%; height: 100%;
+  }
+  /* Give engine's built-in 🗺️/📍 buttons breathing room below the top-right jump bar */
+  #stageHost .m5-top-controls {
+    top: 58px;
+    right: 12px;
+  }
+  .hud-tl {
+    position: fixed; top: 12px; left: 12px; z-index: 20;
+    pointer-events: none; max-width: min(320px, calc(100vw - 24px));
+  }
+  .hud-tr {
+    position: fixed; top: 12px; right: 12px; z-index: 20;
+    display: flex; align-items: center; gap: 6px;
+    max-width: calc(100vw - 24px);
+  }
+  .hud-card {
+    pointer-events: auto;
+    background: var(--panel);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 7px 11px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.36);
+  }
+  .loc-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .loc-name { font-size: 14px; font-weight: 700; letter-spacing: 0.02em; }
+  .loc-tag {
+    font-size: 11px; color: #f6d5a3;
+    background: rgba(224, 154, 72, 0.2);
+    border: 1px solid rgba(224, 154, 72, 0.42);
+    padding: 1px 7px; border-radius: 999px;
+  }
+  .loc-meta {
+    margin-top: 3px; font-size: 11px; color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: flex; gap: 9px; flex-wrap: wrap;
+  }
+  .jump-bar {
+    display: flex; align-items: center; gap: 6px;
+    background: var(--panel);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 5px 8px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.36);
+  }
+  .jump-select {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    border: 1px solid rgba(235, 224, 200, 0.2);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font: inherit; font-size: 12px;
+    max-width: 240px;
+    cursor: pointer;
+  }
+  .jump-select option { background: #191f28; color: #f3ece0; }
+  .hud-link {
+    display: inline-flex; align-items: center; gap: 4px;
+    text-decoration: none; color: #ffe3ba;
+    background: rgba(224, 154, 72, 0.18);
+    border: 1px solid rgba(224, 154, 72, 0.45);
+    border-radius: 8px; padding: 5px 9px;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .hud-link:hover { background: rgba(224, 154, 72, 0.32); }
+  .prop-card {
+    position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%);
+    z-index: 25; max-width: min(440px, calc(100vw - 24px));
+    background: rgba(20, 18, 16, 0.94);
+    border: 1px solid rgba(232, 184, 108, 0.55);
+    border-radius: 14px; padding: 12px 15px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+  }
+  .prop-card[hidden] { display: none; }
+  .prop-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .prop-title { font-size: 15px; font-weight: 700; color: #fff2d6; }
+  .prop-kind { font-size: 11px; color: #e2b874; }
+  .prop-close {
+    appearance: none; border: none; background: transparent; color: #d8ccb8;
+    font-size: 18px; line-height: 1; cursor: pointer; padding: 2px 6px;
+  }
+  .prop-desc { margin: 0; font-size: 13px; line-height: 1.6; color: #ebe2d2; }
+  @media (max-width: 700px) {
+    .hud-tl { display: none; }
+    .hud-tr { left: 8px; right: 8px; justify-content: space-between; }
+    .jump-select { max-width: 62vw; }
+  }
+</style>
+</head>
+<body>
+<div id="stageHost"></div>
+
+<div class="hud-tl">
+  <div class="hud-card">
+    <div class="loc-row">
+      <span class="loc-name" id="locName">白鷗港</span>
+      <span class="loc-tag" id="locTerrain">載入中…</span>
+    </div>
+    <div class="loc-meta">
+      <span id="coordTile">格 (0, 0)</span>
+      <span id="zoomReadout">160px/格</span>
+      <span id="verReadout">v20261129r22</span>
+    </div>
+  </div>
+</div>
+
+<div class="hud-tr">
+  <div class="jump-bar">
+    <select class="jump-select" id="jumpSelect" aria-label="快速前往地景">
+      <option value="white_gull_harbor">⚓ 白鷗港（暖沙港城・河橋・碼頭）</option>
+      <option value="__mountain_pass">⛰️ 博昂林谷・山脊界石柱（三層山脈）</option>
+      <option value="greypine_post">🌲 灰松林驛（密林樹海與官道）</option>
+      <option value="gull_tail_port">⚓ 鷗尾漁港（南方城牆港）</option>
+      <option value="west_strait_ferry">⛵ 西峽渡口（西岸海峽港）</option>
+      <option value="north_cape_beacon">🗼 北岬燈塔（最北岬角）</option>
+      <option value="__river_bridge">🌉 澤昂河・白鷗港石橋</option>
+      <option value="__farm_fence">🌾 白鷗港城外圍欄麥田</option>
+      <option value="__beach">🏖️ 白鷗港東岸沙灘碼頭</option>
+    </select>
+    <a class="hud-link" href="/">返回遊戲</a>
+  </div>
+</div>
+
+<div class="prop-card" id="propCard" hidden>
+  <div class="prop-head">
+    <div>
+      <div class="prop-title" id="propTitle">地景物件</div>
+      <div class="prop-kind" id="propKind"></div>
+    </div>
+    <button type="button" class="prop-close" id="propClose" aria-label="關閉">×</button>
+  </div>
+  <p class="prop-desc" id="propDesc"></p>
+</div>
+
+<script src="/island-5m-engine.js?v=20261129r22"></script>
+<script>
+(function () {
+  'use strict';
+
+  var host = document.getElementById('stageHost');
+  var jumpSelect = document.getElementById('jumpSelect');
+  var locNameEl = document.getElementById('locName');
+  var locTerrainEl = document.getElementById('locTerrain');
+  var coordTileEl = document.getElementById('coordTile');
+  var zoomReadoutEl = document.getElementById('zoomReadout');
+  var verReadoutEl = document.getElementById('verReadout');
+  var propCard = document.getElementById('propCard');
+  var propTitle = document.getElementById('propTitle');
+  var propKind = document.getElementById('propKind');
+  var propDesc = document.getElementById('propDesc');
+  var propClose = document.getElementById('propClose');
+
+  if (window.Island5mEngine && window.Island5mEngine.VERSION) {
+    verReadoutEl.textContent = 'v' + window.Island5mEngine.VERSION;
+  }
+
+  propClose.addEventListener('click', function () { propCard.hidden = true; });
+
+  var inst = window.Island5mEngine.mount(host, {
+    isModal: false,
+    startOverview: false,
+    onInspectProp: function (prop) {
+      if (!prop) return;
+      propTitle.textContent = prop.label || '地景物件';
+      propKind.textContent = prop.kindLabel || prop.kind || '';
+      propDesc.textContent = prop.desc || '立於銀鷗島 5m 實尺地貌上的實體地景。';
+      propCard.hidden = false;
+    }
+  });
+  window.__island5mInst = inst;
+
+  var GROUND_NAMES = {
+    0: '深海', 1: '淺海', 2: '海岸暖沙', 3: '開闊草地',
+    4: '石板廣場', 5: '麥田農地', 6: '深林樹海', 7: '岩崖坡地', 8: '峻嶺山脈'
+  };
+
+  function jumpToKey(key) {
+    propCard.hidden = true;
+    var world = window.Island5mEngine.getWorld();
+    if (!world || !Array.isArray(world.towns)) return;
+    var wgh = world.towns.find(function (t) { return t.slug === 'white_gull_harbor'; });
+    if (key === '__mountain_pass') {
+      locNameEl.textContent = '博昂林谷・山脊界石柱';
+      inst.jumpTo(25075.4, 17865.5, 75, '山脊界石柱');
+      return;
+    }
+    if (key === '__river_bridge' && wgh) {
+      locNameEl.textContent = '澤昂河・白鷗港石橋';
+      inst.jumpTo(wgh.tile[0], wgh.tile[1] + 5.5, 140, '澤昂河石橋');
+      return;
+    }
+    if (key === '__farm_fence' && wgh) {
+      locNameEl.textContent = '白鷗港城外圍欄麥田';
+      inst.jumpTo(wgh.tile[0] - 19, wgh.tile[1] - 6, 120, '城外麥田');
+      return;
+    }
+    if (key === '__beach' && wgh) {
+      locNameEl.textContent = '白鷗港東岸沙灘碼頭';
+      inst.jumpTo(wgh.tile[0] + 10.5, wgh.tile[1] + 1.5, 120, '東岸碼頭');
+      return;
+    }
+    var town = world.towns.find(function (t) { return t.slug === key; });
+    if (town && Array.isArray(town.tile)) {
+      locNameEl.textContent = town.name || key;
+      inst.jumpTo(town.tile[0] + 0.5, town.tile[1] + 0.5, 110, town.name || key);
+    }
+  }
+
+  jumpSelect.addEventListener('change', function () {
+    jumpToKey(jumpSelect.value);
+  });
+
+  // Sync live player position if user is logged in, otherwise start cleanly at White Gull Harbor
+  window.Island5mEngine.ensureLoaded().then(function () {
+    fetch('/api/island/state', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (st) {
+        if (st && st.view && st.view.scene) {
+          inst.updateView(st.view);
+          if (st.view.scene.name) locNameEl.textContent = st.view.scene.name;
+        }
+      })
+      .catch(function () {});
+  });
+
+  setInterval(function () {
+    var c = inst.getCamera();
+    if (!c || !c.ready) return;
+    coordTileEl.textContent = '格 (' + Math.floor(c.playerX) + ', ' + Math.floor(c.playerY) + ')';
+    zoomReadoutEl.textContent = (c.tilePx >= 10 ? Math.round(c.tilePx) : c.tilePx.toFixed(2)) + 'px/格';
+    if (c.tile) {
+      var ov = c.tile.ov || 0;
+      var tName = (ov & 32) ? '木棧碼頭'
+        : (ov & 64) ? '石拱橋'
+        : (ov & 2) ? '石板大道'
+        : (ov & 4) ? '驛道土路'
+        : (GROUND_NAMES[c.tile.g] || '銀鷗島');
+      locTerrainEl.textContent = tName;
+    }
+  }, 200);
+})();
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-/* 奇點世界｜銀鷗島實況全開大地圖・無迷霧水彩活輿圖總控台 */
+/* 奇點世界｜銀鷗島實況全開大地圖・共用 5m 實尺引擎活態總控台（v20261129r15） */
 (function () {
   'use strict';
 
@@ -19,13 +19,14 @@
     selectedCellId: 4616,
     selectedActorId: '',
     nodeDetail: null,
-    gridCam: { cx: 430, cy: 465, pxPerTile: 0.72 },
     svgCam: { cx: 450, cy: 450, w: 940, h: 940 },
     defaultSvgCam: { cx: 450, cy: 450, w: 940, h: 940 },
     drag: { active: false, moved: false, sx: 0, sy: 0, scx: 0, scy: 0 },
-    poiTargets: [],
-    overlayHits: []
+    overlayHits: [],
+    lastLegendClose: null
   };
+
+  var atlas5m = null;
 
   function byId(id) { return document.getElementById(id); }
 
@@ -58,7 +59,10 @@
       b.classList.toggle('active', b.getAttribute('data-mpane') === pane);
     });
     if (pane === 'map') {
-      requestAnimationFrame(renderMapStage);
+      requestAnimationFrame(function () {
+        if (atlas5m && !isDungeonScale(state.scale)) atlas5m.resize();
+        renderMapStage();
+      });
     }
   }
 
@@ -80,25 +84,663 @@
     return null;
   }
 
-  function fitIslandGridCamera() {
-    var vp = byId('mapViewport');
+  function subGridToAz(gx, gy, sub) {
+    return [sub.wx0 + gx / sub.scale, sub.wy0 + gy / sub.scale];
+  }
+
+  function subGridTo5mTile(gx, gy, sub) {
+    if (!window.Island5mEngine || !sub) return null;
+    return window.Island5mEngine.azToTile(subGridToAz(gx, gy, sub));
+  }
+
+  function cellTo5mTile(cid, sub) {
+    if (!window.Island5mEngine || !sub || !sub.cell_grid_centers) return null;
+    var pt = sub.cell_grid_centers[String(cid)];
+    return pt ? subGridTo5mTile(pt[0], pt[1], sub) : null;
+  }
+
+  var townHouseBindingCache = {};
+
+  function getTownHouseBinding(slug, sub) {
+    if (townHouseBindingCache[slug]) return townHouseBindingCache[slug];
+    var map = {};
+    if (!window.Island5mEngine || !window.Island5mEngine.getTownBlueprint || !sub || !sub.node_anchors) {
+      return map;
+    }
+    var bp = window.Island5mEngine.getTownBlueprint(slug);
+    var houses = (bp && Array.isArray(bp.houses)) ? bp.houses.slice() : [];
+    if (!houses.length) return map;
+
+    var prefix = 'oi:' + slug + ':';
+    var houseNids = Object.keys(sub.node_anchors).filter(function (nid) {
+      if (nid.indexOf(prefix) !== 0) return false;
+      var parts = nid.split(':');
+      return parts.length >= 4 && /^h\d+$/.test(parts[3]);
+    }).sort();
+
+    var used = new Uint8Array(houses.length);
+    var tCenter = townTileFromEngine(slug);
+    var plazaAnc = sub.node_anchors['oi:' + slug + ':plaza'] || sub.node_anchors['oi:' + slug + ':yard'];
+
+    houseNids.forEach(function (nid) {
+      var parts = nid.split(':');
+      var laneNid = parts.slice(0, 3).join(':');
+      var target = null;
+      if (slug === 'white_gull_harbor') {
+        target = window.Island5mEngine.resolveNodeAnchor(laneNid, null);
+      } else if (tCenter) {
+        var lanc = sub.node_anchors[laneNid] || sub.node_anchors[nid];
+        if (lanc && plazaAnc) {
+          target = [
+            tCenter[0] + Math.max(-11, Math.min(11, (lanc[0] - plazaAnc[0]) * 0.55)),
+            tCenter[1] + Math.max(-9, Math.min(9, (lanc[1] - plazaAnc[1]) * 0.55))
+          ];
+        } else {
+          target = tCenter;
+        }
+      }
+      if (!target) return;
+      var bestIdx = -1, bestD = Infinity;
+      for (var i = 0; i < houses.length; i++) {
+        if (used[i]) continue;
+        var h = houses[i];
+        var d = Math.hypot((h.tx + 0.5) - target[0], (h.ty + 0.5) - target[1]);
+        if (d < bestD) { bestD = d; bestIdx = i; }
+      }
+      if (bestIdx >= 0) {
+        used[bestIdx] = 1;
+        map[nid] = [houses[bestIdx].tx + 0.5, houses[bestIdx].ty + 0.5];
+      }
+    });
+
+    townHouseBindingCache[slug] = map;
+    return map;
+  }
+
+  function nodeTo5mTile(nid, sub) {
+    if (!window.Island5mEngine || !nid) return null;
+    var pt = sub && sub.node_anchors && sub.node_anchors[nid];
+    var az = pt ? subGridToAz(pt[0], pt[1], sub) : null;
+
+    // 1. 白鷗港所有街巷、商鋪與 :h1..h10 民宅 1 對 1 精準綁定真實屋頂座標（零空地漂浮、零紅點重疊！）
+    if (nid.indexOf('oi:white_gull_harbor:') === 0) {
+      var partsW = nid.split(':');
+      if (partsW.length >= 4 && /^h\d+$/.test(partsW[3])) {
+        var hMapW = getTownHouseBinding('white_gull_harbor', sub);
+        if (hMapW[nid]) return hMapW[nid];
+      }
+      return window.Island5mEngine.resolveNodeAnchor(nid, az);
+    }
+
+    // 2. 其他四大城鎮：市集廣場直接對齊 5m 十字路口，:hN 民宅 1 對 1 綁定真實屋頂座標
+    var townMatch = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon):(.+)$/.exec(nid);
+    if (townMatch) {
+      var tSlug = townMatch[1];
+      var subKey = townMatch[2];
+      var partsT = nid.split(':');
+      if (partsT.length >= 4 && /^h\d+$/.test(partsT[3])) {
+        var hMapT = getTownHouseBinding(tSlug, sub);
+        if (hMapT[nid]) return hMapT[nid];
+      }
+      var tCenter = townTileFromEngine(tSlug);
+      if (tCenter) {
+        if (subKey === 'plaza' || subKey === 'yard') return tCenter;
+        var plazaAnc = sub && sub.node_anchors && (sub.node_anchors['oi:' + tSlug + ':plaza'] || sub.node_anchors['oi:' + tSlug + ':yard']);
+        if (pt && plazaAnc) {
+          var dgx = pt[0] - plazaAnc[0];
+          var dgy = pt[1] - plazaAnc[1];
+          var ox = Math.max(-11, Math.min(11, dgx * 0.55));
+          var oy = Math.max(-9, Math.min(9, dgy * 0.55));
+          return [tCenter[0] + ox, tCenter[1] + oy];
+        }
+        return tCenter;
+      }
+    }
+
+    if (az) return window.Island5mEngine.azToTile(az);
+    return null;
+  }
+
+  function townTileFromEngine(slug) {
+    var world = window.Island5mEngine && window.Island5mEngine.getWorld && window.Island5mEngine.getWorld();
+    if (!world || !Array.isArray(world.towns)) return null;
+    for (var i = 0; i < world.towns.length; i++) {
+      if (world.towns[i].slug === slug && Array.isArray(world.towns[i].tile)) {
+        return [world.towns[i].tile[0] + 0.5, world.towns[i].tile[1] + 0.5];
+      }
+    }
+    return null;
+  }
+
+  function updateLegend(isClose) {
+    var leg = byId('mapLegend');
+    if (!leg || isDungeonScale(state.scale)) return;
+    if (state.lastLegendClose === isClose) return;
+    state.lastLegendClose = isClose;
+    leg.innerHTML = isClose
+      ? '<span>🔴 巷弄／商鋪節點（數字＝在場人數）</span><span>🟡 待售空屋</span><span>🟢 新起宅邸</span><span>🟣 流寇佔屋</span><span>🪨 傾頹</span>'
+      : '<span>🗺️ 5m 實尺銀鷗島（共用主遊戲即時引擎）</span><span>⛺ 紅框＝灰耳營寨</span><span>⛩ 封村遺址</span><span>🐎/⛵ 11 具即時車船</span>';
+  }
+
+  function drawAtlas5mOverlays(ctx, viewW, viewH, cam, h) {
+    if (!state.snap || !state.snap.map || !state.snap.map.substrate) return;
+    var sub = state.snap.map.substrate;
+    var m = state.snap.map || {};
+    var ns = state.snap.node_summary || {};
+    var lw = (state.snap.autonomy_pulse && state.snap.autonomy_pulse.live_world) || {};
+    var isNight = document.body.classList.contains('night');
+    var hits = [];
+    var tilePx = cam.tilePx;
+    var isClose = tilePx >= 24.0;
+    var isMidZoom = tilePx >= 3.0 && !isClose;
+
+    updateLegend(isClose || isMidZoom);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // 1. 選中節點或地塊的即時紅圈定標光環（若該點有人在場，同步標出人數）
+    var selTile = nodeTo5mTile(state.selectedNodeId, sub) || cellTo5mTile(state.selectedCellId, sub);
+    var selInfo = state.selectedNodeId ? ns[state.selectedNodeId] : null;
+    if (selTile) {
+      var sp = h.w2s(selTile[0], selTile[1]);
+      if (sp[0] >= -40 && sp[0] <= viewW + 40 && sp[1] >= -40 && sp[1] <= viewH + 40) {
+        var pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
+        var selOcc = (selInfo && selInfo.occupant_count) || 0;
+        var coreR = selOcc > 0 ? 10.0 : 6.0;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sp[0], sp[1], coreR + 7 + pulse * 5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(201, 56, 36, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 210, 120, 0.94)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(sp[0], sp[1], coreR, 0, Math.PI * 2);
+        ctx.fillStyle = '#c93824';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+        if (selOcc > 0) {
+          ctx.font = '700 10px sans-serif';
+          ctx.fillStyle = '#fffaf2';
+          ctx.fillText(String(selOcc), sp[0], sp[1] + 0.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // 預先保留五大城鎮名稱標籤區（避免全島鳥瞰人數徽記與車船圖標遮住白鷗港／鷗尾漁港／西峽渡口／灰松林驛／北岬燈塔！）
+    var majorLabelBoxes = [];
+    if (!isClose && !isMidZoom && window.Island5mEngine && window.Island5mEngine.getWorld) {
+      var wData = window.Island5mEngine.getWorld();
+      ((wData && wData.towns) || []).forEach(function (tw) {
+        if (!tw.major || !Array.isArray(tw.tile)) return;
+        var tp = h.w2s(tw.tile[0], tw.tile[1]);
+        if (tp[0] < -80 || tp[0] > viewW + 80 || tp[1] < -30 || tp[1] > viewH + 30) return;
+        majorLabelBoxes.push([tp[0] - 8, tp[1] - 12, tp[0] + 74, tp[1] + 12]);
+      });
+    }
+
+    // 2a. 中景縮放（3px–24px）：把 :h1..h10 民宅彙總到所屬街巷，並以 24px 空間聚類徹底消除「紅點糖葫蘆」重疊！
+    if (state.showOcc && isMidZoom && sub.node_anchors) {
+      var anchorsMid = sub.node_anchors;
+      var rolled = {};
+      Object.keys(anchorsMid).forEach(function (nid) {
+        if (nid.indexOf('oi:dng_') === 0) return;
+        var info = ns[nid];
+        if (!info) return;
+        var isSel = state.selectedNodeId === nid;
+        var occ = info.occupant_count || 0;
+        if (occ <= 0 && !isSel) return;
+        // Roll up :hN house nodes onto their parent lane so mid-zoom stays super clean & readable!
+        var keyNid = nid;
+        var parts = nid.split(':');
+        if (parts.length >= 4 && /^h\d+$/.test(parts[3]) && !isSel) {
+          keyNid = parts.slice(0, 3).join(':');
+        }
+        var nt = nodeTo5mTile(keyNid, sub) || nodeTo5mTile(nid, sub);
+        if (!nt) return;
+        var sc = h.w2s(nt[0], nt[1]);
+        if (sc[0] < -24 || sc[0] > viewW + 24 || sc[1] < -24 || sc[1] > viewH + 24) return;
+        if (!rolled[keyNid]) {
+          rolled[keyNid] = {
+            nid: keyNid,
+            cellId: info.cell_id || 0,
+            x: sc[0],
+            y: sc[1],
+            occ: 0,
+            isSel: false,
+            hasSquatter: false,
+            isShop: info.kind === 'shop'
+          };
+        }
+        rolled[keyNid].occ += occ;
+        if (isSel) rolled[keyNid].isSel = true;
+        if (info.has_squatter) rolled[keyNid].hasSquatter = true;
+      });
+
+      // Greedy 24px screen-space clustering + pairwise/beacon repulsion so NO two pills EVER touch or crowd the selected beacon!
+      var items = Object.keys(rolled).map(function (k) { return rolled[k]; });
+      items.sort(function (a, b) { return (b.isSel ? 1 : 0) - (a.isSel ? 1 : 0) || b.occ - a.occ; });
+      var clusters = [];
+      var selPt = null;
+      items.forEach(function (it) {
+        if (it.isSel) {
+          selPt = { x: it.x, y: it.y };
+          clusters.push(it);
+          return;
+        }
+        var merged = false;
+        for (var ci = 0; ci < clusters.length; ci++) {
+          var cl = clusters[ci];
+          if (!cl.isSel && Math.hypot(cl.x - it.x, cl.y - it.y) < 25) {
+            var tot = cl.occ + it.occ;
+            if (tot > 0) {
+              cl.x = (cl.x * cl.occ + it.x * it.occ) / tot;
+              cl.y = (cl.y * cl.occ + it.y * it.occ) / tot;
+            }
+            cl.occ = tot;
+            if (it.hasSquatter) cl.hasSquatter = true;
+            merged = true;
+            break;
+          }
+        }
+        if (!merged) clusters.push(it);
+      });
+
+      // 3-pass gentle repulsion keeping every pill >= 31px clear of the pulsing selected beacon & >= 24px clear of neighbor pills
+      for (var rep = 0; rep < 3; rep++) {
+        for (var ai = 0; ai < clusters.length; ai++) {
+          var a = clusters[ai];
+          if (a.isSel) continue;
+          if (selPt) {
+            var sdx = a.x - selPt.x, sdy = a.y - selPt.y;
+            var sd = Math.hypot(sdx, sdy);
+            if (sd < 31) {
+              var ang = sd > 0.5 ? Math.atan2(sdy, sdx) : (ai * 1.15 - 0.6);
+              a.x = selPt.x + Math.cos(ang) * 31;
+              a.y = selPt.y + Math.sin(ang) * 31;
+            }
+          }
+          for (var bi = ai + 1; bi < clusters.length; bi++) {
+            var b = clusters[bi];
+            if (b.isSel) continue;
+            var pdx = b.x - a.x, pdy = b.y - a.y;
+            var pd = Math.hypot(pdx, pdy);
+            if (pd < 24) {
+              var pang = pd > 0.5 ? Math.atan2(pdy, pdx) : ((ai + bi) * 0.9);
+              var push = (24 - pd) * 0.55;
+              a.x -= Math.cos(pang) * push;
+              a.y -= Math.sin(pang) * push;
+              b.x += Math.cos(pang) * push;
+              b.y += Math.sin(pang) * push;
+            }
+          }
+        }
+      }
+
+      var drawnMidBoxes = [];
+      if (selPt) drawnMidBoxes.push([selPt.x - 18, selPt.y - 18, selPt.x + 18, selPt.y + 18]);
+
+      clusters.forEach(function (cl) {
+        if (cl.occ <= 0 && !cl.isSel) return;
+        var txt = String(cl.occ);
+        var bw = Math.max(18, txt.length * 6.8 + 9);
+        var bh = 16;
+        // Selected node is already drawn as the prominent pulsing beacon above — skip duplicate pill box
+        if (!cl.isSel) {
+          ctx.fillStyle = cl.hasSquatter ? '#7a3b6e'
+            : (cl.isShop ? '#9e4725' : '#8b3a1e');
+          ctx.strokeStyle = '#fdf8ee';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(cl.x - bw * 0.5, cl.y - bh * 0.5, bw, bh, 8);
+          else ctx.rect(cl.x - bw * 0.5, cl.y - bh * 0.5, bw, bh);
+          ctx.fill();
+          ctx.stroke();
+          if (cl.occ > 0) {
+            ctx.font = '700 9.5px sans-serif';
+            ctx.fillStyle = '#fffaf2';
+            ctx.fillText(txt, cl.x, cl.y + 0.5);
+          }
+          drawnMidBoxes.push([cl.x - bw * 0.5 - 2, cl.y - bh * 0.5 - 2, cl.x + bw * 0.5 + 2, cl.y + bh * 0.5 + 2]);
+        }
+        hits.push({ x0: cl.x - bw * 0.5 - 3, y0: cl.y - bh * 0.5 - 3, x1: cl.x + bw * 0.5 + 3, y1: cl.y + bh * 0.5 + 3, nodeId: cl.nid, cellId: cl.cellId });
+      });
+      state._drawnMidBoxes = drawnMidBoxes;
+    } else if (state.showOcc && isClose && sub.node_anchors) {
+      // 2b. 放大街廓視角（>= 24px）：展開每一條街巷、商鋪與 :h1..h10 獨立屋宅狀態點
+      var anchors = sub.node_anchors;
+      Object.keys(anchors).forEach(function (nid) {
+        if (nid.indexOf('oi:dng_') === 0) return;
+        var info = ns[nid];
+        if (!info) return;
+        var isSel = state.selectedNodeId === nid;
+        var nt = nodeTo5mTile(nid, sub);
+        if (!nt) return;
+        var s = h.w2s(nt[0], nt[1]);
+        if (s[0] < -24 || s[0] > viewW + 24 || s[1] < -24 || s[1] > viewH + 24) return;
+
+        var isHouse = nid.indexOf(':h') > 0 || info.kind === 'homestead';
+        var r = isSel ? 10.0 : (info.occupant_count >= 10 ? 9.5 : (info.occupant_count > 0 ? 8.0 : (isHouse ? 5.8 : (info.kind === 'shop' ? 6.2 : 5.0))));
+        var fill = info.has_squatter ? '#7a3b6e'
+          : info.ruined_house ? '#6e655f'
+          : info.vacant_for_sale ? '#e0ab38'
+          : info.built_homestead ? '#2d8a6b'
+          : isSel ? '#c93824'
+          : info.kind === 'shop' ? '#9e4725'
+          : isHouse ? '#b85335'
+          : '#584b3c';
+
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = isSel ? '#ffffff' : (isNight ? '#10151f' : '#fdf8ee');
+        ctx.lineWidth = isSel ? 2.4 : 1.4;
+        ctx.beginPath();
+        ctx.arc(s[0], s[1], r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        if (info.occupant_count > 0) {
+          ctx.font = '700 9.5px sans-serif';
+          ctx.fillStyle = '#fffaf2';
+          ctx.fillText(String(info.occupant_count), s[0], s[1] + 0.5);
+        }
+        var hitR = Math.max(12, r + 4);
+        hits.push({ x0: s[0] - hitR, y0: s[1] - hitR, x1: s[0] + hitR, y1: s[1] + hitR, nodeId: nid, cellId: info.cell_id || 0 });
+      });
+    } else if (!isClose && !isMidZoom && sub.cell_grid_centers) {
+      // 3. 鳥瞰／中景視角：地塊聚落、營寨、封村與即時人數徽記
+      var boxHits = majorLabelBoxes.slice();
+      var boxOverlaps = function (x0, y0, x1, y1) {
+        for (var bi = 0; bi < boxHits.length; bi++) {
+          var b = boxHits[bi];
+          if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) return true;
+        }
+        return false;
+      };
+
+      // 先繪製鄉野聚落／封村／灰耳營寨圖標（showUnbuilt）
+      if (state.showUnbuilt) {
+        (m.cells || []).forEach(function (c) {
+          if (c.kind !== 'rural_settlement' && c.kind !== 'plague_ruin') return;
+          var ct = cellTo5mTile(c.cell_id, sub);
+          if (!ct) return;
+          var sc = h.w2s(ct[0], ct[1]);
+          if (sc[0] < -24 || sc[0] > viewW + 24 || sc[1] < -24 || sc[1] > viewH + 24) return;
+          var isRuin = c.kind === 'plague_ruin';
+          ctx.fillStyle = isRuin ? 'rgba(92, 42, 42, 0.88)' : 'rgba(54, 44, 32, 0.82)';
+          ctx.strokeStyle = isRuin ? '#f2a699' : '#e8d5b0';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.arc(sc[0], sc[1], 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = '10px sans-serif';
+          ctx.fillStyle = '#fffaf0';
+          ctx.fillText(isRuin ? '⛩' : '🏘', sc[0], sc[1] + 0.5);
+          hits.push({ x0: sc[0] - 9, y0: sc[1] - 9, x1: sc[0] + 9, y1: sc[1] + 9, cellId: c.cell_id });
+        });
+
+        var bands = (lw.wilds && lw.wilds.bands) || [];
+        bands.forEach(function (bd) {
+          var bt = nodeTo5mTile('oi:cell' + bd.cell_id + ':camp', sub) || cellTo5mTile(bd.cell_id, sub);
+          if (!bt) return;
+          var sc = h.w2s(bt[0], bt[1]);
+          if (sc[0] < -24 || sc[0] > viewW + 24 || sc[1] < -24 || sc[1] > viewH + 24) return;
+          var bSlots = [[0, 0], [0, -18], [0, 18], [-18, 0], [18, 0], [0, -32], [0, 32]];
+          for (var bsi = 0; bsi < bSlots.length; bsi++) {
+            var bxC = sc[0] + bSlots[bsi][0], byC = sc[1] + bSlots[bsi][1];
+            if (!boxOverlaps(bxC - 9, byC - 9, bxC + 9, byC + 9)) {
+              sc = [bxC, byC];
+              break;
+            }
+          }
+          ctx.fillStyle = 'rgba(138, 37, 27, 0.90)';
+          ctx.strokeStyle = '#ffd27d';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(sc[0] - 8, sc[1] - 8, 16, 16, 4);
+          else ctx.rect(sc[0] - 8, sc[1] - 8, 16, 16);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = '10px sans-serif';
+          ctx.fillStyle = '#fffaf0';
+          ctx.fillText('⛺', sc[0], sc[1] + 0.5);
+          boxHits.push([sc[0] - 9, sc[1] - 9, sc[0] + 9, sc[1] + 9]);
+          hits.push({ x0: sc[0] - 10, y0: sc[1] - 10, x1: sc[0] + 10, y1: sc[1] + 10, nodeId: 'oi:cell' + bd.cell_id + ':camp', cellId: bd.cell_id });
+        });
+      }
+
+      // 全島在場人數徽記（showOcc）
+      if (state.showOcc) {
+        (m.cells || []).forEach(function (c) {
+          if (!c.resident_count || c.resident_count <= 0) return;
+          var ct = cellTo5mTile(c.cell_id, sub);
+          if (!ct) return;
+          var sc = h.w2s(ct[0], ct[1]);
+          var txt = String(c.resident_count);
+          var bw = Math.max(17, txt.length * 6.8 + 8);
+          var bh = 15;
+          var pillSlots = [[0, -18], [0, 18], [-22, -16], [-22, 16], [0, -32], [0, 32], [-28, 0]];
+          var sx = sc[0], sy = sc[1] - 18;
+          for (var psi = 0; psi < pillSlots.length; psi++) {
+            var cxP = sc[0] + pillSlots[psi][0], cyP = sc[1] + pillSlots[psi][1];
+            if (!boxOverlaps(cxP - bw / 2, cyP - bh / 2, cxP + bw / 2, cyP + bh / 2)) {
+              sx = cxP; sy = cyP;
+              break;
+            }
+          }
+          if (sx < 8 || sx > viewW - 8 || sy < 8 || sy > viewH - 8) return;
+          ctx.fillStyle = c.kind === 'settlement' ? '#8b3a1e' : 'rgba(92, 54, 30, 0.92)';
+          ctx.strokeStyle = '#fdf8ee';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(sx - bw / 2, sy - bh / 2, bw, bh, 7.5);
+          else ctx.rect(sx - bw / 2, sy - bh / 2, bw, bh);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = '700 9.5px sans-serif';
+          ctx.fillStyle = '#fffaf2';
+          ctx.fillText(txt, sx, sy + 0.5);
+          boxHits.push([sx - bw / 2, sy - bh / 2, sx + bw / 2, sy + bh / 2]);
+          hits.push({ x0: sx - bw / 2 - 2, y0: sy - bh / 2 - 2, x1: sx + bw / 2 + 2, y1: sy + bh / 2 + 2, cellId: c.cell_id });
+        });
+      }
+    }
+
+    // 4. 實體車船（11 具）與動態危機標記（斷橋／佔屋／異變首領）
+    if (state.showUnbuilt) {
+      var vehBoxes = majorLabelBoxes.slice();
+      (m.transit_vehicles || []).forEach(function (v, vi) {
+        var vt = (Array.isArray(v.pos) && v.pos.length >= 2)
+          ? window.Island5mEngine.azToTile(v.pos)
+          : (v.gx != null && v.gy != null ? subGridTo5mTile(v.gx, v.gy, sub) : null);
+        if (!vt) return;
+        var baseS = h.w2s(vt[0], vt[1]);
+        var s = [baseS[0] + ((vi % 3) - 1) * 14, baseS[1] + (v.mode === 'barge' ? 18 : -18)];
+        var vSlots = [
+          [0, 0], [-20, 0], [0, 22], [0, -22], [-24, 22], [-24, -22], [24, 22], [24, -22], [0, 40], [0, -40]
+        ];
+        for (var vsi = 0; vsi < vSlots.length; vsi++) {
+          var candX = s[0] + vSlots[vsi][0], candY = s[1] + vSlots[vsi][1];
+          var hit = false;
+          for (var bi = 0; bi < vehBoxes.length; bi++) {
+            var b = vehBoxes[bi];
+            if (candX + 11 > b[0] && candX - 11 < b[2] && candY + 11 > b[1] && candY - 11 < b[3]) {
+              hit = true;
+              break;
+            }
+          }
+          if (!hit) { s = [candX, candY]; break; }
+        }
+        if (s[0] < -18 || s[0] > viewW + 18 || s[1] < -18 || s[1] > viewH + 18) return;
+        ctx.fillStyle = isNight ? 'rgba(24, 28, 36, 0.94)' : 'rgba(255, 250, 240, 0.95)';
+        ctx.strokeStyle = v.mode === 'barge' ? '#2c6f9e' : '#9c421a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(s[0], s[1], 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '11px sans-serif';
+        ctx.fillStyle = '#24180d';
+        ctx.fillText(v.mode === 'barge' ? '⛵' : '🐎', s[0], s[1] + 0.5);
+        vehBoxes.push([s[0] - 11, s[1] - 11, s[0] + 11, s[1] + 11]);
+        hits.push({ x0: s[0] - 12, y0: s[1] - 12, x1: s[0] + 12, y1: s[1] + 12, nodeId: v.node_id, cellId: v.cell_id });
+      });
+
+      var hy = lw.hydrology || {};
+      var wd = lw.wilds || {};
+      var badgeBoxes = (state._drawnMidBoxes || []).concat(vehBoxes);
+      var drawBadge = function (tilePt, label, bg, fg, target) {
+        if (!tilePt) return;
+        var s = h.w2s(tilePt[0], tilePt[1]);
+        if (s[0] < 10 || s[0] > viewW - 10 || s[1] < 10 || s[1] > viewH - 10) return;
+        ctx.font = '700 10.5px "Noto Sans TC", sans-serif';
+        var bw = ctx.measureText(label).width + 10;
+        var bh = 18;
+        var slots = [[0, 14], [0, -32], [32, 0], [-32, 0], [0, 34], [0, -52], [44, 18], [-44, 18]];
+        var bx = s[0] - bw / 2, by = s[1] + 14;
+        for (var si = 0; si < slots.length; si++) {
+          var cx0 = s[0] + slots[si][0] - bw / 2;
+          var cy0 = s[1] + slots[si][1];
+          var cx1 = cx0 + bw, cy1 = cy0 + bh;
+          var hit = false;
+          for (var bi = 0; bi < badgeBoxes.length; bi++) {
+            var bb = badgeBoxes[bi];
+            if (cx0 - 2 < bb[2] && cx1 + 2 > bb[0] && cy0 - 2 < bb[3] && cy1 + 2 > bb[1]) {
+              hit = true;
+              break;
+            }
+          }
+          if (!hit) { bx = cx0; by = cy0; break; }
+        }
+        ctx.fillStyle = bg;
+        ctx.strokeStyle = fg;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 4);
+        else ctx.rect(bx, by, bw, bh);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.fillText(label, bx + bw / 2, by + bh / 2 + 0.5);
+        badgeBoxes.push([bx, by, bx + bw, by + bh]);
+        target.x0 = bx;
+        target.y0 = by;
+        target.x1 = bx + bw;
+        target.y1 = by + bh;
+        hits.push(target);
+      };
+      state._drawnMidBoxes = [];
+
+      (hy.washed_out_bridges || []).forEach(function (b) {
+        drawBadge(cellTo5mTile(b.cell_id, sub), '🌊斷橋', 'rgba(227,242,253,0.92)', '#1565c0', { cellId: b.cell_id });
+      });
+      (wd.squatters || []).forEach(function (sq) {
+        drawBadge(nodeTo5mTile(sq.node_id, sub) || cellTo5mTile(sq.cell_id, sub), '⚠️佔屋', 'rgba(249,230,226,0.94)', '#8a251b', { nodeId: sq.node_id, cellId: sq.cell_id });
+      });
+      (wd.mutated_bosses || []).forEach(function (mb) {
+        drawBadge(
+          nodeTo5mTile(mb.node_id, sub) || nodeTo5mTile('oi:cell4529:0', sub) || cellTo5mTile(mb.cell_id, sub),
+          '🔮異變', 'rgba(243,229,245,0.94)', '#6a1b9a', { nodeId: mb.node_id, cellId: mb.cell_id }
+        );
+      });
+    }
+
+    state.overlayHits = hits;
+  }
+
+  function pointInPolygon(px, py, poly) {
+    if (!poly || poly.length < 3) return false;
+    var inside = false;
+    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      var xi = poly[i][0], yi = poly[i][1];
+      var xj = poly[j][0], yj = poly[j][1];
+      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-12) + xi)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+
+  function handleAtlas5mClick(wxTile, wyTile, sx, sy, tilePx) {
+    // 1. 優先命中上層實況徽記／車船／節點圓點
+    for (var i = state.overlayHits.length - 1; i >= 0; i--) {
+      var h = state.overlayHits[i];
+      if (sx >= h.x0 && sx <= h.x1 && sy >= h.y0 && sy <= h.y1) {
+        state.selectedActorId = '';
+        if (h.nodeId) loadNodeInspector(h.nodeId, '');
+        else if (h.cellId) loadNodeInspector('cell:' + h.cellId, '');
+        return;
+      }
+    }
+
     var sub = state.snap && state.snap.map && state.snap.map.substrate;
-    var b = (sub && sub.camera_bounds) || (state.snap && state.snap.map && state.snap.map.camera_bounds) || [1360, 628, 1506, 792];
-    if (!sub) return { cx: 430, cy: 465, pxPerTile: 0.72 };
-    var gx0 = (b[0] - sub.wx0) * sub.scale;
-    var gy0 = (b[1] - sub.wy0) * sub.scale;
-    var gx1 = (b[2] - sub.wx0) * sub.scale;
-    var gy1 = (b[3] - sub.wy0) * sub.scale;
-    var spanW = Math.max(40, gx1 - gx0);
-    var spanH = Math.max(40, gy1 - gy0);
-    var cw = Math.max(240, (vp && vp.clientWidth) || 720);
-    var ch = Math.max(240, (vp && vp.clientHeight) || 680);
-    var px = Math.max(0.42, Math.min(3.4, Math.min(cw / spanW, ch / spanH) * 0.90));
-    return {
-      cx: Math.max(0, Math.min(sub.grid_w || 860, (gx0 + gx1) * 0.5)),
-      cy: Math.max(0, Math.min(sub.grid_h || 930, (gy0 + gy1) * 0.5)),
-      pxPerTile: px
-    };
+    if (!sub || !window.Island5mEngine) return;
+
+    // 2. 中近景時吸附最近空間節點錨點
+    if (tilePx >= 3.0 && sub.node_anchors) {
+      var bestNid = '';
+      var bestD = Math.max(1.8, 22 / tilePx);
+      Object.keys(sub.node_anchors).forEach(function (nid) {
+        if (nid.indexOf('oi:dng_') === 0) return;
+        var nt = nodeTo5mTile(nid, sub);
+        if (!nt) return;
+        var d = Math.hypot(nt[0] - wxTile, nt[1] - wyTile);
+        if (d < bestD) {
+          bestD = d;
+          bestNid = nid;
+        }
+      });
+      if (bestNid) {
+        state.selectedActorId = '';
+        loadNodeInspector(bestNid, '');
+        return;
+      }
+    }
+
+    // 3. 檢查是否點中五大城鎮（鳥瞰視角）
+    var world = window.Island5mEngine.getWorld && window.Island5mEngine.getWorld();
+    if (tilePx < 10 && world && Array.isArray(world.towns)) {
+      var hitDistTiles = Math.max(120, 26 / Math.max(0.01, tilePx));
+      for (var ti = 0; ti < world.towns.length; ti++) {
+        var tw = world.towns[ti];
+        if (tw.major && Math.hypot(tw.tile[0] - wxTile, tw.tile[1] - wyTile) <= hitDistTiles) {
+          state.selectedActorId = '';
+          loadNodeInspector('town:' + tw.slug, '');
+          return;
+        }
+      }
+    }
+
+    // 4. 反推所屬 Voronoi 地塊
+    var az = window.Island5mEngine.tileToAz(wxTile, wyTile);
+    var cells = (state.snap.map && state.snap.map.cells) || [];
+    for (var ci = 0; ci < cells.length; ci++) {
+      if (pointInPolygon(az[0], az[1], cells[ci].polygon)) {
+        state.selectedActorId = '';
+        state.selectedCellId = cells[ci].cell_id;
+        loadNodeInspector('cell:' + cells[ci].cell_id, '');
+        return;
+      }
+    }
+  }
+
+  function ensureAtlas5mMounted() {
+    if (atlas5m || !window.Island5mEngine) return atlas5m;
+    var host = byId('wa5mHost');
+    if (!host) return null;
+    atlas5m = window.Island5mEngine.mount(host, {
+      atlasMode: true,
+      startOverview: true,
+      hideBuiltInControls: true,
+      onRenderOverlay: drawAtlas5mOverlays,
+      onMapClick: handleAtlas5mClick
+    });
+    return atlas5m;
   }
 
   function resetCameraForScale(scaleKey) {
@@ -118,29 +760,34 @@
       return;
     }
 
+    var eng = ensureAtlas5mMounted();
+    if (!eng) return;
+
     if (scaleKey === 'island') {
-      state.gridCam = fitIslandGridCamera();
-    } else if (scaleKey.indexOf('town:') === 0 && sub) {
+      window.Island5mEngine.ensureLoaded().then(function () {
+        eng.setOverview(true);
+      });
+    } else if (scaleKey.indexOf('town:') === 0) {
       var slug = scaleKey.slice(5);
-      var tObj = (state.snap.map.town_micro_maps || {})[slug];
-      var pt = (sub.node_anchors && (sub.node_anchors['oi:' + slug + ':plaza'] || sub.node_anchors['oi:' + slug + ':yard'])) ||
-        (tObj && sub.cell_grid_centers && sub.cell_grid_centers[String(tObj.cell_id)]);
-      if (pt) {
-        state.gridCam = { cx: pt[0], cy: pt[1], pxPerTile: 12.5 };
-      }
+      window.Island5mEngine.ensureLoaded().then(function () {
+        var tPt = townTileFromEngine(slug) ||
+          nodeTo5mTile('oi:' + slug + ':plaza', sub) ||
+          nodeTo5mTile('oi:' + slug + ':yard', sub);
+        if (tPt) eng.setCamera(tPt[0], tPt[1], slug === 'white_gull_harbor' ? 42 : 48);
+      });
     } else if (scaleKey.indexOf('cell:') === 0 && sub) {
       var cid = scaleKey.slice(5);
-      var cpt = sub.cell_grid_centers && sub.cell_grid_centers[cid];
-      if (cpt) {
-        state.gridCam = { cx: cpt[0], cy: cpt[1], pxPerTile: 10.5 };
-      }
+      window.Island5mEngine.ensureLoaded().then(function () {
+        var cpt = cellTo5mTile(cid, sub);
+        if (cpt) eng.setCamera(cpt[0], cpt[1], 46);
+      });
     } else if (scaleKey.indexOf('band:') === 0 && sub) {
       var bcid = scaleKey.slice(5);
       var bnid = 'oi:cell' + bcid + ':camp';
-      var bpt = (sub.node_anchors && sub.node_anchors[bnid]) || (sub.cell_grid_centers && sub.cell_grid_centers[bcid]);
-      if (bpt) {
-        state.gridCam = { cx: bpt[0], cy: bpt[1], pxPerTile: 10.5 };
-      }
+      window.Island5mEngine.ensureLoaded().then(function () {
+        var bpt = nodeTo5mTile(bnid, sub) || cellTo5mTile(bcid, sub);
+        if (bpt) eng.setCamera(bpt[0], bpt[1], 52);
+      });
     }
   }
 
@@ -218,249 +865,15 @@
       '</svg>';
   }
 
-  function toScreenPt(gx, gy, cam, viewW, viewH) {
-    return [
-      viewW * 0.5 + (gx - cam.cx) * cam.pxPerTile,
-      viewH * 0.5 + (gy - cam.cy) * cam.pxPerTile
-    ];
-  }
-
-  function drawAtlasOverlays(canvas, sub, cam, isNight) {
-    var rect = canvas.getBoundingClientRect();
-    var viewW = Math.max(180, Math.round(rect.width));
-    var viewH = Math.max(180, Math.round(rect.height));
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
-    var ctx = canvas.getContext('2d');
-    var hits = [];
-    var m = state.snap.map || {};
-    var ns = state.snap.node_summary || {};
-    var lw = (state.snap.autonomy_pulse && state.snap.autonomy_pulse.live_world) || {};
-    var z = cam.pxPerTile;
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-
-    // 1. 放大街廓視角：屋宅／未貼牌街口直接著色標點；已有書法名牌的店鋪／巷道／城門將人數徽記停靠右上角，絕不壓蓋文字
-    if (state.showOcc && z >= 4.2 && sub.node_anchors) {
-      var poiById = {};
-      (state.poiTargets || []).forEach(function (pt) {
-        if (pt.id) poiById[pt.id] = pt;
-      });
-      var anchors = sub.node_anchors;
-      Object.keys(anchors).forEach(function (nid) {
-        if (nid.indexOf('oi:dng_') === 0) return;
-        var info = ns[nid];
-        if (!info) return;
-        var isHouse = nid.indexOf(':h') > 0 || info.kind === 'homestead';
-        var poi = !isHouse ? poiById[nid] : null;
-        if (poi) {
-          var px0 = poi.x0, py0 = poi.y0, px1 = poi.x1, py1 = poi.y1;
-          hits.push({ x0: px0, y0: py0, x1: px1, y1: py1, nodeId: nid, cellId: info.cell_id || 0 });
-          if (info.occupant_count > 0 || state.selectedNodeId === nid) {
-            var cntTxt = String(info.occupant_count || 0);
-            var bw = Math.max(15, cntTxt.length * 6.5 + 8);
-            var bh = 14;
-            var bx = poi.x1 - 1, by = poi.y0 - 1;
-            ctx.fillStyle = info.has_squatter ? '#7a3b6e'
-              : (state.selectedNodeId === nid ? '#c93824' : (info.kind === 'shop' ? '#9e4725' : '#8b3a1e'));
-            ctx.strokeStyle = state.selectedNodeId === nid ? '#ffffff' : '#fdf8ee';
-            ctx.lineWidth = 1.2;
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(bx - bw / 2, by - bh / 2, bw, bh, 7);
-            else ctx.rect(bx - bw / 2, by - bh / 2, bw, bh);
-            ctx.fill();
-            ctx.stroke();
-            if (info.occupant_count > 0) {
-              ctx.font = '700 9.5px sans-serif';
-              ctx.fillStyle = '#fffaf2';
-              ctx.fillText(cntTxt, bx, by + 0.5);
-            }
-          }
-          return;
-        }
-
-        var pt = anchors[nid];
-        var s = toScreenPt(pt[0], pt[1], cam, viewW, viewH);
-        if (s[0] < -20 || s[0] > viewW + 20 || s[1] < -20 || s[1] > viewH + 20) return;
-        var isSel = state.selectedNodeId === nid;
-        var r = isSel ? 8.0 : (isHouse ? 5.6 : (info.kind === 'shop' ? 5.4 : 4.5));
-        var hitR = Math.max(10, r + 4);
-        var coveredByPoi = z < 16.0 && (state.poiTargets || []).some(function (p) {
-          return s[0] + r > p.x0 && s[0] - r < p.x1 && s[1] + r > p.y0 && s[1] - r < p.y1;
-        });
-        if (coveredByPoi && !isSel) {
-          hits.push({ x0: s[0] - hitR, y0: s[1] - hitR, x1: s[0] + hitR, y1: s[1] + hitR, nodeId: nid, cellId: info.cell_id || 0 });
-          return;
-        }
-        var fill = info.has_squatter ? '#7a3b6e'
-          : info.ruined_house ? '#6e655f'
-          : info.vacant_for_sale ? '#e0ab38'
-          : info.built_homestead ? '#2d8a6b'
-          : info.kind === 'shop' ? '#9e4725'
-          : isHouse ? '#b85335'
-          : '#584b3c';
-        ctx.fillStyle = fill;
-        ctx.strokeStyle = isSel ? '#ffffff' : (isNight ? '#10151f' : '#26180f');
-        ctx.lineWidth = isSel ? 2.2 : 1.15;
-        ctx.beginPath();
-        ctx.arc(s[0], s[1], r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        if (info.occupant_count > 0 && (isHouse || z >= 7.0)) {
-          ctx.font = '700 9px sans-serif';
-          ctx.fillStyle = '#fffaf2';
-          ctx.fillText(String(info.occupant_count), s[0], s[1] + 0.5);
-        }
-        var hitR = Math.max(10, r + 4);
-        hits.push({ x0: s[0] - hitR, y0: s[1] - hitR, x1: s[0] + hitR, y1: s[1] + hitR, nodeId: nid, cellId: info.cell_id || 0 });
-      });
-    } else if (state.showOcc && z < 4.2 && sub.cell_grid_centers) {
-      // 全島巨觀人數徽記：優先停靠地標名牌右上角，無名牌之荒野格才置於格心並避讓名牌碰撞
-      var poiByCell = {};
-      (state.poiTargets || []).forEach(function (pt) {
-        if (pt.cell_id && (!poiByCell[pt.cell_id] || pt.tier === 'core_town')) {
-          poiByCell[pt.cell_id] = pt;
-        }
-      });
-      var boxHits = (state.poiTargets || []).map(function (pt) {
-        return [pt.x0 - 2, pt.y0 - 2, pt.x1 + 2, pt.y1 + 2];
-      });
-      var boxOverlaps = function (x0, y0, x1, y1) {
-        for (var bi = 0; bi < boxHits.length; bi++) {
-          var b = boxHits[bi];
-          if (x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]) return true;
-        }
-        return false;
-      };
-      (m.cells || []).forEach(function (c) {
-        if (!c.resident_count || c.resident_count <= 0) return;
-        var cpt = sub.cell_grid_centers[String(c.cell_id)];
-        if (!cpt) return;
-        var sx, sy;
-        var poi = poiByCell[c.cell_id];
-        var txt = String(c.resident_count);
-        var bw = Math.max(15, txt.length * 6.5 + 8);
-        var bh = 14;
-        if (poi) {
-          sx = poi.x1 - 1;
-          sy = poi.y0 - 1;
-        } else {
-          var sc = toScreenPt(cpt[0], cpt[1], cam, viewW, viewH);
-          sx = sc[0];
-          sy = sc[1];
-          if (boxOverlaps(sx - bw / 2, sy - bh / 2, sx + bw / 2, sy + bh / 2)) {
-            sy = sc[1] + 13;
-          }
-        }
-        if (sx < 8 || sx > viewW - 8 || sy < 8 || sy > viewH - 8) return;
-        ctx.fillStyle = c.kind === 'settlement' ? '#8b3a1e' : 'rgba(92, 54, 30, 0.92)';
-        ctx.strokeStyle = '#fdf8ee';
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(sx - bw / 2, sy - bh / 2, bw, bh, 7);
-        else ctx.rect(sx - bw / 2, sy - bh / 2, bw, bh);
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = '700 9.5px sans-serif';
-        ctx.fillStyle = '#fffaf2';
-        ctx.fillText(txt, sx, sy + 0.5);
-        boxHits.push([sx - bw / 2, sy - bh / 2, sx + bw / 2, sy + bh / 2]);
-        hits.push({ x0: sx - bw / 2 - 2, y0: sy - bh / 2 - 2, x1: sx + bw / 2 + 2, y1: sy + bh / 2 + 2, cellId: c.cell_id });
-      });
-    }
-
-    // 2. 實體車船（11 具）與一～四刀動態危機標記（斷橋／佔屋／異變首領）
-    if (state.showUnbuilt) {
-      var vehBoxes = (state.poiTargets || []).map(function (pt) {
-        return [pt.x0 - 2, pt.y0 - 2, pt.x1 + 2, pt.y1 + 2];
-      });
-      (m.transit_vehicles || []).forEach(function (v, vi) {
-        var gx = (v.gx != null ? v.gx : 380) + ((vi % 3) - 1) * 2.6;
-        var gy = (v.gy != null ? v.gy : 410) + (v.mode === 'barge' ? 4.5 : 3.8);
-        var s = toScreenPt(gx, gy, cam, viewW, viewH);
-        for (var step = 0; step < 3; step++) {
-          var hit = false;
-          for (var bi = 0; bi < vehBoxes.length; bi++) {
-            var b = vehBoxes[bi];
-            if (s[0] + 10 > b[0] && s[0] - 10 < b[2] && s[1] + 10 > b[1] && s[1] - 10 < b[3]) {
-              hit = true;
-              break;
-            }
-          }
-          if (!hit) break;
-          s[1] += 14;
-        }
-        if (s[0] < -16 || s[0] > viewW + 16 || s[1] < -16 || s[1] > viewH + 16) return;
-        ctx.fillStyle = isNight ? 'rgba(24, 28, 36, 0.94)' : 'rgba(255, 250, 240, 0.95)';
-        ctx.strokeStyle = v.mode === 'barge' ? '#2c6f9e' : '#9c421a';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(s[0], s[1], 9.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = '11px sans-serif';
-        ctx.fillStyle = '#24180d';
-        ctx.fillText(v.mode === 'barge' ? '⛵' : '🐎', s[0], s[1] + 0.5);
-        vehBoxes.push([s[0] - 10, s[1] - 10, s[0] + 10, s[1] + 10]);
-        hits.push({ x0: s[0] - 11, y0: s[1] - 11, x1: s[0] + 11, y1: s[1] + 11, nodeId: v.node_id, cellId: v.cell_id });
-      });
-
-      var hy = lw.hydrology || {};
-      var wd = lw.wilds || {};
-      var drawBadge = function (gx, gy, label, bg, fg, target) {
-        var s = toScreenPt(gx, gy, cam, viewW, viewH);
-        if (s[0] < 10 || s[0] > viewW - 10 || s[1] < 10 || s[1] > viewH - 10) return;
-        ctx.font = '700 10.5px "Noto Sans TC", sans-serif';
-        var bw = ctx.measureText(label).width + 10;
-        var bh = 18;
-        ctx.fillStyle = bg;
-        ctx.strokeStyle = fg;
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(s[0] - bw / 2, s[1] + 8, bw, bh, 4);
-        else ctx.rect(s[0] - bw / 2, s[1] + 8, bw, bh);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = fg;
-        ctx.fillText(label, s[0], s[1] + 8 + bh / 2 + 0.5);
-        target.x0 = s[0] - bw / 2;
-        target.y0 = s[1] + 8;
-        target.x1 = s[0] + bw / 2;
-        target.y1 = s[1] + 8 + bh;
-        hits.push(target);
-      };
-
-      (hy.washed_out_bridges || []).forEach(function (b) {
-        var pt = sub.cell_grid_centers && sub.cell_grid_centers[String(b.cell_id)];
-        if (pt) drawBadge(pt[0], pt[1], '🌊斷橋', 'rgba(227,242,253,0.92)', '#1565c0', { cellId: b.cell_id });
-      });
-      (wd.squatters || []).forEach(function (sq) {
-        var pt = sub.node_anchors && sub.node_anchors[sq.node_id];
-        if (pt) drawBadge(pt[0], pt[1], '⚠️佔屋', 'rgba(249,230,226,0.94)', '#8a251b', { nodeId: sq.node_id, cellId: sq.cell_id });
-      });
-      (wd.mutated_bosses || []).forEach(function (mb) {
-        var pt = (sub.node_anchors && (sub.node_anchors[mb.node_id] || sub.node_anchors['oi:cell4529:0'])) ||
-          (sub.cell_grid_centers && sub.cell_grid_centers[String(mb.cell_id)]);
-        if (pt) drawBadge(pt[0], pt[1], '🔮異變', 'rgba(243,229,245,0.94)', '#6a1b9a', { nodeId: mb.node_id, cellId: mb.cell_id });
-      });
-    }
-
-    ctx.restore();
-    state.overlayHits = hits;
-  }
-
   function renderMapStage() {
     if (!state.snap || !state.snap.map) return;
-    var canvas = byId('waCanvas');
+    var host5m = byId('wa5mHost');
     var svgHost = byId('svgHost');
     var leg = byId('mapLegend');
-    var isNight = document.body.classList.contains('night');
 
     if (isDungeonScale(state.scale)) {
-      if (canvas) canvas.classList.add('hidden');
+      state.lastLegendClose = null;
+      if (host5m) host5m.classList.add('hidden');
       if (svgHost) svgHost.classList.remove('hidden');
       if (state.scale.indexOf('dngroom:') === 0) {
         var rInfo = dngRoomForId(state.scale.slice(8));
@@ -474,31 +887,9 @@
     }
 
     if (svgHost) svgHost.classList.add('hidden');
-    if (canvas) canvas.classList.remove('hidden');
-    var sub = state.snap.map.substrate;
-    if (!canvas || !sub || !window.IslandParchmentMap) return;
-
-    var selPt = (sub.node_anchors && sub.node_anchors[state.selectedNodeId]) ||
-      (sub.cell_grid_centers && sub.cell_grid_centers[String(state.selectedCellId)]) ||
-      null;
-    var subView = Object.assign({}, sub, { player_pos: selPt });
-    var res = window.IslandParchmentMap.renderIsland(
-      canvas,
-      { substrate: subView, is_night: isNight },
-      state.gridCam,
-      {
-        isNight: isNight,
-        slotIdx: state.snap.clock && state.snap.clock.tide_slot,
-        showAllSettlements: state.showUnbuilt
-      }
-    );
-    state.poiTargets = (res && res.poiTargets) || [];
-    drawAtlasOverlays(canvas, subView, state.gridCam, isNight);
-
-    var closeZoom = state.gridCam.pxPerTile >= 4.2;
-    leg.innerHTML = closeZoom
-      ? '<span>🔴 巷弄占住門牌（數字＝在場人數）</span><span>🟡 待售空屋</span><span>🟢 新起宅邸</span><span>🟣 流寇佔屋</span><span>🪨 傾頹</span>'
-      : '<span>🗺️ 100% 無迷霧全島水彩活態底盤</span><span>⛺ 紅框＝灰耳營寨</span><span>⛩ 封村遺址</span><span>🐎/⛵ 11 具即時車船</span>';
+    if (host5m) host5m.classList.remove('hidden');
+    var eng = ensureAtlas5mMounted();
+    if (eng) eng.resize();
   }
 
   function renderHeader() { window.WorldAtlasPanels.renderHeader(state); }
@@ -522,13 +913,15 @@
       switchScale('dungeon', false);
     } else {
       var sub = state.snap.map && state.snap.map.substrate;
-      var pt = (sub && sub.node_anchors && sub.node_anchors[found.current_node_id]) ||
-        (sub && sub.cell_grid_centers && sub.cell_grid_centers[String(found.cell_id)]);
-      if (pt) {
-        state.gridCam = { cx: pt[0], cy: pt[1], pxPerTile: 13.0 };
-      }
       var tSlug = townSlugForCell(found.cell_id);
       switchScale(tSlug ? ('town:' + tSlug) : 'island', true);
+      var eng = ensureAtlas5mMounted();
+      if (eng) {
+        window.Island5mEngine.ensureLoaded().then(function () {
+          var pt = nodeTo5mTile(found.current_node_id, sub) || cellTo5mTile(found.cell_id, sub);
+          if (pt) eng.setCamera(pt[0], pt[1], 80);
+        });
+      }
     }
     renderResidentsTab();
     loadNodeInspector(found.current_node_id, actorId);
@@ -579,86 +972,13 @@
     sel.dataset.filled = '1';
   }
 
-  function pointInPolygon(px, py, poly) {
-    if (!poly || poly.length < 3) return false;
-    var inside = false;
-    for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      var xi = poly[i][0], yi = poly[i][1];
-      var xj = poly[j][0], yj = poly[j][1];
-      if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-12) + xi)) {
-        inside = !inside;
-      }
-    }
-    return inside;
-  }
-
-  function handleCanvasClick(lx, ly) {
-    // 1. 最上層動態徽記／實體車船／屋宅點
-    for (var i = state.overlayHits.length - 1; i >= 0; i--) {
-      var h = state.overlayHits[i];
-      if (lx >= h.x0 && lx <= h.x1 && ly >= h.y0 && ly <= h.y1) {
-        state.selectedActorId = '';
-        if (h.nodeId) loadNodeInspector(h.nodeId, '');
-        else if (h.cellId) loadNodeInspector('cell:' + h.cellId, '');
-        return;
-      }
-    }
-    // 2. 地標書法名牌
-    for (var pIdx = state.poiTargets.length - 1; pIdx >= 0; pIdx--) {
-      var p = state.poiTargets[pIdx];
-      if (lx >= p.x0 && lx <= p.x1 && ly >= p.y0 && ly <= p.y1) {
-        state.selectedActorId = '';
-        loadNodeInspector(p.id, '');
-        return;
-      }
-    }
-    var sub = state.snap && state.snap.map && state.snap.map.substrate;
-    var canvas = byId('waCanvas');
-    if (!sub || !canvas) return;
-    var rect = canvas.getBoundingClientRect();
-    var gx = state.gridCam.cx + (lx - rect.width * 0.5) / state.gridCam.pxPerTile;
-    var gy = state.gridCam.cy + (ly - rect.height * 0.5) / state.gridCam.pxPerTile;
-
-    // 3. 近景時吸附最近空間節點錨點
-    if (state.gridCam.pxPerTile >= 4.2 && sub.node_anchors) {
-      var bestNid = '';
-      var bestD = 18 / state.gridCam.pxPerTile;
-      Object.keys(sub.node_anchors).forEach(function (nid) {
-        if (nid.indexOf('oi:dng_') === 0) return;
-        var pt = sub.node_anchors[nid];
-        var d = Math.hypot(pt[0] - gx, pt[1] - gy);
-        if (d < bestD) {
-          bestD = d;
-          bestNid = nid;
-        }
-      });
-      if (bestNid) {
-        state.selectedActorId = '';
-        loadNodeInspector(bestNid, '');
-        return;
-      }
-    }
-
-    // 4. 反推所屬 Voronoi 地塊
-    var wx = sub.wx0 + gx / sub.scale;
-    var wy = sub.wy0 + gy / sub.scale;
-    var cells = (state.snap.map && state.snap.map.cells) || [];
-    for (var ci = 0; ci < cells.length; ci++) {
-      if (pointInPolygon(wx, wy, cells[ci].polygon)) {
-        state.selectedActorId = '';
-        state.selectedCellId = cells[ci].cell_id;
-        loadNodeInspector('cell:' + cells[ci].cell_id, '');
-        return;
-      }
-    }
-  }
-
   function refreshSnapshot(isInitial) {
     return apiFetch('/api/world_atlas/snapshot').then(function (snap) {
       if (!snap || !snap.ok) return;
       state.snap = snap;
       populateCellMapSelect();
       if (isInitial) {
+        ensureAtlas5mMounted();
         resetCameraForScale(state.scale);
       }
       renderHeader();
@@ -690,7 +1010,10 @@
     byId('chkOcc').onchange = function (e) { state.showOcc = e.target.checked; renderMapStage(); };
     byId('chkAutoPoll').onchange = function (e) { state.autoPoll = e.target.checked; };
     byId('btnRefresh').onclick = function () { refreshSnapshot(false); };
-    byId('btnTheme').onclick = function () { document.body.classList.toggle('night'); renderMapStage(); };
+    byId('btnTheme').onclick = function () {
+      document.body.classList.toggle('night');
+      renderMapStage();
+    };
 
     Array.prototype.forEach.call(document.querySelectorAll('#waMobileTabs button'), function (btn) {
       btn.onclick = function () { setMobilePane(btn.getAttribute('data-mpane')); };
@@ -753,68 +1076,55 @@
       if (isDungeonScale(state.scale)) {
         state.svgCam.w = Math.max(state.defaultSvgCam.w * 0.16, Math.min(state.defaultSvgCam.w * 1.9, state.svgCam.w / factor));
         state.svgCam.h = Math.max(state.defaultSvgCam.h * 0.16, Math.min(state.defaultSvgCam.h * 1.9, state.svgCam.h / factor));
-      } else {
-        state.gridCam.pxPerTile = Math.max(0.42, Math.min(24.0, state.gridCam.pxPerTile * factor));
+        renderMapStage();
+      } else if (atlas5m) {
+        atlas5m.zoomBy(factor);
       }
-      renderMapStage();
     }
-    byId('btnZoomIn').onclick = function () { zoomBy(1.38); };
-    byId('btnZoomOut').onclick = function () { zoomBy(1 / 1.38); };
+    byId('btnZoomIn').onclick = function () { zoomBy(1.55); };
+    byId('btnZoomOut').onclick = function () { zoomBy(1 / 1.55); };
     byId('btnZoomReset').onclick = function () {
       resetCameraForScale(state.scale);
       renderMapStage();
     };
 
-    var vp = byId('mapViewport');
-    vp.addEventListener('pointerdown', function (e) {
-      if (e.target.closest('.wa-map-zoom') || e.target.closest('.wa-mobile-pick-bar')) return;
+    // 僅地底試煉坑 SVG 模式由外層處理拖曳與滾輪（戶外 5m 地圖由共用 Island5mEngine 自主處理拖曳與雙指縮放）
+    var svgHost = byId('svgHost');
+    svgHost.addEventListener('pointerdown', function (e) {
+      if (!isDungeonScale(state.scale)) return;
       state.drag.active = true;
       state.drag.moved = false;
       state.drag.sx = e.clientX;
       state.drag.sy = e.clientY;
-      if (isDungeonScale(state.scale)) {
-        state.drag.scx = state.svgCam.cx;
-        state.drag.scy = state.svgCam.cy;
-      } else {
-        state.drag.scx = state.gridCam.cx;
-        state.drag.scy = state.gridCam.cy;
-      }
-      vp.classList.add('dragging');
+      state.drag.scx = state.svgCam.cx;
+      state.drag.scy = state.svgCam.cy;
+      byId('mapViewport').classList.add('dragging');
     });
     window.addEventListener('pointermove', function (e) {
-      if (!state.drag.active) return;
+      if (!state.drag.active || !isDungeonScale(state.scale)) return;
       var dx = e.clientX - state.drag.sx;
       var dy = e.clientY - state.drag.sy;
       if (Math.abs(dx) > 4 || Math.abs(dy) > 4) state.drag.moved = true;
-      if (isDungeonScale(state.scale)) {
-        var rect = vp.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          var su = Math.max(state.svgCam.w / rect.width, state.svgCam.h / rect.height);
-          state.svgCam.cx = state.drag.scx - dx * su;
-          state.svgCam.cy = state.drag.scy - dy * su;
-        }
-      } else {
-        state.gridCam.cx = Math.max(0, Math.min(860, state.drag.scx - dx / state.gridCam.pxPerTile));
-        state.gridCam.cy = Math.max(0, Math.min(930, state.drag.scy - dy / state.gridCam.pxPerTile));
+      var rect = byId('mapViewport').getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        var su = Math.max(state.svgCam.w / rect.width, state.svgCam.h / rect.height);
+        state.svgCam.cx = state.drag.scx - dx * su;
+        state.svgCam.cy = state.drag.scy - dy * su;
       }
       renderMapStage();
     });
     window.addEventListener('pointerup', function () {
+      if (!state.drag.active) return;
       state.drag.active = false;
-      vp.classList.remove('dragging');
+      byId('mapViewport').classList.remove('dragging');
     });
-    vp.addEventListener('wheel', function (e) {
+    svgHost.addEventListener('wheel', function (e) {
+      if (!isDungeonScale(state.scale)) return;
       e.preventDefault();
       zoomBy(e.deltaY > 0 ? (1 / 1.18) : 1.18);
     }, { passive: false });
 
-    byId('waCanvas').addEventListener('click', function (e) {
-      if (state.drag.moved) return;
-      var rect = e.currentTarget.getBoundingClientRect();
-      handleCanvasClick(e.clientX - rect.left, e.clientY - rect.top);
-    });
-
-    byId('svgHost').addEventListener('click', function (e) {
+    svgHost.addEventListener('click', function (e) {
       if (state.drag.moved) return;
       var nodeEl = e.target.closest('[data-node-id]');
       if (nodeEl) {
@@ -872,10 +1182,15 @@
         var sub = state.snap && state.snap.map && state.snap.map.substrate;
         if (nid2.indexOf('oi:dng_') === 0) {
           switchScale('dungeon', false);
-        } else if (sub && sub.node_anchors && sub.node_anchors[nid2]) {
-          var pt = sub.node_anchors[nid2];
-          state.gridCam = { cx: pt[0], cy: pt[1], pxPerTile: Math.max(state.gridCam.pxPerTile, 11.5) };
-          if (isDungeonScale(state.scale)) state.scale = 'island';
+        } else {
+          if (isDungeonScale(state.scale)) switchScale('island', true);
+          var eng = ensureAtlas5mMounted();
+          if (eng) {
+            window.Island5mEngine.ensureLoaded().then(function () {
+              var pt = nodeTo5mTile(nid2, sub);
+              if (pt) eng.setCamera(pt[0], pt[1], 80);
+            });
+          }
         }
         loadNodeInspector(nid2, '');
         if (window.innerWidth <= 1040) setMobilePane('map');
@@ -884,9 +1199,9 @@
 
     if (typeof ResizeObserver === 'function') {
       new ResizeObserver(function () {
-        if (state.scale === 'island') state.gridCam = fitIslandGridCamera();
+        if (atlas5m && !isDungeonScale(state.scale)) atlas5m.resize();
         renderMapStage();
-      }).observe(vp);
+      }).observe(byId('mapViewport'));
     }
   }
 

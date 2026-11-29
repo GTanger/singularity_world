@@ -1,0 +1,4139 @@
+/* 《奇點世界・銀鷗島》5m×5m 全方塊實尺輿圖引擎（v20261129r2）
+ * - 真實 1:1 比例銀鷗島（38,425×38,425 格，1 格 = 5m×5m，1:1 = 160px/格，1m = 32px）
+ * - 全尺度方塊金字塔：鳥瞰 256×256 銳利方塊母圖 → 中景 4×4/2×2/1×1 即時 5m 方塊 → 近景手繪水彩 160×160 圖磚
+ * - 單格不拼接（屋頂／樹群／岩崖／麥田）× 連續銜接（城牆／圍欄／道路／河流／石橋／木碼頭）
+ * - 白鷗港東岸實景拓撲：海灣與木碼頭在東側、澤昂河橫穿南城入海、固定座標商店門牌不跳動
+ * - 真正步行串接後端：單擊走（1.4 m/s）、雙擊跑（3.8 m/s）、WASD 走進鄰近街區自動無縫切換節點不回彈
+ * - 1m 人形圓（圓內一中文字：玩家＋穩定錨定之實況 NPC），僅朝街門口觸發進屋切純文字層
+ */
+(function () {
+  'use strict';
+
+  var VER = '20261129r22';
+  var TILE_M = 5;
+  var PERSON_DIAM_M = 1.0;
+  var CHUNK_SIZE = 32;
+  var MICRO_THRESHOLD_PX = 25;
+  var MICRO_FADE_SPAN_PX = 10;
+  var DEFAULT_NEAR_PX = 160;
+  var MAX_TILE_PX = 360;
+
+  var LUT_DEEP_SEA = 0, LUT_SHALLOW_SEA = 1, LUT_SAND = 2, LUT_MEADOW = 3;
+  var LUT_FOREST = 4, LUT_HIGHLAND = 5, LUT_MOUNTAIN = 6, LUT_RIVER = 7;
+
+  var G_SEA = 0, G_SHALLOW = 1, G_SAND = 2, G_GRASS = 3;
+  var G_COBBLE = 4, G_FARMLAND = 5, G_FOREST = 6, G_CLIFF = 7, G_MOUNTAIN = 8;
+
+  var OV_RIVER = 1 << 0;
+  var OV_ROAD_STONE = 1 << 1;
+  var OV_ROAD_DIRT = 1 << 2;
+  var OV_WALL = 1 << 3;
+  var OV_FENCE = 1 << 4;
+  var OV_PIER = 1 << 5;
+  var OV_BRIDGE = 1 << 6;
+
+  var BLD_NONE = 0, BLD_ROOF_RED = 1, BLD_ROOF_SLATE = 2;
+  var DOOR_N = 0, DOOR_E = 1, DOOR_S = 2, DOOR_W = 3, DOOR_NONE = 255;
+  var DOOR_VEC = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+
+  var shared = {
+    loading: null,
+    ready: false,
+    world: null,
+    worldTiles: 38425,
+    lutSize: 512,
+    lutData: null,
+    macroImg: null,
+    basemap: {
+      ready: false,
+      version: VER,
+      tileSize: 512,
+      minZ: 0,
+      maxZ: 8,
+      avail: {},
+      cache: new Map(),
+    },
+    wghGroundInset: null,
+    townGroundInsets: [],
+    handAtlas: {
+      buildingsImg: null,
+      propsImg: null,
+      meta: null,
+    },
+    tiles: {},
+    treeSprites: [],
+    peakSprites: [],
+    boulderSprites: [],
+    dirtTileCanvas: null,
+    meadowCanvas: null,
+    hillshadeCanvas: null,
+    townSpatial: new Map(),
+    townBySlug: new Map(),
+    townBlueprints: new Map(),
+    roadBuckets: new Map(),
+    riverBuckets: new Map(),
+    propBuckets: new Map(),
+    propsById: new Map(),
+    propsByNode: new Map(),
+    chunkCache: new Map(),
+    modalCount: 0,
+  };
+
+  var PROP_BUCKET_SIZE = 64;
+  var PROP_KIND_LABELS = {
+    stone_pillar: '路邊界碑',
+    wood_signpost: '官道木牌',
+    lantern_post: '街燈柱',
+    campfire: '營火堆',
+    old_well: '古石井',
+    tree: '林木物件',
+    boulder: '山腳巨岩',
+    peak: '花崗山峰',
+  };
+  var BOULDER_SPECIES = [
+    { label: '苔覆花崗巨岩', kindLabel: '山腳巨岩', collide_m: 0.72, desc: '山坡滾落積年的大塊灰花崗岩，背陰處爬滿厚實青苔，岩縫偶爾蓄著隔夜露水。' },
+    { label: '裂隙崖石群', kindLabel: '崖邊岩塊', collide_m: 0.78, desc: '被山風與雨水劈出深縫的疊層灰岩，向陽面微溫乾燥，是行旅歇腳避風的天然屏障。' },
+    { label: '山腳碎石堆', kindLabel: '落石碎堆', collide_m: 0.56, desc: '由高處岩壁剝落堆積而成的大小石塊，表面佈滿細碎風化苔痕。' },
+    { label: '扁平青苔岩臺', kindLabel: '天然岩臺', collide_m: 0.70, desc: '頂面平整寬闊的片狀花崗岩臺，背陰縫隙長著耐寒山苔，過路旅人常在此放下行囊小憩。' },
+  ];
+  var PEAK_SPECIES = [
+    { label: '雙尖花崗峰', kindLabel: '峻嶺山峰', desc: '拔地而起的險峻雙脊花崗主峰，西北向陽岩面泛白，東南背陰山溝深邃陡峭。' },
+    { label: '層階石灰山脊', kindLabel: '峻嶺山脊', desc: '層層遞升的寬厚階狀岩脊，地層紋理清晰如巨石梯田。' },
+    { label: '峻峭岩崖群', kindLabel: '岩崖絕壁', desc: '犬牙交錯的垂直岩壁與石柱群，岩隙點綴著幾叢耐風高山灌木。' },
+    { label: '斜嶺花崗脊', kindLabel: '長脊山脈', desc: '沿著島嶼地脈斜斜延伸的陡峭分水嶺，山脊線宛如刀削。' },
+  ];
+  var TREE_SPECIES = [
+    { label: '百年橡樹', kindLabel: '闊葉林木', collide_m: 0.38, desc: '枝幹虯結的高大橡樹，厚實的樹冠在地上投下陰涼，樹皮縫隙偶見松鼠啃過的橡實碎殼。' },
+    { label: '高地青松', kindLabel: '針葉林木', collide_m: 0.36, desc: '迎著海風生長的挺拔青松，深綠針葉間飄著淡淡松脂氣息，樹幹覆著一層乾燥鱗皮。' },
+    { label: '海岸橄欖樹', kindLabel: '常綠林木', collide_m: 0.34, desc: '葉面泛著銀綠微光的島嶼橄欖樹，樹姿低展耐風，林蔭底下常長著細碎野草。' },
+    { label: '林下灌木叢', kindLabel: '灌木林叢', collide_m: 0, desc: '貼地叢生的低矮常綠灌木，枝葉交錯柔軟，撥開葉梢便可從中穿行。' },
+  ];
+
+  var liveState = {
+    nodeId: null,
+    prevNodeId: null,
+    anchorX: 28558.5,
+    anchorY: 18199.5,
+    nodeShortName: '',
+    x: 28558.5,
+    y: 18199.5,
+    angle: 0,
+    targetX: null,
+    targetY: null,
+    pendingMoveNode: null,
+    pendingInspectProp: null,
+    walkPhase: 0,
+    clickRun: false,
+    playerChar: '我',
+    activeDoor: null,
+    sceneDoors: [],    // [{ tx, ty, side, label, nodeId, bld }]
+    sceneExits: [],    // [{ tx, ty, label, dir, to, radius }]
+    scenePeople: [],   // [{ id, name, glyph, x, y, isPlayerPeer }]
+    wildTiles: new Map(), // "tx,ty" -> { g, ov } for wilderness trails/trees around rural nodes
+    peopleSig: '',
+    autoMoveCooldownUntil: 0,
+    lastView: null,
+  };
+
+  // True East-Coast White Gull Harbor layout relative to town center [28256, 18199]:
+  // East (+X): Eastern Harbor Bay & Piers (dock -> north_lighthouse, linjin_bridge, south_dock)
+  // Center (0,0): Compact 3x3 Market Plaza (-1..+1) -> houses & streets immediately visible at 160px!
+  // North (-Y): craft_south_st (-5) -> smithy_st (-10) -> north_gate (-15)
+  // South (+Y): white_gull_bridge (+5 over Zeon River) -> river_tavern_st (+9) -> tavern_st (+13) -> south_gate (+16)
+  // West (-X): citadel_gate (-5) -> rope_ln (-9) -> west_watergate_bridge (-10, +5)
+  var WGH_NODE_OFFSETS = {
+    'oi:white_gull_harbor:plaza': [0, 0],
+    'oi:white_gull_harbor:market_avenue': [5, 0],
+    'oi:white_gull_harbor:dock': [11, 0],
+    'oi:white_gull_harbor:north_lighthouse': [17, 0],
+    'oi:white_gull_harbor:linjin_bridge': [11, 5],
+    'oi:white_gull_harbor:south_dock': [11, 10],
+    'oi:white_gull_harbor:craft_south_st': [0, -5],
+    'oi:white_gull_harbor:smithy_st': [0, -10],
+    'oi:white_gull_harbor:north_gate': [0, -15],
+    'oi:white_gull_harbor:white_gull_bridge': [0, 5],
+    'oi:white_gull_harbor:river_tavern_st': [0, 9],
+    'oi:white_gull_harbor:tavern_st': [0, 13],
+    'oi:white_gull_harbor:south_gate': [0, 16],
+    'oi:white_gull_harbor:citadel_gate': [-5, 0],
+    'oi:white_gull_harbor:west_watergate_bridge': [-9, 5],
+    'oi:white_gull_harbor:cooper_ln': [5, -5],
+    'oi:white_gull_harbor:copper_ln': [5, -8],
+    'oi:white_gull_harbor:iron_anvil_ln': [5, -10],
+    'oi:white_gull_harbor:lantern_ln': [5, 9],
+    'oi:white_gull_harbor:old_well_ln': [5, 13],
+    'oi:white_gull_harbor:sail_ln': [-5, -10],
+    'oi:white_gull_harbor:salted_fish_ln': [-5, -5],
+    'oi:white_gull_harbor:rope_ln': [-9, 0],
+    'oi:white_gull_harbor:seabreeze_ln': [-5, 9],
+    'oi:white_gull_harbor:south_wall_ln': [-5, 13],
+  };
+
+  // Permanent 1-tile (5m×5m) landmark shops in White Gull Harbor — NEVER jump houses or block cross-streets!
+  // Each sits strictly 1 tile beside its main street with 360° walkable clearance and its single door facing the street.
+  var WGH_PERMANENT_SHOPS = [
+    { nodeId: 'oi:white_gull_harbor:herb_hall', label: '苦艾草藥堂', dx: 1, dy: -4, door: DOOR_W, bld: BLD_ROOF_SLATE },
+    { nodeId: 'oi:white_gull_harbor:bal_forge', label: '巴爾鍛鐵鋪', dx: -1, dy: -9, door: DOOR_E, bld: BLD_ROOF_RED },
+    { nodeId: 'oi:white_gull_harbor:civic_hall', label: '市政廳與公庫銀號', dx: -4, dy: -1, door: DOOR_S, bld: BLD_ROOF_SLATE },
+    { nodeId: 'oi:white_gull_harbor:rusty_anchor_tavern', label: '鏽錨酒館', dx: -1, dy: 8, door: DOOR_E, bld: BLD_ROOF_RED },
+    { nodeId: 'oi:white_gull_harbor:gale_carriage', label: '疾風驛馬行', dx: 1, dy: 12, door: DOOR_W, bld: BLD_ROOF_SLATE },
+    { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
+  ];
+
+  function hash2(x, y, seed) {
+    var h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul((seed || 1337) | 0, 1442695041);
+    h = (h ^ (h >>> 13)) | 0;
+    h = Math.imul(h, 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  function smoothNoise(x, y, scale, seed) {
+    var sx = x / scale, sy = y / scale;
+    var ix = Math.floor(sx), iy = Math.floor(sy);
+    var fx = sx - ix, fy = sy - iy;
+    var ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    var a = hash2(ix, iy, seed), b = hash2(ix + 1, iy, seed);
+    var c = hash2(ix, iy + 1, seed), d = hash2(ix + 1, iy + 1, seed);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  }
+
+  function loadImage(src) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () { resolve(img); };
+      img.onerror = function () { reject(new Error('load failed: ' + src)); };
+      img.src = src;
+    });
+  }
+
+  function distSegSq(px, py, ax, ay, bx, by) {
+    var dx = bx - ax, dy = by - ay;
+    var l2 = dx * dx + dy * dy;
+    if (l2 === 0) return (px - ax) * (px - ax) + (py - ay) * (py - ay);
+    var t = ((px - ax) * dx + (py - ay) * dy) / l2;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    var cx = ax + t * dx, cy = ay + t * dy;
+    return (px - cx) * (px - cx) + (py - cy) * (py - cy);
+  }
+
+  function indexPolylineBuckets(buckets, pts, meta, bucketSize, pad) {
+    for (var i = 0; i < pts.length - 1; i++) {
+      var ax = pts[i][0], ay = pts[i][1], bx = pts[i + 1][0], by = pts[i + 1][1];
+      var minBx = Math.floor((Math.min(ax, bx) - pad) / bucketSize);
+      var maxBx = Math.floor((Math.max(ax, bx) + pad) / bucketSize);
+      var minBy = Math.floor((Math.min(ay, by) - pad) / bucketSize);
+      var maxBy = Math.floor((Math.max(ay, by) + pad) / bucketSize);
+      var seg = { ax: ax, ay: ay, bx: bx, by: by, meta: meta };
+      for (var byi = minBy; byi <= maxBy; byi++) {
+        for (var bxi = minBx; bxi <= maxBx; bxi++) {
+          var key = bxi + ',' + byi;
+          var arr = buckets.get(key);
+          if (!arr) { arr = []; buckets.set(key, arr); }
+          arr.push(seg);
+        }
+      }
+    }
+  }
+
+  function azToTile(pos) {
+    if (!shared.world || !Array.isArray(pos) || pos.length < 2) return [28256.5, 18199.5];
+    var b = shared.world.bounds;
+    var cx = (b.minX + b.maxX) * 0.5;
+    var cy = (b.minY + b.maxY) * 0.5;
+    var span = shared.world.world_span_km;
+    var u = (pos[0] - (cx - span * 0.5)) / span;
+    var v = (pos[1] - (cy - span * 0.5)) / span;
+    return [
+      Math.max(10, Math.min(shared.worldTiles - 10, u * shared.worldTiles)),
+      Math.max(10, Math.min(shared.worldTiles - 10, v * shared.worldTiles)),
+    ];
+  }
+
+  function tileToAz(tx, ty) {
+    if (!shared.world) return [1472.9, 700.5];
+    var b = shared.world.bounds;
+    var cx = (b.minX + b.maxX) * 0.5;
+    var cy = (b.minY + b.maxY) * 0.5;
+    var span = shared.world.world_span_km;
+    return [
+      (cx - span * 0.5) + (tx / shared.worldTiles) * span,
+      (cy - span * 0.5) + (ty / shared.worldTiles) * span,
+    ];
+  }
+
+  function sampleLutRaw(lx, ly) {
+    var cx = Math.max(0, Math.min(shared.lutSize - 1, lx | 0));
+    var cy = Math.max(0, Math.min(shared.lutSize - 1, ly | 0));
+    var idx = (cy * shared.lutSize + cx) * 4;
+    return { cls: shared.lutData[idx], elev: shared.lutData[idx + 1], cellIdx: shared.lutData[idx + 2] };
+  }
+
+  function sampleTerrainAtTile(tx, ty) {
+    var fx = (tx + 0.5) / shared.worldTiles * shared.lutSize;
+    var fy = (ty + 0.5) / shared.worldTiles * shared.lutSize;
+    return sampleLutRaw(Math.floor(fx), Math.floor(fy));
+  }
+
+  // Bilinear continuous biome density weights from the 4 surrounding LUT texels
+  // Eliminates 90° L-shaped LUT staircases on coastlines, beaches, forests & mountains mathematically!
+  function sampleLutBiomeWeights(tx, ty) {
+    var fx = (tx + 0.5) / shared.worldTiles * shared.lutSize - 0.5;
+    var fy = (ty + 0.5) / shared.worldTiles * shared.lutSize - 0.5;
+    var x0 = Math.floor(fx), y0 = Math.floor(fy);
+    var ux = fx - x0, uy = fy - y0;
+    ux = ux * ux * (3 - 2 * ux);
+    uy = uy * uy * (3 - 2 * uy);
+    var c00 = sampleLutRaw(x0, y0).cls;
+    var c10 = sampleLutRaw(x0 + 1, y0).cls;
+    var c01 = sampleLutRaw(x0, y0 + 1).cls;
+    var c11 = sampleLutRaw(x0 + 1, y0 + 1).cls;
+    var w00 = (1 - ux) * (1 - uy), w10 = ux * (1 - uy), w01 = (1 - ux) * uy, w11 = ux * uy;
+    var deepSeaW =
+      (c00 === LUT_DEEP_SEA ? w00 : 0) + (c10 === LUT_DEEP_SEA ? w10 : 0) +
+      (c01 === LUT_DEEP_SEA ? w01 : 0) + (c11 === LUT_DEEP_SEA ? w11 : 0);
+    var shallowW =
+      (c00 === LUT_SHALLOW_SEA ? w00 : 0) + (c10 === LUT_SHALLOW_SEA ? w10 : 0) +
+      (c01 === LUT_SHALLOW_SEA ? w01 : 0) + (c11 === LUT_SHALLOW_SEA ? w11 : 0);
+    var sandW =
+      (c00 === LUT_SAND ? w00 : 0) + (c10 === LUT_SAND ? w10 : 0) +
+      (c01 === LUT_SAND ? w01 : 0) + (c11 === LUT_SAND ? w11 : 0);
+    var forestW =
+      (c00 === LUT_FOREST ? w00 : 0) + (c10 === LUT_FOREST ? w10 : 0) +
+      (c01 === LUT_FOREST ? w01 : 0) + (c11 === LUT_FOREST ? w11 : 0);
+    var mtnW =
+      (c00 === LUT_MOUNTAIN ? w00 : (c00 === LUT_HIGHLAND ? w00 * 0.52 : 0)) +
+      (c10 === LUT_MOUNTAIN ? w10 : (c10 === LUT_HIGHLAND ? w10 * 0.52 : 0)) +
+      (c01 === LUT_MOUNTAIN ? w01 : (c01 === LUT_HIGHLAND ? w01 * 0.52 : 0)) +
+      (c11 === LUT_MOUNTAIN ? w11 : (c11 === LUT_HIGHLAND ? w11 * 0.52 : 0));
+    var waterW = deepSeaW + shallowW;
+    // C-infinity smooth harbor bay coves for all 4 major coastal ports (smooth Gaussian falloff -> ZERO horizontal cutoff lines & ZERO dry-land piers!)
+    // 1. White Gull Harbor (east harbor bay)
+    var wghDx = tx - 28558, wghDy = ty - 18199;
+    if (wghDx > 9 && wghDx < 96 && Math.abs(wghDy) < 68) {
+      var coveY = Math.exp(-(wghDy * wghDy) / (2 * 22 * 22));
+      var coveX = Math.max(0, Math.min(1, (wghDx - 11.2) / 5.5));
+      var coveW = coveY * coveX * 0.94;
+      if (coveW > shallowW) {
+        shallowW = Math.min(1, coveW);
+        waterW = Math.min(1, deepSeaW + shallowW);
+      }
+    }
+    // 2. Gull Tail Port (south harbor inlet), West Strait Ferry (west inlet), North Cape Beacon (north inlet)
+    var portCoves = [
+      [20226, 19625, 0, 1, 11.6],
+      [6867, 10544, -1, 0, 13.6],
+      [17749, 4165, 0, -1, 11.6],
+    ];
+    for (var pci = 0; pci < portCoves.length; pci++) {
+      var pc = portCoves[pci];
+      var pdx = tx - pc[0], pdy = ty - pc[1];
+      var fwd = pdx * pc[2] + pdy * pc[3];
+      var lat = Math.abs(pdx * pc[3] - pdy * pc[2]);
+      if (fwd > pc[4] - 6 && fwd < 238 && lat < 110) {
+        var sig = 16.5 + Math.max(0, fwd - pc[4]) * 0.24;
+        var latG = Math.exp(-(lat * lat) / (2 * sig * sig));
+        var fwdRamp = Math.max(0, Math.min(1, (fwd - pc[4]) / 4.8));
+        var pCoveW = latG * fwdRamp * 0.95;
+        if (pCoveW > shallowW) {
+          shallowW = Math.min(1, pCoveW);
+          waterW = Math.min(1, deepSeaW + shallowW);
+        }
+        // Soft golden sandy beach apron framing the harbor inlet shores
+        var sandSig = sig * 1.48;
+        var sandApron = Math.exp(-(lat * lat) / (2 * sandSig * sandSig)) * Math.max(0, Math.min(1, (fwd - (pc[4] - 3.5)) / 5.5)) * 0.85;
+        if (sandApron > sandW) sandW = Math.min(1, sandApron);
+      }
+    }
+    return {
+      deepSeaW: deepSeaW,
+      shallowW: shallowW,
+      waterW: waterW,
+      sandW: sandW,
+      forestW: forestW,
+      mtnW: mtnW,
+    };
+  }
+
+  // Bilinear continuous elevation heightfield from terrain_lut.png G-channel (0..1)
+  function sampleLutElev(tx, ty) {
+    var fx = (tx + 0.5) / shared.worldTiles * shared.lutSize - 0.5;
+    var fy = (ty + 0.5) / shared.worldTiles * shared.lutSize - 0.5;
+    var x0 = Math.floor(fx), y0 = Math.floor(fy);
+    var ux = fx - x0, uy = fy - y0;
+    ux = ux * ux * (3 - 2 * ux);
+    uy = uy * uy * (3 - 2 * uy);
+    var e00 = sampleLutRaw(x0, y0).elev;
+    var e10 = sampleLutRaw(x0 + 1, y0).elev;
+    var e01 = sampleLutRaw(x0, y0 + 1).elev;
+    var e11 = sampleLutRaw(x0 + 1, y0 + 1).elev;
+    return (e00 * (1 - ux) * (1 - uy) + e10 * ux * (1 - uy) + e01 * (1 - ux) * uy + e11 * ux * uy) / 255.0;
+  }
+
+  // Smooth continuous ridged mountain heightfield combining true island macro ridge spine (LUT G-channel) + fine alpine crags!
+  function sampleRidgeHeightContinuous(wx, wy) {
+    var macroE = sampleLutElev(wx, wy);
+    var n1 = smoothNoise(wx, wy, 9.2, 711);
+    var n2 = smoothNoise(wx + 27.3, wy - 19.7, 4.2, 719);
+    var n3 = smoothNoise(wx - 11.1, wy + 29.4, 2.1, 727);
+    var r1 = 1.0 - Math.abs(2.0 * n1 - 1.0);
+    var r2 = 1.0 - Math.abs(2.0 * n2 - 1.0);
+    var fineRidge = Math.pow(r1, 1.35) * 0.62 + Math.pow(r2, 1.25) * 0.28 + n3 * 0.10;
+    return macroE * 0.55 + fineRidge * (0.28 + 0.35 * macroE);
+  }
+
+  function buildWhiteGullHarborBlueprint(town) {
+    var cx = town.tile[0], cy = town.tile[1];
+    var tmap = new Map();
+    var labels = new Map();
+    var permanentDoors = new Map(); // "tx,ty" -> { nodeId, label, side, bld }
+
+    function setRec(tx, ty, patch) {
+      var k = tx + ',' + ty;
+      var cur = tmap.get(k) || { g: null, ov: 0, bld: BLD_NONE, door: DOOR_NONE };
+      if (patch.g !== undefined && patch.g !== null) cur.g = patch.g;
+      if (patch.ov) cur.ov |= patch.ov;
+      if (patch.bld !== undefined) cur.bld = patch.bld;
+      if (patch.door !== undefined) cur.door = patch.door;
+      tmap.set(k, cur);
+    }
+
+    // 1. Walled city interior [-14..+10, -15..+16] on coastal sand (east harbor bay is carved C-infinity smoothly inside sampleLutBiomeWeights -> ZERO rectangular cutoff lines!)
+    for (var dy = -15; dy <= 16; dy++) {
+      for (var dx = -14; dx <= 10; dx++) {
+        setRec(cx + dx, cy + dy, { g: G_SAND });
+      }
+    }
+
+    // 2. Zeon River flowing continuously West -> East: smooth funnel from 6-tile meandering outer river (w=3) into 2-tile city canal & out to harbor sea!
+    for (var rx = -28; rx <= 14; rx++) {
+      var rOff = Math.round(Math.sin(rx * 0.14) * 0.5);
+      if (rx < -14) {
+        var tFun = Math.max(0, Math.min(1, (-14 - rx) / 14));
+        var halfR = 1 + Math.round(tFun * 1.4);
+        for (var ryf = 5 - halfR; ryf <= 5 + halfR; ryf++) {
+          setRec(cx + rx, cy + ryf, { g: G_GRASS, ov: OV_RIVER });
+        }
+      } else {
+        setRec(cx + rx, cy + 5 + rOff, { g: rx >= 12 ? G_SHALLOW : G_SAND, ov: rx >= 12 ? 0 : OV_RIVER });
+        setRec(cx + rx, cy + 6 + rOff, { g: rx >= 12 ? G_SHALLOW : G_SAND, ov: rx >= 12 ? 0 : OV_RIVER });
+      }
+    }
+
+    // 3. Continuous Stone Avenues (100% aligned to WGH_NODE_OFFSETS & real South Gate highway HW[0] at [0, +16] — ZERO floating dead-end stubs!)
+    // Main North-South Spine (dx = 0: north_gate -15 -> plaza 0 -> bridge +5 -> south_gate +16 -> joins HW[0])
+    for (var sy = -17; sy <= 17; sy++) {
+      setRec(cx, cy + sy, { ov: (sy >= -16 && sy <= 16) ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    }
+    // Main East-West Avenue (dy = 0: West Gate farm track -22 -> rope_ln -9 -> citadel -5 -> plaza 0 -> waterfront +10)
+    for (var sx = -22; sx <= 10; sx++) {
+      setRec(cx + sx, cy, { ov: sx >= -15 ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    }
+    // Eastern Waterfront Promenade (dx = 10, dy = -13..+15) & Inner Ring Avenues (dx = -5, dx = +5, dy = -10, dy = -5, dy = +9, dy = +13)
+    for (var wy = -13; wy <= 15; wy++) setRec(cx + 10, cy + wy, { g: G_COBBLE, ov: OV_ROAD_STONE });
+    for (var wy2 = -10; wy2 <= 13; wy2++) {
+      setRec(cx - 5, cy + wy2, { ov: OV_ROAD_STONE });
+      setRec(cx + 5, cy + wy2, { ov: OV_ROAD_STONE });
+    }
+    for (var wx2 = -9; wx2 <= 8; wx2++) {
+      setRec(cx + wx2, cy - 10, { ov: OV_ROAD_STONE });
+      setRec(cx + wx2, cy - 5, { ov: OV_ROAD_STONE });
+      setRec(cx + wx2, cy + 13, { ov: OV_ROAD_STONE });
+    }
+    for (var wx3 = -9; wx3 <= 10; wx3++) {
+      setRec(cx + wx3, cy + 9, { ov: OV_ROAD_STONE });
+    }
+    // West watergate lane (dx = -9, dy = 0..9)
+    for (var wwy = 0; wwy <= 9; wwy++) setRec(cx - 9, cy + wwy, { ov: OV_ROAD_STONE });
+
+    // Compact 3x3 Market Plaza (-1..+1) so houses & streets stay right inside the 160px viewport!
+    for (var py = -1; py <= 1; py++) {
+      for (var px = -1; px <= 1; px++) {
+        setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
+      }
+    }
+
+    // 4. Continuous Eastern Wooden Harbor Piers jutting EAST into the harbor sea!
+    // North Pier (dock [11,0] -> north_lighthouse [17,0])
+    for (var px1 = 11; px1 <= 18; px1++) setRec(cx + px1, cy, { ov: OV_PIER });
+    for (var py1 = -2; py1 <= 2; py1++) setRec(cx + 18, cy + py1, { ov: OV_PIER });
+    // Waterfront pier connector south to linjin_bridge [11,5] & south_dock [11,10]
+    for (var py2 = 0; py2 <= 10; py2++) setRec(cx + 11, cy + py2, { ov: OV_PIER });
+    // South Pier jutting east at dy = 10 solidly into open turquoise bay water
+    for (var px2 = 11; px2 <= 20; px2++) setRec(cx + px2, cy + 10, { ov: OV_PIER });
+    for (var py3 = 8; py3 <= 12; py3++) setRec(cx + 20, cy + py3, { ov: OV_PIER });
+
+    // 5. Continuous Stone City Walls around WGH (North -15, South +16, West -14, East sea-wall +9 with harbor gates!)
+    for (var wx = -14; wx <= 9; wx++) {
+      if (Math.abs(wx) > 1) {
+        setRec(cx + wx, cy - 15, { ov: OV_WALL });
+        setRec(cx + wx, cy + 16, { ov: OV_WALL });
+      }
+    }
+    for (var wly = -15; wly <= 16; wly++) {
+      if (Math.abs(wly) > 1 && Math.abs(wly - 5) > 1) setRec(cx - 14, cy + wly, { ov: OV_WALL });
+      if (Math.abs(wly) > 1 && Math.abs(wly - 5) > 1 && Math.abs(wly - 10) > 1) setRec(cx + 9, cy + wly, { ov: OV_WALL });
+    }
+
+    // 6. Auto-add Stone Bridges wherever a road crosses Zeon River!
+    tmap.forEach(function (rec) {
+      if ((rec.ov & OV_RIVER) && (rec.ov & (OV_ROAD_STONE | OV_ROAD_DIRT))) rec.ov |= OV_BRIDGE;
+    });
+
+    // 7. Place the 6 Permanent Named Landmark Shops (1-tile standalone, NEVER move!)
+    WGH_PERMANENT_SHOPS.forEach(function (shop) {
+      var stx = cx + shop.dx, sty = cy + shop.dy;
+      setRec(stx, sty, { g: G_COBBLE, bld: shop.bld, door: shop.door });
+      labels.set(stx + ',' + sty, shop.label);
+      permanentDoors.set(stx + ',' + sty, {
+        tx: stx, ty: sty, side: shop.door, bld: shop.bld,
+        label: shop.label, nodeId: shop.nodeId,
+      });
+    });
+
+    // 8. Place standalone 1-tile residential & port houses cleanly along all streets (strictly 1-tile, no touching roofs!)
+    function isRoadAt(rx, ry) {
+      var rr = tmap.get(rx + ',' + ry);
+      return !!(rr && (rr.ov & (OV_ROAD_STONE | OV_ROAD_DIRT)));
+    }
+    for (var hy = -14; hy <= 15; hy++) {
+      for (var hx = -13; hx <= 8; hx++) {
+        if (Math.abs(hx) <= 1 && Math.abs(hy) <= 1) continue;
+        var htx = cx + hx, hty = cy + hy;
+        var cur = tmap.get(htx + ',' + hty);
+        if (cur && (cur.bld !== BLD_NONE || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
+        var adjRoad = isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1);
+        if (!adjRoad) continue;
+        // Keep 1-tile breathing space between houses
+        if ((tmap.get((htx + 1) + ',' + hty)?.bld || 0) !== BLD_NONE ||
+            (tmap.get((htx - 1) + ',' + hty)?.bld || 0) !== BLD_NONE ||
+            (tmap.get(htx + ',' + (hty + 1))?.bld || 0) !== BLD_NONE ||
+            (tmap.get(htx + ',' + (hty - 1))?.bld || 0) !== BLD_NONE) continue;
+        if (((hx + hy) & 1) !== 0 && hash2(htx, hty, 701) < 0.65) continue;
+        var door = DOOR_S;
+        if (isRoadAt(htx, hty + 1)) door = DOOR_S;
+        else if (isRoadAt(htx, hty - 1)) door = DOOR_N;
+        else if (isRoadAt(htx + 1, hty)) door = DOOR_E;
+        else if (isRoadAt(htx - 1, hty)) door = DOOR_W;
+        var bld = hash2(htx, hty, 709) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED;
+        setRec(htx, hty, { g: G_COBBLE, bld: bld, door: door });
+      }
+    }
+
+    // 9. Irrigated Riverbank Wheat Farm outside the West Gate (nestled on fertile Zeon River meadow apron, connected directly to West Gate road — never floating on bare beach sand!)
+    for (var my = -10; my <= 2; my++) {
+      for (var mx = -28; mx <= -15; mx++) {
+        var md = Math.hypot((mx + 21) / 7.2, (my + 4) / 6.2);
+        if (md <= 1.05 + (smoothNoise(cx + mx, cy + my, 4.5, 431) - 0.5) * 0.25) {
+          var mcur = tmap.get((cx + mx) + ',' + (cy + my));
+          if (!mcur || !(mcur.ov & (OV_RIVER | OV_WALL))) {
+            setRec(cx + mx, cy + my, { g: G_GRASS });
+          }
+        }
+      }
+    }
+    [{ x0: -25, y0: -8, w: 8, h: 7 }].forEach(function (fp) {
+      for (var fy = 0; fy < fp.h; fy++) {
+        for (var fx = 0; fx < fp.w; fx++) {
+          var ftx = cx + fp.x0 + fx, fty = cy + fp.y0 + fy;
+          var ex = tmap.get(ftx + ',' + fty);
+          if (ex && (ex.ov & (OV_RIVER | OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL))) continue;
+          var border = fx === 0 || fy === 0 || fx === fp.w - 1 || fy === fp.h - 1;
+          var gate = (fx === Math.floor(fp.w / 2) && fy === fp.h - 1) || (fx === fp.w - 1 && fy === Math.floor(fp.h / 2));
+          setRec(ftx, fty, border ? { g: G_GRASS, ov: gate ? 0 : OV_FENCE } : { g: G_FARMLAND });
+        }
+      }
+    });
+
+    // Collect all real placed houses for 1-to-1 observatory & atlas roof binding (ZERO dots floating in empty sand!)
+    var houses = [];
+    tmap.forEach(function (rec, k) {
+      if (rec.bld !== BLD_NONE) {
+        var spk = k.split(',');
+        houses.push({ tx: Number(spk[0]), ty: Number(spk[1]), bld: rec.bld, door: rec.door });
+      }
+    });
+
+    return {
+      slug: town.slug, name: town.name,
+      minTx: cx - 32, maxTx: cx + 25,
+      minTy: cy - 18, maxTy: cy + 19,
+      tiles: tmap, labels: labels, permanentDoors: permanentDoors, houses: houses,
+    };
+  }
+
+  function buildTownBlueprint(town) {
+    if (town.slug === 'white_gull_harbor') return buildWhiteGullHarborBlueprint(town);
+    var cx = town.tile[0], cy = town.tile[1];
+    var isMajor = town.major;
+    var halfW = isMajor ? 13 : 7, halfH = isMajor ? 11 : 6;
+    var tmap = new Map(), labels = new Map(), permanentDoors = new Map();
+    function setRec(tx, ty, patch) {
+      var k = tx + ',' + ty;
+      var cur = tmap.get(k) || { g: null, ov: 0, bld: BLD_NONE, door: DOOR_NONE };
+      if (patch.g !== undefined && patch.g !== null) cur.g = patch.g;
+      if (patch.ov) cur.ov |= patch.ov;
+      if (patch.bld !== undefined) cur.bld = patch.bld;
+      if (patch.door !== undefined) cur.door = patch.door;
+      tmap.set(k, cur);
+    }
+    var townBaseG = (sampleTerrainAtTile(cx, cy).cls === LUT_SAND) ? G_SAND : G_GRASS;
+    // 1. Town interior ground
+    for (var dy = -halfH; dy <= halfH; dy++) {
+      for (var dx = -halfW; dx <= halfW; dx++) setRec(cx + dx, cy + dy, { g: townBaseG });
+    }
+    // 2. Real multi-block street grid (NO toy '+' crossroad placeholder!)
+    for (var dxa = -halfW - 1; dxa <= halfW + 1; dxa++) {
+      setRec(cx + dxa, cy, { ov: Math.abs(dxa) <= halfW ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    }
+    for (var dya = -halfH - 1; dya <= halfH + 1; dya++) {
+      setRec(cx, cy + dya, { ov: Math.abs(dya) <= halfH ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    }
+    if (isMajor) {
+      // Inner ring avenues creating authentic town blocks around the 3x3 market plaza!
+      var ringX = [-5, 5, -9, 9];
+      var ringY = [-5, 5, -8, 8];
+      for (var rx = -9; rx <= 9; rx++) {
+        setRec(cx + rx, cy - 5, { ov: OV_ROAD_STONE });
+        setRec(cx + rx, cy + 5, { ov: OV_ROAD_STONE });
+      }
+      for (var ry = -8; ry <= 8; ry++) {
+        setRec(cx - 5, cy + ry, { ov: OV_ROAD_STONE });
+        setRec(cx + 5, cy + ry, { ov: OV_ROAD_STONE });
+      }
+      for (var rx2 = -5; rx2 <= 5; rx2++) {
+        setRec(cx + rx2, cy - 8, { ov: OV_ROAD_STONE });
+        setRec(cx + rx2, cy + 8, { ov: OV_ROAD_STONE });
+      }
+      for (var ry2 = -5; ry2 <= 5; ry2++) {
+        setRec(cx - 9, cy + ry2, { ov: OV_ROAD_STONE });
+        setRec(cx + 9, cy + ry2, { ov: OV_ROAD_STONE });
+      }
+      for (var pd = -1; pd <= 1; pd++) {
+        for (var px2 = -1; px2 <= 1; px2++) setRec(cx + px2, cy + pd, { g: G_COBBLE, ov: OV_ROAD_STONE });
+      }
+    }
+    // 3. Town perimeter: masonry city walls for walled ports, timber palisade fence for frontier post towns
+    var periOv = town.walled ? OV_WALL : (isMajor ? OV_FENCE : 0);
+    if (periOv) {
+      for (var dxw = -halfW; dxw <= halfW; dxw++) {
+        if (Math.abs(dxw) > 1) {
+          setRec(cx + dxw, cy - halfH, { ov: periOv });
+          setRec(cx + dxw, cy + halfH, { ov: periOv });
+        }
+      }
+      for (var dyw = -halfH; dyw <= halfH; dyw++) {
+        if (Math.abs(dyw) > 1) {
+          setRec(cx - halfW, cy + dyw, { ov: periOv });
+          setRec(cx + halfW, cy + dyw, { ov: periOv });
+        }
+      }
+    }
+    // 4. Harbor wooden piers for port towns extending solidly into real open bay/strait water
+    if (town.has_port && town.coast_dir && town.coast_dir !== 'none') {
+      var pdx = town.coast_dir === 'east' ? 1 : (town.coast_dir === 'west' ? -1 : 0);
+      var pdy = town.coast_dir === 'south' ? 1 : (town.coast_dir === 'north' ? -1 : 0);
+      var baseOff = pdx !== 0 ? halfW : halfH;
+      var pierLen = isMajor ? 10 : 7;
+      for (var ps = baseOff + 1; ps <= baseOff + pierLen; ps++) {
+        setRec(cx + pdx * ps, cy + pdy * ps, { ov: OV_PIER });
+      }
+      for (var pt2 = -2; pt2 <= 2; pt2++) {
+        setRec(cx + pdx * (baseOff + pierLen) + pdy * pt2, cy + pdy * (baseOff + pierLen) + pdx * pt2, { ov: OV_PIER });
+      }
+    }
+    // 5. Place real standalone 1-tile houses balanced across all 4 quadrants around the plaza (ZERO half-empty towns!)
+    function isRoadAt(rx, ry) { var rr = tmap.get(rx + ',' + ry); return !!(rr && (rr.ov & (OV_ROAD_STONE | OV_ROAD_DIRT))); }
+    var placed = 0, maxH = Math.min(town.roof_count || 16, isMajor ? 58 : 14);
+    var quads = [[], [], [], []]; // 0:NW, 1:NE, 2:SW, 3:SE
+    for (var hy = -halfH + 1; hy <= halfH - 1; hy++) {
+      for (var hx = -halfW + 1; hx <= halfW - 1; hx++) {
+        if (Math.abs(hx) <= 1 && Math.abs(hy) <= 1) continue;
+        var htx = cx + hx, hty = cy + hy;
+        var cur = tmap.get(htx + ',' + hty);
+        if (cur && (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE | OV_PIER))) continue;
+        if (!(isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1))) continue;
+        var qi = (hy < 0 ? 0 : 2) + (hx < 0 ? 0 : 1);
+        var score = Math.hypot(hx * 0.9, hy) + hash2(htx, hty, town.cell_id + 97) * 4.2;
+        quads[qi].push({ hx: hx, hy: hy, htx: htx, hty: hty, score: score });
+      }
+    }
+    for (var qs = 0; qs < 4; qs++) {
+      quads[qs].sort(function (a, b) { return a.score - b.score; });
+    }
+    var qIdx = [0, 0, 0, 0];
+    var progress = true;
+    while (placed < maxH && progress) {
+      progress = false;
+      for (var q = 0; q < 4 && placed < maxH; q++) {
+        var bucket = quads[q];
+        while (qIdx[q] < bucket.length) {
+          var cand = bucket[qIdx[q]++];
+          var ctxH = cand.htx, ctyH = cand.hty;
+          if ((tmap.get((ctxH + 1) + ',' + ctyH)?.bld || 0) !== BLD_NONE ||
+              (tmap.get((ctxH - 1) + ',' + ctyH)?.bld || 0) !== BLD_NONE ||
+              (tmap.get(ctxH + ',' + (ctyH + 1))?.bld || 0) !== BLD_NONE ||
+              (tmap.get(ctxH + ',' + (ctyH - 1))?.bld || 0) !== BLD_NONE) continue;
+          var door = isRoadAt(ctxH, ctyH + 1) ? DOOR_S : isRoadAt(ctxH, ctyH - 1) ? DOOR_N : isRoadAt(ctxH + 1, ctyH) ? DOOR_E : DOOR_W;
+          setRec(ctxH, ctyH, { g: G_COBBLE, bld: hash2(ctxH, ctyH, town.cell_id) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED, door: door });
+          placed++;
+          progress = true;
+          break;
+        }
+      }
+    }
+    // 6. For woodland post towns like 灰松林驛 (greypine_post), surround outer clearing with real lush pine forest sea!
+    var extraR = town.slug === 'greypine_post' ? 28 : (isMajor ? 14 : 5);
+    if (town.slug === 'greypine_post') {
+      for (var fy = -26; fy <= 26; fy++) {
+        for (var fx = -28; fx <= 28; fx++) {
+          var fd = Math.hypot(fx / 16.5, fy / 14.5);
+          if (fd > 1.08 + (smoothNoise(cx + fx, cy + fy, 6.2, 673) - 0.5) * 0.34) {
+            if (Math.abs(fx) > 2 && Math.abs(fy) > 2 && hash2(cx + fx, cy + fy, 683) < 0.72) {
+              setRec(cx + fx, cy + fy, { g: G_FOREST });
+            }
+          }
+        }
+      }
+    }
+    var houses = [];
+    tmap.forEach(function (rec, k) {
+      if (rec.bld !== BLD_NONE) {
+        var spk = k.split(',');
+        houses.push({ tx: Number(spk[0]), ty: Number(spk[1]), bld: rec.bld, door: rec.door });
+      }
+    });
+    return {
+      slug: town.slug, name: town.name,
+      minTx: cx - halfW - extraR, maxTx: cx + halfW + extraR,
+      minTy: cy - halfH - extraR, maxTy: cy + halfH + extraR,
+      tiles: tmap, labels: labels, permanentDoors: permanentDoors, houses: houses,
+    };
+  }
+
+  function findNearbyTowns(tx, ty) {
+    var bx = Math.floor(tx / 1024), by = Math.floor(ty / 1024), out = [];
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        var arr = shared.townSpatial.get((bx + dx) + ',' + (by + dy));
+        if (arr) for (var i = 0; i < arr.length; i++) out.push(arr[i]);
+      }
+    }
+    return out;
+  }
+
+  function getChunk(cx, cy) {
+    var key = cx + ',' + cy;
+    var cached = shared.chunkCache.get(key);
+    if (cached) {
+      shared.chunkCache.delete(key);
+      shared.chunkCache.set(key, cached);
+      return cached;
+    }
+
+    var baseTx = cx * CHUNK_SIZE, baseTy = cy * CHUNK_SIZE;
+    var ground = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+    var overlay = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+    var building = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+    var doors = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+    doors.fill(DOOR_NONE);
+    var cellIds = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
+
+    var nearTowns = findNearbyTowns(baseTx + 16, baseTy + 16);
+    var activeBps = [];
+    for (var ti = 0; ti < nearTowns.length; ti++) {
+      var t = nearTowns[ti];
+      var bp = shared.townBlueprints.get(t.slug);
+      if (!bp && Math.abs(t.tile[0] - (baseTx + 16)) < 70 && Math.abs(t.tile[1] - (baseTy + 16)) < 70) {
+        bp = buildTownBlueprint(t);
+        shared.townBlueprints.set(t.slug, bp);
+      }
+      if (bp && bp.maxTx >= baseTx && bp.minTx < baseTx + CHUNK_SIZE && bp.maxTy >= baseTy && bp.minTy < baseTy + CHUNK_SIZE) {
+        activeBps.push(bp);
+      }
+    }
+
+    var rbx = Math.floor((baseTx + 16) / 128), rby = Math.floor((baseTy + 16) / 128);
+    var roadSegs = [], riverSegs = [];
+    for (var rdy = -1; rdy <= 1; rdy++) {
+      for (var rdx = -1; rdx <= 1; rdx++) {
+        var bk = (rbx + rdx) + ',' + (rby + rdy);
+        var rs = shared.roadBuckets.get(bk);
+        if (rs) for (var a = 0; a < rs.length; a++) roadSegs.push(rs[a]);
+        var rvs = shared.riverBuckets.get(bk);
+        if (rvs) for (var b = 0; b < rvs.length; b++) riverSegs.push(rvs[b]);
+      }
+    }
+
+    for (var ly = 0; ly < CHUNK_SIZE; ly++) {
+      var ty = baseTy + ly;
+      for (var lx = 0; lx < CHUNK_SIZE; lx++) {
+        var tx = baseTx + lx;
+        var idx = ly * CHUNK_SIZE + lx;
+        var lut = sampleTerrainAtTile(tx, ty);
+        cellIds[idx] = lut.cellIdx;
+        var g = G_GRASS, ov = 0, bld = BLD_NONE, door = DOOR_NONE;
+
+        // Smooth bilinear coastline + continuous biome density (ZERO 375m L-shaped LUT staircases on sea/beach/forest/mountains!)
+        var bw = sampleLutBiomeWeights(tx, ty);
+        var coastWave = (smoothNoise(tx, ty, 42, 173) - 0.5) * 0.22 + (smoothNoise(tx, ty, 15, 211) - 0.5) * 0.08;
+        if (bw.waterW + coastWave > 0.50) {
+          g = (bw.deepSeaW + coastWave * 0.55 > 0.48) ? G_SEA : G_SHALLOW;
+        } else if (lut.cls === LUT_RIVER) {
+          g = G_GRASS; ov |= OV_RIVER;
+        } else {
+          var mNoise = (smoothNoise(tx, ty, 11, 71) - 0.5) * 0.44 + (smoothNoise(tx, ty, 4.8, 72) - 0.5) * 0.22;
+          var fNoise = smoothNoise(tx, ty, 11, 83) * 0.44 + smoothNoise(tx, ty, 4.8, 91) * 0.28;
+          var rockScore = bw.mtnW + mNoise;
+          var forestScore = bw.forestW * 0.68 + fNoise;
+          var landFrac = Math.max(0.25, 1.0 - bw.waterW);
+          var sandScore = (bw.sandW / landFrac) + coastWave * 0.55;
+          if (rockScore > 0.54) g = G_MOUNTAIN;
+          else if (rockScore > 0.40) g = G_CLIFF;
+          else if (sandScore > 0.48) g = G_SAND;
+          else if (forestScore > 0.55) g = G_FOREST;
+          else g = G_GRASS;
+        }
+
+        if (g !== G_SEA && g !== G_SHALLOW && riverSegs.length) {
+          for (var ri = 0; ri < riverSegs.length; ri++) {
+            var rv = riverSegs[ri];
+            var rw = rv.meta.width_tiles || 3;
+            var rDistSq = distSegSq(tx + 0.5, ty + 0.5, rv.ax, rv.ay, rv.bx, rv.by);
+            if (rDistSq <= rw * rw) {
+              ov |= OV_RIVER;
+              if (g === G_FOREST || g === G_CLIFF || g === G_MOUNTAIN) g = G_GRASS;
+              break;
+            } else if (g === G_SAND) {
+              // Natural fertile riparian grass verge nourished along coastal riverbanks
+              var bankR = rw + 2.2 + (smoothNoise(tx, ty, 6.5, 513) - 0.5) * 2.6;
+              if (rDistSq <= bankR * bankR) g = G_GRASS;
+            }
+          }
+        }
+        if (g !== G_SEA && g !== G_SHALLOW && roadSegs.length) {
+          for (var di = 0; di < roadSegs.length; di++) {
+            var rd = roadSegs[di];
+            var dSq = distSegSq(tx + 0.5, ty + 0.5, rd.ax, rd.ay, rd.bx, rd.by);
+            if (dSq <= 0.65) {
+              ov |= OV_ROAD_DIRT;
+              if (g === G_FOREST || g === G_CLIFF || g === G_MOUNTAIN) g = G_GRASS;
+              if (ov & OV_RIVER) ov |= OV_BRIDGE;
+              break;
+            } else if ((g === G_CLIFF || g === G_MOUNTAIN) && dSq <= (2.3 + smoothNoise(tx, ty, 4.2, 811) * 1.9)) {
+              // Carve organic winding mountain-pass shoulder (~7.6–10.2m verge) so roadside pillars, boulders & cliffs frame the pass cleanly!
+              g = G_GRASS;
+            }
+          }
+        }
+
+        if (activeBps.length) {
+          var tk = tx + ',' + ty;
+          for (var bi = 0; bi < activeBps.length; bi++) {
+            var rec = activeBps[bi].tiles.get(tk);
+            if (rec) {
+              if (rec.g !== null) {
+                // Keep outer highways clear of procedural town perimeter forest rings
+                if (rec.g === G_FOREST && (ov & (OV_ROAD_DIRT | OV_ROAD_STONE | OV_RIVER))) {
+                  g = G_GRASS;
+                } else {
+                  g = rec.g;
+                }
+                // Keep canalized city river strictly inside blueprint river tiles (no island-wide 8-tile river flooding houses!)
+                if (!(rec.ov & OV_RIVER)) ov &= ~(OV_RIVER | OV_BRIDGE);
+              } else if (g === G_FOREST || g === G_CLIFF) g = G_GRASS;
+              if (rec.ov) ov = (ov & ~OV_ROAD_DIRT) | rec.ov;
+              if (rec.bld !== BLD_NONE) {
+                bld = rec.bld;
+                door = rec.door !== undefined ? rec.door : DOOR_S;
+              }
+            }
+          }
+        }
+
+        ground[idx] = g;
+        overlay[idx] = ov;
+        building[idx] = bld;
+        doors[idx] = door;
+      }
+    }
+
+    // Build procedural floating-point Tree Objects (chunk.trees) with real trunk collision & organic edge scatter!
+    var trees = [];
+    for (var tly = 0; tly < CHUNK_SIZE; tly++) {
+      var tty = baseTy + tly;
+      for (var tlx = 0; tlx < CHUNK_SIZE; tlx++) {
+        var ttx = baseTx + tlx;
+        var tidx = tly * CHUNK_SIZE + tlx;
+        var tg = ground[tidx], tov = overlay[tidx], tbld = building[tidx];
+        if (tbld !== BLD_NONE || (tov & (OV_RIVER | OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_PIER | OV_BRIDGE | OV_FENCE))) continue;
+        var isForestTile = (tg === G_FOREST);
+        var isEdgeScatter = false;
+        if (!isForestTile && tg === G_GRASS && activeBps.length === 0) {
+          // Feather forest borders naturally with sparse standalone meadow edge trees (kills 5m grid staircase!)
+          var adjF =
+            (tlx > 0 && ground[tidx - 1] === G_FOREST) ||
+            (tlx + 1 < CHUNK_SIZE && ground[tidx + 1] === G_FOREST) ||
+            (tly > 0 && ground[tidx - CHUNK_SIZE] === G_FOREST) ||
+            (tly + 1 < CHUNK_SIZE && ground[tidx + CHUNK_SIZE] === G_FOREST);
+          if (adjF && hash2(ttx, tty, 829) < 0.24) isEdgeScatter = true;
+        } else if (!isForestTile && tg === G_SAND && activeBps.length > 0) {
+          // Sparse coastal olive/shade courtyard trees inside sandy harbor towns (keeps pure G_SAND ground underneath!)
+          for (var bpi = 0; bpi < activeBps.length; bpi++) {
+            var abp = activeBps[bpi];
+            if (abp.slug === 'white_gull_harbor') {
+              var wghT = shared.townBySlug.get('white_gull_harbor');
+              if (wghT) {
+                var wdx = ttx - wghT.tile[0], wdy = tty - wghT.tile[1];
+                if (wdx >= -12 && wdx <= 7 && wdy >= -13 && wdy <= 14 && (Math.abs(wdx) > 2 || Math.abs(wdy) > 2)) {
+                  if (hash2(ttx, tty, 913) < 0.10) isEdgeScatter = true;
+                }
+              }
+            }
+          }
+        }
+        if (!isForestTile && !isEdgeScatter) continue;
+
+        var nF = (tly > 0 ? ground[tidx - CHUNK_SIZE] === G_FOREST : true);
+        var sF = (tly + 1 < CHUNK_SIZE ? ground[tidx + CHUNK_SIZE] === G_FOREST : true);
+        var wF = (tlx > 0 ? ground[tidx - 1] === G_FOREST : true);
+        var eF = (tlx + 1 < CHUNK_SIZE ? ground[tidx + 1] === G_FOREST : true);
+        var isIso = isEdgeScatter || (!nF && !sF && !wF && !eF);
+        var count = isIso ? 1 : ((nF && sF && wF && eF) ? 2 : 1);
+
+        for (var ci = 0; ci < count; ci++) {
+          var jx = isIso ? ((hash2(ttx, tty, 701) - 0.5) * (isEdgeScatter ? 0.45 : 0.12)) : ((hash2(ttx * 3 + ci, tty * 5 + 1, 701) - 0.5) * 0.52);
+          var jy = isIso ? ((hash2(ttx, tty, 709) - 0.5) * (isEdgeScatter ? 0.45 : 0.12)) : ((hash2(ttx * 5 + 2, tty * 3 + ci, 709) - 0.5) * 0.52);
+          var ptx = ttx + 0.5 + jx, pty = tty + 0.5 + jy;
+          // Keep tree trunks strictly clear of roads & persistent landmarks (e.g. stone pillars)
+          var tooCloseRoad = false;
+          for (var dri = 0; dri < roadSegs.length; dri++) {
+            var rds = roadSegs[dri];
+            if (distSegSq(ptx, pty, rds.ax, rds.ay, rds.bx, rds.by) < 0.95) { tooCloseRoad = true; break; }
+          }
+          if (tooCloseRoad) continue;
+          var hKind = hash2(ttx * 5 + ci * 13, tty * 7 + 3, 733);
+          var spIdx = isIso ? (hKind < 0.52 ? 0 : (hKind < 0.85 ? 2 : 1)) : (hKind < 0.34 ? 0 : (hKind < 0.60 ? 1 : (hKind < 0.82 ? 2 : 3)));
+          var spMeta = TREE_SPECIES[spIdx] || TREE_SPECIES[0];
+          var crownM = isIso
+            ? (4.6 + hash2(ttx, tty, 719) * 1.1)
+            : (ci === 0 ? (5.6 + hash2(ttx, tty, 719) * 1.35) : (4.2 + hash2(ttx + 9, tty + 4, 727) * 1.1));
+          trees.push({
+            id: 'tree:' + ttx + ':' + tty + ':' + ci,
+            kind: 'tree',
+            kindLabel: spMeta.kindLabel,
+            label: spMeta.label,
+            desc: spMeta.desc,
+            tx: ptx,
+            ty: pty,
+            crown_m: crownM,
+            collide_m: spMeta.collide_m,
+            spIdx: spIdx,
+            sway: (hash2(ttx * 11 + ci, tty * 17, 743) - 0.5) * 0.26,
+          });
+        }
+      }
+    }
+    if (trees.length > 1) trees.sort(function (a, b) { return a.ty - b.ty; });
+
+    // Build 3-tier procedural floating-point Mountain Peaks & Foothill Boulder Objects (chunk.rocks — Approach A!)
+    //  Tier 3: Colossal Alpine Peaks (35m–55m = 7–11 tiles wide!) on 5×5 macro-lattice deep inside mountain massifs
+    //  Tier 2: Foothill Crags & Cliff Spurs (15m–25m = 3–5 tiles wide!) framing mountain skirts & pass walls
+    //  Tier 1: Mossy Pass-Shoulder Boulders (2.5m–4.3m) with circular collision & click-to-inspect!
+    var rocks = [];
+    for (var rly = 0; rly < CHUNK_SIZE; rly++) {
+      var rty = baseTy + rly;
+      for (var rlx = 0; rlx < CHUNK_SIZE; rlx++) {
+        var rtx = baseTx + rlx;
+        var ridx = rly * CHUNK_SIZE + rlx;
+        var rg = ground[ridx], rov = overlay[ridx], rbld = building[ridx];
+        if (rbld !== BLD_NONE || (rov & (OV_RIVER | OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_PIER | OV_BRIDGE))) continue;
+
+        var isRockTile = (rg === G_MOUNTAIN || rg === G_CLIFF);
+        if (isRockTile) {
+          var adjGrassR =
+            (rlx > 0 && ground[ridx - 1] !== G_MOUNTAIN && ground[ridx - 1] !== G_CLIFF) ||
+            (rlx + 1 < CHUNK_SIZE && ground[ridx + 1] !== G_MOUNTAIN && ground[ridx + 1] !== G_CLIFF) ||
+            (rly > 0 && ground[ridx - CHUNK_SIZE] !== G_MOUNTAIN && ground[ridx - CHUNK_SIZE] !== G_CLIFF) ||
+            (rly + 1 < CHUNK_SIZE && ground[ridx + CHUNK_SIZE] !== G_MOUNTAIN && ground[ridx + CHUNK_SIZE] !== G_CLIFF);
+
+          // Check distance to nearest road centerline (keeps giant peaks behind the pass wall, never covering the road!)
+          var minRdSq = 9999;
+          for (var rdi = 0; rdi < roadSegs.length; rdi++) {
+            var rds2 = roadSegs[rdi];
+            var ds = distSegSq(rtx + 0.5, rty + 0.5, rds2.ax, rds2.ay, rds2.bx, rds2.by);
+            if (ds < minRdSq) minRdSq = ds;
+          }
+
+          var locElev = sampleLutElev(rtx + 0.5, rty + 0.5);
+          // Tier 3: Colossal Multi-Tile Alpine Peaks (32m–48m = 6.4–9.6 tiles wide!) strictly >= 5.3 tiles clear of roads so spires never poke onto the highway!
+          var modX5 = ((rtx % 5) + 5) % 5, modY5 = ((rty % 5) + 5) % 5;
+          var isMacroPeak = (!adjGrassR && minRdSq >= 28.0) &&
+            ((modX5 === 0 && modY5 === 0) || (modX5 === 2 && modY5 === 3 && hash2(rtx, rty, 953) < 0.72));
+          if (isMacroPeak) {
+            var p3x = rtx + 0.5 + (hash2(rtx * 3 + 1, rty * 5 + 2, 911) - 0.5) * 1.8;
+            var p3y = rty + 0.5 + (hash2(rtx * 5 + 3, rty * 3 + 7, 919) - 0.5) * 1.8;
+            var hp3 = hash2(rtx * 7 + 3, rty * 11 + 5, 971);
+            var spP3 = locElev > 0.62 ? (hp3 < 0.38 ? 0 : (hp3 < 0.72 ? 3 : (hp3 < 0.88 ? 1 : 2))) : Math.floor(hp3 * 4);
+            var pm3 = PEAK_SPECIES[spP3] || PEAK_SPECIES[0];
+            var sz3 = 32.0 + locElev * 10.0 + hash2(rtx, rty, 977) * 8.0; // 32m–50m (6.4–10 tiles wide!)
+            rocks.push({
+              id: 'peak3:' + rtx + ':' + rty,
+              kind: 'peak',
+              isPeak: true,
+              tier: 3,
+              kindLabel: pm3.kindLabel,
+              label: pm3.label,
+              desc: pm3.desc,
+              tx: p3x,
+              ty: p3y,
+              size_m: sz3,
+              collide_m: 0,
+              spIdx: spP3,
+              sway: (hash2(rtx * 13, rty * 19, 983) - 0.5) * 0.08,
+            });
+          }
+
+          // Tier 2: Foothill Crags & Cliff Spurs — compact pass-edge walls (10–15.5m, >=2.05 tiles clear of road) + denser interior crags (16–24m)!
+          var modX3 = ((rtx % 3) + 3) % 3, modY3 = ((rty % 3) + 3) % 3;
+          var isEdgeCrag = adjGrassR && minRdSq >= 4.2 && hash2(rtx, rty, 967) < 0.64;
+          var isInnerCrag = !adjGrassR && minRdSq >= 6.8 && (
+            (modX3 === 1 && modY3 === 1 && hash2(rtx, rty, 961) < 0.68) ||
+            (modX3 === 0 && modY3 === 2 && hash2(rtx, rty, 963) < 0.56)
+          );
+          if (isEdgeCrag || isInnerCrag) {
+            var p2x = rtx + 0.5 + (hash2(rtx * 5 + 1, rty * 7 + 3, 913) - 0.5) * 0.78;
+            var p2y = rty + 0.5 + (hash2(rtx * 7 + 2, rty * 5 + 9, 921) - 0.5) * 0.78;
+            var hp2 = hash2(rtx * 11 + 2, rty * 13 + 7, 973);
+            var spP2 = isEdgeCrag ? (hp2 < 0.45 ? 2 : (hp2 < 0.80 ? 1 : 3)) : Math.floor(hp2 * 4);
+            var pm2 = PEAK_SPECIES[spP2] || PEAK_SPECIES[2];
+            var sz2 = isEdgeCrag
+              ? (10.0 + hash2(rtx, rty, 979) * 5.5)  // 10m–15.5m (2.0–3.1 tiles; hugs pass shoulder without touching road!)
+              : (16.0 + hash2(rtx, rty, 979) * 8.0); // 16m–24m (3.2–4.8 tiles; seamless transition into Tier 3 main peaks!)
+            rocks.push({
+              id: 'peak2:' + rtx + ':' + rty,
+              kind: 'peak',
+              isPeak: true,
+              tier: 2,
+              kindLabel: pm2.kindLabel,
+              label: pm2.label,
+              desc: pm2.desc,
+              tx: p2x,
+              ty: p2y,
+              size_m: sz2,
+              collide_m: 0,
+              spIdx: spP2,
+              sway: (hash2(rtx * 17, rty * 23, 987) - 0.5) * 0.10,
+            });
+          }
+        } else if (rg === G_GRASS && activeBps.length === 0) {
+          // Tier 1: Organic mossy foothill boulders (2.5m–4.3m) scattered along mountain-pass verges & foothill transitions!
+          var adjRock =
+            (rlx > 0 && (ground[ridx - 1] === G_MOUNTAIN || ground[ridx - 1] === G_CLIFF)) ||
+            (rlx + 1 < CHUNK_SIZE && (ground[ridx + 1] === G_MOUNTAIN || ground[ridx + 1] === G_CLIFF)) ||
+            (rly > 0 && (ground[ridx - CHUNK_SIZE] === G_MOUNTAIN || ground[ridx - CHUNK_SIZE] === G_CLIFF)) ||
+            (rly + 1 < CHUNK_SIZE && (ground[ridx + CHUNK_SIZE] === G_MOUNTAIN || ground[ridx + CHUNK_SIZE] === G_CLIFF));
+          if (!adjRock || hash2(rtx, rty, 941) >= 0.44) continue;
+
+          var bjx = (hash2(rtx, rty, 929) - 0.5) * 0.62;
+          var bjy = (hash2(rtx, rty, 937) - 0.5) * 0.62;
+          var btx = rtx + 0.5 + bjx, bty = rty + 0.5 + bjy;
+          var tooCloseRdB = false;
+          for (var rbi = 0; rbi < roadSegs.length; rbi++) {
+            var rdsB = roadSegs[rbi];
+            if (distSegSq(btx, bty, rdsB.ax, rdsB.ay, rdsB.bx, rdsB.by) < 1.05) { tooCloseRdB = true; break; }
+          }
+          if (tooCloseRdB) continue;
+          var nearLandmark = false;
+          if (shared.propBuckets.size > 0) {
+            var lProps = queryPropsInRect(btx - 1.2, bty - 1.2, btx + 1.2, bty + 1.2);
+            for (var lpi = 0; lpi < lProps.length; lpi++) {
+              if (Math.hypot(btx - lProps[lpi].tx, bty - lProps[lpi].ty) < 0.95) { nearLandmark = true; break; }
+            }
+          }
+          if (nearLandmark) continue;
+
+          var spB = Math.floor(hash2(rtx * 5, rty * 7, 947) * 4);
+          var bMeta = BOULDER_SPECIES[spB] || BOULDER_SPECIES[0];
+          var bSz = 2.5 + hash2(rtx + 3, rty + 9, 991) * 1.8;
+          rocks.push({
+            id: 'boulder:' + rtx + ':' + rty,
+            kind: 'boulder',
+            isPeak: false,
+            tier: 1,
+            kindLabel: bMeta.kindLabel,
+            label: bMeta.label,
+            desc: bMeta.desc,
+            tx: btx,
+            ty: bty,
+            size_m: bSz,
+            collide_m: bMeta.collide_m * (bSz / 3.0),
+            spIdx: spB,
+            sway: (hash2(rtx * 17, rty * 23, 997) - 0.5) * 0.14,
+          });
+        }
+      }
+    }
+    if (rocks.length > 1) rocks.sort(function (a, b) { return a.ty - b.ty; });
+
+    var chunk = { cx: cx, cy: cy, ground: ground, overlay: overlay, building: building, doors: doors, cellIds: cellIds, trees: trees, rocks: rocks };
+    shared.chunkCache.set(key, chunk);
+    if (shared.chunkCache.size > 256) shared.chunkCache.delete(shared.chunkCache.keys().next().value);
+    return chunk;
+  }
+
+  function sampleTileFull(tx, ty) {
+    if (!shared.ready || tx < 0 || ty < 0 || tx >= shared.worldTiles || ty >= shared.worldTiles) {
+      return { g: G_SEA, ov: 0, bld: BLD_NONE, door: DOOR_NONE, cellId: 255 };
+    }
+    var cx = Math.floor(tx / CHUNK_SIZE), cy = Math.floor(ty / CHUNK_SIZE);
+    var ch = getChunk(cx, cy);
+    var idx = (ty - cy * CHUNK_SIZE) * CHUNK_SIZE + (tx - cx * CHUNK_SIZE);
+    var g = ch.ground[idx], ov = ch.overlay[idx], bld = ch.building[idx], door = ch.doors[idx];
+    if (liveState.wildTiles.size > 0 && bld === BLD_NONE) {
+      var wt = liveState.wildTiles.get(tx + ',' + ty);
+      if (wt) {
+        if (wt.g !== undefined && wt.g !== null && g !== G_SEA && g !== G_SHALLOW) g = wt.g;
+        if (wt.ov) ov |= wt.ov;
+      }
+    }
+    return { g: g, ov: ov, bld: bld, door: door, cellId: ch.cellIds[idx] };
+  }
+
+  function isSolidAtWorldPoint(wx, wy) {
+    var tx = Math.floor(wx), ty = Math.floor(wy);
+    var t = sampleTileFull(tx, ty);
+    if (t.ov & (OV_BRIDGE | OV_PIER)) return false;
+    if (t.g === G_SEA || t.g === G_SHALLOW || (t.ov & OV_RIVER)) return true;
+    if (t.bld !== BLD_NONE || t.g === G_CLIFF || t.g === G_MOUNTAIN) return true;
+    if (t.ov & OV_WALL) {
+      var fx = wx - tx, fy = wy - ty;
+      return fx > 0.25 && fx < 0.75 && fy > 0.25 && fy < 0.75;
+    }
+    if (t.ov & OV_FENCE) {
+      var fx2 = wx - tx, fy2 = wy - ty;
+      return fx2 > 0.34 && fx2 < 0.66 && fy2 > 0.34 && fy2 < 0.66;
+    }
+    return false;
+  }
+
+  function queryPropsInRect(minTx, minTy, maxTx, maxTy) {
+    if (shared.propBuckets.size === 0) return [];
+    var bx0 = Math.floor(minTx / PROP_BUCKET_SIZE);
+    var bx1 = Math.floor(maxTx / PROP_BUCKET_SIZE);
+    var by0 = Math.floor(minTy / PROP_BUCKET_SIZE);
+    var by1 = Math.floor(maxTy / PROP_BUCKET_SIZE);
+    var out = [];
+    for (var by = by0; by <= by1; by++) {
+      for (var bx = bx0; bx <= bx1; bx++) {
+        var arr = shared.propBuckets.get(bx + ',' + by);
+        if (!arr) continue;
+        for (var i = 0; i < arr.length; i++) {
+          var p = arr[i];
+          if (p.tx >= minTx && p.tx <= maxTx && p.ty >= minTy && p.ty <= maxTy) out.push(p);
+        }
+      }
+    }
+    if (out.length > 1) out.sort(function (a, b) { return a.ty - b.ty; });
+    return out;
+  }
+
+  function queryTreesInRect(minTx, minTy, maxTx, maxTy) {
+    if (!shared.ready) return [];
+    var cx0 = Math.max(0, Math.floor(minTx / CHUNK_SIZE));
+    var cx1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTx / CHUNK_SIZE));
+    var cy0 = Math.max(0, Math.floor(minTy / CHUNK_SIZE));
+    var cy1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTy / CHUNK_SIZE));
+    var out = [];
+    for (var cy = cy0; cy <= cy1; cy++) {
+      for (var cx = cx0; cx <= cx1; cx++) {
+        var ch = getChunk(cx, cy);
+        var arr = ch.trees;
+        if (!arr || !arr.length) continue;
+        for (var i = 0; i < arr.length; i++) {
+          var t = arr[i];
+          if (t.tx >= minTx && t.tx <= maxTx && t.ty >= minTy && t.ty <= maxTy) out.push(t);
+        }
+      }
+    }
+    if (out.length > 1) out.sort(function (a, b) { return a.ty - b.ty; });
+    return out;
+  }
+
+  function queryRocksInRect(minTx, minTy, maxTx, maxTy) {
+    if (!shared.ready) return [];
+    var cx0 = Math.max(0, Math.floor(minTx / CHUNK_SIZE));
+    var cx1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTx / CHUNK_SIZE));
+    var cy0 = Math.max(0, Math.floor(minTy / CHUNK_SIZE));
+    var cy1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTy / CHUNK_SIZE));
+    var out = [];
+    for (var cy = cy0; cy <= cy1; cy++) {
+      for (var cx = cx0; cx <= cx1; cx++) {
+        var ch = getChunk(cx, cy);
+        var arr = ch.rocks;
+        if (!arr || !arr.length) continue;
+        for (var i = 0; i < arr.length; i++) {
+          var r = arr[i];
+          if (r.tx >= minTx && r.tx <= maxTx && r.ty >= minTy && r.ty <= maxTy) out.push(r);
+        }
+      }
+    }
+    if (out.length > 1) out.sort(function (a, b) { return a.ty - b.ty; });
+    return out;
+  }
+
+  function resolvePropSprite(prop) {
+    if (!prop) return null;
+    if (prop.kind === 'stone_pillar') return shared.tiles.stone_pillar || null;
+    return shared.tiles[prop.kind] || null;
+  }
+
+  function canStandAt(wx, wy) {
+    var r = (PERSON_DIAM_M * 0.5) / TILE_M;
+    if (isSolidAtWorldPoint(wx - r, wy - r) ||
+        isSolidAtWorldPoint(wx + r, wy - r) ||
+        isSolidAtWorldPoint(wx - r, wy + r) ||
+        isSolidAtWorldPoint(wx + r, wy + r)) {
+      return false;
+    }
+    // Real circular collision against persistent world props (stone pillars, steles, wells, etc.)
+    if (shared.propBuckets.size > 0) {
+      var nearProps = queryPropsInRect(wx - 2, wy - 2, wx + 2, wy + 2);
+      for (var i = 0; i < nearProps.length; i++) {
+        var p = nearProps[i];
+        if (!p.collide_m || p.collide_m <= 0) continue;
+        var minDist = (p.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
+        if (Math.hypot(wx - p.tx, wy - p.ty) < minDist) return false;
+      }
+    }
+    // Real circular tree-trunk collision (small trunk hull lets player weave smoothly under wide canopies!)
+    var nearTrees = queryTreesInRect(wx - 1.2, wy - 1.2, wx + 1.2, wy + 1.2);
+    for (var ti = 0; ti < nearTrees.length; ti++) {
+      var tr = nearTrees[ti];
+      if (!tr.collide_m || tr.collide_m <= 0) continue;
+      var minTrunk = (tr.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
+      if (Math.hypot(wx - tr.tx, wy - tr.ty) < minTrunk) return false;
+    }
+    // Real circular foothill boulder collision
+    var nearRocks = queryRocksInRect(wx - 1.5, wy - 1.5, wx + 1.5, wy + 1.5);
+    for (var ri = 0; ri < nearRocks.length; ri++) {
+      var rk = nearRocks[ri];
+      if (!rk.collide_m || rk.collide_m <= 0) continue;
+      var minRk = (rk.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
+      if (Math.hypot(wx - rk.tx, wy - rk.ty) < minRk) return false;
+    }
+    return true;
+  }
+
+  function findNearestWalkable(wx, wy) {
+    if (canStandAt(wx, wy)) return [wx, wy];
+    var bx = Math.floor(wx), by = Math.floor(wy);
+    for (var r = 1; r <= 12; r++) {
+      for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          if (canStandAt(bx + dx + 0.5, by + dy + 0.5)) return [bx + dx + 0.5, by + dy + 0.5];
+        }
+      }
+    }
+    return [wx, wy];
+  }
+
+  function blockColorOf(t) {
+    if (t.bld === BLD_ROOF_RED) return '#b45e3c';
+    if (t.bld === BLD_ROOF_SLATE) return '#6f828e';
+    if (t.ov & OV_WALL) return '#565450';
+    if (t.ov & OV_BRIDGE) return '#b5a385';
+    if (t.ov & OV_PIER) return '#9c784e';
+    if (t.ov & OV_FENCE) return '#845e35';
+    if (t.ov & OV_RIVER) return '#78c0d0';
+    if (t.ov & OV_ROAD_STONE) return '#c2b090';
+    if (t.ov & OV_ROAD_DIRT) return '#c9b386';
+    switch (t.g) {
+      case G_SEA: return '#619eac';
+      case G_SHALLOW: return '#8bcfd2';
+      case G_SAND: return '#f2dfa8';
+      case G_COBBLE: return '#c0ad8c';
+      case G_FARMLAND: return '#b6853c';
+      case G_FOREST: return '#596830';
+      case G_CLIFF: return '#968d78';
+      case G_MOUNTAIN: return '#7e7666';
+      default: return '#b0ad57';
+    }
+  }
+
+  function tileImageForGround(g) {
+    switch (g) {
+      case G_SEA: case G_SHALLOW: return shared.tiles.sea;
+      case G_SAND: return shared.tiles.sand;
+      case G_COBBLE: return shared.tiles.cobble;
+      case G_FARMLAND: return shared.tiles.farmland;
+      case G_FOREST: return shared.tiles.forest;
+      case G_CLIFF: return shared.tiles.cliff;
+      case G_MOUNTAIN: return shared.tiles.mountain;
+      default: return shared.tiles.grass;
+    }
+  }
+
+  // Raw 8-neighbor mask including direct diagonal neighbors (for organic 45° trails & continuous landforms)
+  function rawMask8(tx, ty, testFn) {
+    var m = 0;
+    if (testFn(tx, ty - 1)) m |= 1;      // N
+    if (testFn(tx + 1, ty)) m |= 2;      // E
+    if (testFn(tx, ty + 1)) m |= 4;      // S
+    if (testFn(tx - 1, ty)) m |= 8;      // W
+    if (testFn(tx + 1, ty - 1)) m |= 16; // NE
+    if (testFn(tx + 1, ty + 1)) m |= 32; // SE
+    if (testFn(tx - 1, ty + 1)) m |= 64; // SW
+    if (testFn(tx - 1, ty - 1)) m |= 128;// NW
+    return m;
+  }
+
+  // Build organic rounded road clip path supporting BOTH cardinal AND 45° diagonal seamless connections!
+  function buildOrganicRoadPath(ctx, sx, sy, s, rawM, widthFrac) {
+    var cx = sx + s * 0.5, cy = sy + s * 0.5, half = s * widthFrac * 0.5, pad = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(cx + half, cy);
+    ctx.arc(cx, cy, half, 0, Math.PI * 2);
+    if (rawM & 1) ctx.rect(cx - half, sy - pad, half * 2, s * 0.5 + pad);
+    if (rawM & 2) ctx.rect(cx, cy - half, s * 0.5 + pad, half * 2);
+    if (rawM & 4) ctx.rect(cx - half, cy, half * 2, s * 0.5 + pad);
+    if (rawM & 8) ctx.rect(sx - pad, cy - half, s * 0.5 + pad, half * 2);
+    // Diagonal 45° arms (smooth continuous ribbon straight through tile corners!)
+    var diagHalf = half * 0.7071;
+    function addDiag(txCorner, tyCorner) {
+      var dx = txCorner - cx, dy = tyCorner - cy;
+      var nx = -dy / Math.hypot(dx, dy) * half, ny = dx / Math.hypot(dx, dy) * half;
+      ctx.moveTo(cx + nx, cy + ny);
+      ctx.lineTo(txCorner + nx, tyCorner + ny);
+      ctx.lineTo(txCorner - nx, tyCorner - ny);
+      ctx.lineTo(cx - nx, cy - ny);
+      ctx.closePath();
+    }
+    if (rawM & 16) addDiag(sx + s + pad, sy - pad);
+    if (rawM & 32) addDiag(sx + s + pad, sy + s + pad);
+    if (rawM & 64) addDiag(sx - pad, sy + s + pad);
+    if (rawM & 128) addDiag(sx - pad, sy - pad);
+  }
+
+  // Build organic scalloped silhouette for continuous tree seas & mountain ridges:
+  // Flush full-bleed along any side/corner touching the same landform, organically curved lobes on exposed grass edges!
+  function buildOrganicMassPath(ctx, tx, ty, sx, sy, s, m, insetFrac, isCanopy, appendPath) {
+    var pad = 0.8;
+    var hasN = (m & 1) !== 0, hasE = (m & 2) !== 0, hasS = (m & 4) !== 0, hasW = (m & 8) !== 0;
+    var rIn = s * insetFrac;
+    var x0 = hasW ? (sx - pad) : (sx + rIn);
+    var y0 = hasN ? (sy - pad) : (sy + rIn);
+    var x1 = hasE ? (sx + s + pad) : (sx + s - rIn);
+    var y1 = hasS ? (sy + s + pad) : (sy + s - rIn);
+    var cr = Math.min((x1 - x0) * 0.45, (y1 - y0) * 0.45, s * (isCanopy ? 0.34 : 0.28));
+    var rTL = (!hasN && !hasW) ? cr : 0;
+    var rTR = (!hasN && !hasE) ? cr : 0;
+    var rBR = (!hasS && !hasE) ? cr : 0;
+    var rBL = (!hasS && !hasW) ? cr : 0;
+
+    if (!appendPath) ctx.beginPath();
+    ctx.roundRect(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0), [rTL, rTR, rBR, rBL]);
+
+    // Add organic overlapping tree-crown puffs or rocky buttress lobes along exposed faces to kill straight grid lines!
+    var cx = sx + s * 0.5, cy = sy + s * 0.5;
+    var h1 = hash2(tx, ty, 311), h2 = hash2(tx, ty, 521), h3 = hash2(tx, ty, 739);
+    if (isCanopy) {
+      var puffR = s * (0.24 + h1 * 0.08);
+      if (!hasN) {
+        ctx.moveTo(cx - s * 0.16 + puffR, y0 + s * 0.14); ctx.arc(cx - s * 0.16, y0 + s * 0.14, puffR, 0, Math.PI * 2);
+        ctx.moveTo(cx + s * 0.18 + puffR * 0.9, y0 + s * 0.16); ctx.arc(cx + s * 0.18, y0 + s * 0.16, puffR * 0.9, 0, Math.PI * 2);
+      }
+      if (!hasS) {
+        ctx.moveTo(cx - s * 0.14 + puffR * 0.92, y1 - s * 0.14); ctx.arc(cx - s * 0.14, y1 - s * 0.14, puffR * 0.92, 0, Math.PI * 2);
+        ctx.moveTo(cx + s * 0.18 + puffR, y1 - s * 0.15); ctx.arc(cx + s * 0.18, y1 - s * 0.15, puffR, 0, Math.PI * 2);
+      }
+      if (!hasW) {
+        ctx.moveTo(x0 + s * 0.15 + puffR * 0.95, cy - s * 0.15); ctx.arc(x0 + s * 0.15, cy - s * 0.15, puffR * 0.95, 0, Math.PI * 2);
+        ctx.moveTo(x0 + s * 0.14 + puffR * 0.88, cy + s * 0.17); ctx.arc(x0 + s * 0.14, cy + s * 0.17, puffR * 0.88, 0, Math.PI * 2);
+      }
+      if (!hasE) {
+        ctx.moveTo(x1 - s * 0.15 + puffR * 0.92, cy - s * 0.16); ctx.arc(x1 - s * 0.15, cy - s * 0.16, puffR * 0.92, 0, Math.PI * 2);
+        ctx.moveTo(x1 - s * 0.14 + puffR * 0.96, cy + s * 0.16); ctx.arc(x1 - s * 0.14, cy + s * 0.16, puffR * 0.96, 0, Math.PI * 2);
+      }
+      if (!hasN && !hasE && !hasS && !hasW) {
+        // Standalone shade tree: lush round 4-lobe watercolor canopy
+        var rC = s * (0.36 + h2 * 0.06);
+        ctx.moveTo(cx + rC, cy); ctx.arc(cx, cy, rC, 0, Math.PI * 2);
+      }
+    } else {
+      // Mountain / cliff irregular craggy lobes
+      var rR = s * (0.20 + h3 * 0.08);
+      if (!hasN) { ctx.moveTo(cx + (h1 - 0.5) * s * 0.24 + rR, y0 + s * 0.16); ctx.arc(cx + (h1 - 0.5) * s * 0.24, y0 + s * 0.16, rR, 0, Math.PI * 2); }
+      if (!hasS) { ctx.moveTo(cx + (h2 - 0.5) * s * 0.24 + rR, y1 - s * 0.16); ctx.arc(cx + (h2 - 0.5) * s * 0.24, y1 - s * 0.16, rR, 0, Math.PI * 2); }
+      if (!hasW) { ctx.moveTo(x0 + s * 0.16 + rR, cy + (h2 - 0.5) * s * 0.24); ctx.arc(x0 + s * 0.16, cy + (h2 - 0.5) * s * 0.24, rR, 0, Math.PI * 2); }
+      if (!hasE) { ctx.moveTo(x1 - s * 0.16 + rR, cy + (h1 - 0.5) * s * 0.24); ctx.arc(x1 - s * 0.16, cy + (h1 - 0.5) * s * 0.24, rR, 0, Math.PI * 2); }
+    }
+  }
+
+  function neighborMask8(tx, ty, testFn) {
+    var n = testFn(tx, ty - 1), e = testFn(tx + 1, ty), s = testFn(tx, ty + 1), w = testFn(tx - 1, ty);
+    var m = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
+    if (n && e && testFn(tx + 1, ty - 1)) m |= 16;
+    if (s && e && testFn(tx + 1, ty + 1)) m |= 32;
+    if (s && w && testFn(tx - 1, ty + 1)) m |= 64;
+    if (n && w && testFn(tx - 1, ty - 1)) m |= 128;
+    return m;
+  }
+
+  function neighborMask(tx, ty, maskBits) {
+    return neighborMask8(tx, ty, function (x, y) { return (sampleTileFull(x, y).ov & maskBits) !== 0; });
+  }
+
+  function buildRibbonPath(ctx, sx, sy, s, m, widthFrac) {
+    var cx = sx + s * 0.5, cy = sy + s * 0.5, w = s * widthFrac, half = w * 0.5, pad = 0.6;
+    ctx.beginPath();
+    ctx.rect(cx - half, cy - half, w, w);
+    if (m & 1) ctx.rect(cx - half, sy - pad, w, s * 0.5 + pad);
+    if (m & 2) ctx.rect(cx, cy - half, s * 0.5 + pad, w);
+    if (m & 4) ctx.rect(cx - half, cy, w, s * 0.5 + pad);
+    if (m & 8) ctx.rect(sx - pad, cy - half, s * 0.5 + pad, w);
+    if (m & 16) ctx.rect(cx, sy - pad, s * 0.5 + pad, s * 0.5 + pad);
+    if (m & 32) ctx.rect(cx, cy, s * 0.5 + pad, s * 0.5 + pad);
+    if (m & 64) ctx.rect(sx - pad, cy, s * 0.5 + pad, s * 0.5 + pad);
+    if (m & 128) ctx.rect(sx - pad, sy - pad, s * 0.5 + pad, s * 0.5 + pad);
+  }
+
+  function drawContinuousRibbon(ctx, sx, sy, s, m, widthFrac, fillStyle, edgeStyle, edgeWidth) {
+    var cx = sx + s * 0.5, cy = sy + s * 0.5, w = s * widthFrac, half = w * 0.5;
+    ctx.save();
+    if (fillStyle) {
+      buildRibbonPath(ctx, sx, sy, s, m, widthFrac);
+      ctx.fillStyle = fillStyle;
+      ctx.fill();
+    }
+    if (edgeStyle && edgeWidth > 0.4) {
+      ctx.strokeStyle = edgeStyle;
+      ctx.lineWidth = edgeWidth;
+      ctx.beginPath();
+      if (!(m & 1)) { ctx.moveTo(cx - half, cy - half); ctx.lineTo(cx + half, cy - half); }
+      if (!(m & 4)) { ctx.moveTo(cx - half, cy + half); ctx.lineTo(cx + half, cy + half); }
+      if (!(m & 8)) { ctx.moveTo(cx - half, cy - half); ctx.lineTo(cx - half, cy + half); }
+      if (!(m & 2)) { ctx.moveTo(cx + half, cy - half); ctx.lineTo(cx + half, cy + half); }
+      if (m & 1) {
+        if (!(m & 128)) { ctx.moveTo(cx - half, sy); ctx.lineTo(cx - half, cy - half); }
+        if (!(m & 16))  { ctx.moveTo(cx + half, sy); ctx.lineTo(cx + half, cy - half); }
+      }
+      if (m & 4) {
+        if (!(m & 64)) { ctx.moveTo(cx - half, cy + half); ctx.lineTo(cx - half, sy + s); }
+        if (!(m & 32)) { ctx.moveTo(cx + half, cy + half); ctx.lineTo(cx + half, sy + s); }
+      }
+      if (m & 8) {
+        if (!(m & 128)) { ctx.moveTo(sx, cy - half); ctx.lineTo(cx - half, cy - half); }
+        if (!(m & 64))  { ctx.moveTo(sx, cy + half); ctx.lineTo(cx - half, cy + half); }
+      }
+      if (m & 2) {
+        if (!(m & 16)) { ctx.moveTo(cx + half, cy - half); ctx.lineTo(sx + s, cy - half); }
+        if (!(m & 32)) { ctx.moveTo(cx + half, cy + half); ctx.lineTo(sx + s, cy + half); }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTileOverlay(ctx, tx, ty, sx, sy, s, ov) {
+    if (ov & OV_RIVER) {
+      var rm = neighborMask8(tx, ty, function (x, y) {
+        var nt = sampleTileFull(x, y);
+        return (nt.ov & OV_RIVER) !== 0 || nt.g <= G_SHALLOW;
+      });
+      drawContinuousRibbon(ctx, sx, sy, s, rm, 0.90, '#c7b48a', null, 0);
+      ctx.save();
+      buildRibbonPath(ctx, sx, sy, s, rm, 0.74);
+      ctx.clip();
+      var rvPat = ctx.createPattern(shared.tiles.sea, 'repeat');
+      if (rvPat && rvPat.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scRv = (s * 2.1) / (shared.tiles.sea.naturalWidth || 160);
+        rvPat.setTransform(new DOMMatrix().translate(sx - tx * s, sy - ty * s).scale(scRv, scRv));
+        ctx.fillStyle = rvPat;
+        ctx.fillRect(sx - 1, sy - 1, s + 2, s + 2);
+      } else {
+        ctx.drawImage(shared.tiles.sea, sx, sy, s + 0.6, s + 0.6);
+      }
+      ctx.restore();
+      drawContinuousRibbon(ctx, sx, sy, s, rm, 0.74, null, 'rgba(42, 74, 86, 0.52)', Math.max(1, s * 0.015));
+    }
+    if (ov & OV_ROAD_STONE) {
+      var dm = neighborMask(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
+      ctx.save();
+      buildRibbonPath(ctx, sx, sy, s, dm, 0.78);
+      ctx.clip();
+      ctx.drawImage(shared.tiles.cobble, sx, sy, s + 0.6, s + 0.6);
+      ctx.restore();
+      drawContinuousRibbon(ctx, sx, sy, s, dm, 0.78, null, 'rgba(68, 56, 42, 0.55)', Math.max(0.8, s * 0.014));
+    }
+    if (ov & OV_BRIDGE) {
+      var bm = neighborMask(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE);
+      var horiz = (bm & 2) || (bm & 8);
+      ctx.save();
+      ctx.fillStyle = 'rgba(20, 32, 42, 0.35)';
+      ctx.fillRect(sx + s * 0.06, sy + s * 0.08, s * 0.92, s * 0.92);
+      ctx.drawImage(shared.tiles.cobble, sx + s * 0.04, sy + s * 0.04, s * 0.92, s * 0.92);
+      ctx.strokeStyle = '#3f352b';
+      ctx.lineWidth = Math.max(1.5, s * 0.035);
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(sx, sy + s * 0.08); ctx.lineTo(sx + s, sy + s * 0.08);
+        ctx.moveTo(sx, sy + s * 0.92); ctx.lineTo(sx + s, sy + s * 0.92);
+      } else {
+        ctx.moveTo(sx + s * 0.08, sy); ctx.lineTo(sx + s * 0.08, sy + s);
+        ctx.moveTo(sx + s * 0.92, sy); ctx.lineTo(sx + s * 0.92, sy + s);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (ov & OV_PIER) {
+      var pm = neighborMask(tx, ty, OV_PIER | OV_ROAD_STONE);
+      drawContinuousRibbon(ctx, sx + s * 0.04, sy + s * 0.05, s, pm, 0.66, 'rgba(14, 34, 46, 0.34)', null, 0);
+      ctx.save();
+      buildRibbonPath(ctx, sx, sy, s, pm, 0.66);
+      ctx.clip();
+      // Rich hand-painted timber deck planks (cross-planks perpendicular to pier direction)
+      var isHorizPier = ((pm & 2) || (pm & 8)) && !((pm & 1) && (pm & 4));
+      var planks = s >= 70 ? 8 : 5;
+      var stepP = s / planks;
+      for (var pi = 0; pi < planks; pi++) {
+        var shade = hash2(tx * 11 + pi, ty * 7 + (isHorizPier ? 1 : 2), 613);
+        var tone = shade < 0.33 ? '#9f7b52' : (shade < 0.66 ? '#b08b60' : '#947049');
+        ctx.fillStyle = tone;
+        if (isHorizPier) {
+          ctx.fillRect(sx + pi * stepP, sy, stepP + 0.5, s);
+          ctx.strokeStyle = 'rgba(54, 36, 18, 0.42)';
+          ctx.lineWidth = Math.max(0.8, s * 0.008);
+          ctx.beginPath(); ctx.moveTo(sx + pi * stepP, sy); ctx.lineTo(sx + pi * stepP, sy + s); ctx.stroke();
+        } else {
+          ctx.fillRect(sx, sy + pi * stepP, s, stepP + 0.5);
+          ctx.strokeStyle = 'rgba(54, 36, 18, 0.42)';
+          ctx.lineWidth = Math.max(0.8, s * 0.008);
+          ctx.beginPath(); ctx.moveTo(sx, sy + pi * stepP); ctx.lineTo(sx + s, sy + pi * stepP); ctx.stroke();
+        }
+      }
+      ctx.restore();
+      drawContinuousRibbon(ctx, sx, sy, s, pm, 0.66, null, '#46301b', Math.max(1.2, s * 0.018));
+      // Corner wooden pilings for handcrafted harbor detail
+      if (s >= 42) {
+        var pr2 = Math.max(2.2, s * 0.045);
+        var pOff = s * 0.31;
+        var pPts = [
+          [sx + s * 0.5 - pOff, sy + s * 0.5 - pOff],
+          [sx + s * 0.5 + pOff, sy + s * 0.5 - pOff],
+          [sx + s * 0.5 - pOff, sy + s * 0.5 + pOff],
+          [sx + s * 0.5 + pOff, sy + s * 0.5 + pOff],
+        ];
+        ctx.save();
+        ctx.fillStyle = '#6f4c2a';
+        ctx.strokeStyle = '#2d1c0c';
+        ctx.lineWidth = Math.max(0.9, s * 0.012);
+        for (var pk = 0; pk < 4; pk++) {
+          ctx.beginPath(); ctx.arc(pPts[pk][0], pPts[pk][1], pr2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+    if (ov & OV_WALL) {
+      var wm = neighborMask(tx, ty, OV_WALL);
+      var cx = sx + s * 0.5, cy = sy + s * 0.5;
+      drawContinuousRibbon(ctx, sx + s * 0.07, sy + s * 0.08, s, wm, 0.44, 'rgba(20, 18, 16, 0.36)', null, 0);
+      ctx.save();
+      buildRibbonPath(ctx, sx, sy, s, wm, 0.44);
+      ctx.clip();
+      ctx.drawImage(shared.tiles.cobble, sx, sy, s + 0.6, s + 0.6);
+      ctx.fillStyle = 'rgba(84, 88, 92, 0.42)';
+      ctx.fillRect(sx, sy, s + 0.6, s + 0.6);
+      ctx.restore();
+      drawContinuousRibbon(ctx, sx, sy, s, wm, 0.44, null, '#2b2723', Math.max(1.2, s * 0.022));
+      if (s >= 32 && (wm & 15) !== 5 && (wm & 15) !== 10) {
+        var bw = s * 0.56;
+        ctx.fillStyle = '#8b877f';
+        ctx.strokeStyle = '#2b2723';
+        ctx.lineWidth = Math.max(1.2, s * 0.02);
+        ctx.fillRect(cx - bw * 0.5, cy - bw * 0.5, bw, bw);
+        ctx.strokeRect(cx - bw * 0.5, cy - bw * 0.5, bw, bw);
+      }
+    }
+    if (ov & OV_FENCE) {
+      var fm = neighborMask(tx, ty, OV_FENCE);
+      drawContinuousRibbon(ctx, sx + s * 0.03, sy + s * 0.04, s, fm, 0.14, 'rgba(20, 16, 10, 0.28)', null, 0);
+      drawContinuousRibbon(ctx, sx, sy, s, fm, 0.14, '#9a7144', '#3e2a16', Math.max(0.8, s * 0.012));
+      if (s >= 28) {
+        var pr = Math.max(2, s * 0.055);
+        ctx.fillStyle = '#6c4a28';
+        ctx.strokeStyle = '#2d1c0c';
+        ctx.lineWidth = Math.max(0.8, s * 0.01);
+        ctx.beginPath(); ctx.arc(sx + s * 0.5, sy + s * 0.5, pr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
+  }
+
+  function requestBasemapTile(z, tx, ty) {
+    var bm = shared.basemap;
+    var key = z + '/' + tx + '/' + ty;
+    var entry = bm.cache.get(key);
+    if (entry) {
+      // Touch LRU order
+      bm.cache.delete(key);
+      bm.cache.set(key, entry);
+      return entry;
+    }
+    var img = new Image();
+    img.decoding = 'async';
+    entry = { img: img, loaded: false, failed: false };
+    img.onload = function () { entry.loaded = true; };
+    img.onerror = function () { entry.failed = true; };
+    img.src = '/maps/basemap/' + z + '/' + tx + '/' + ty + '.webp?v=' + bm.version;
+    bm.cache.set(key, entry);
+    if (bm.cache.size > 240) {
+      var iter = bm.cache.keys();
+      var k0 = iter.next().value;
+      while (k0 && (k0 === '0/0/0' || k0.indexOf('1/') === 0)) {
+        k0 = iter.next().value;
+      }
+      if (k0) bm.cache.delete(k0);
+    }
+    return entry;
+  }
+
+  function hasBasemapTile(z, tx, ty) {
+    var setZ = shared.basemap.avail[z];
+    return !!(setZ && setZ.has(tx + '/' + ty));
+  }
+
+  // Layer 1: Google-Maps-style Sparse Multi-Level Static Basemap Pyramid (Landmass + Nearshore)
+  // Renders strictly BELOW the transparent 5m×5m coordinate grid with automatic ancestor fallback -> 0.00px seam & 0 blank flashes!
+  function drawBasemapPyramid(ctx, cam, viewW, viewH) {
+    var bm = shared.basemap;
+    if (!bm.ready) return { minAvailZ: -1, fullyLoaded: false };
+    var s = cam.tilePx;
+    var worldTiles = shared.worldTiles;
+    var worldPx = worldTiles * s;
+    var rawZ = Math.log2(Math.max(1, worldPx / bm.tileSize));
+    var targetZ = Math.max(bm.minZ, Math.min(bm.maxZ, Math.ceil(rawZ)));
+    var n = 1 << targetZ;
+    var tileSpanW = worldTiles / n;
+
+    var wMinX = cam.x - (viewW * 0.5) / s;
+    var wMaxX = cam.x + (viewW * 0.5) / s;
+    var wMinY = cam.y - (viewH * 0.5) / s;
+    var wMaxY = cam.y + (viewH * 0.5) / s;
+
+    var tx0 = Math.max(0, Math.floor(wMinX / tileSpanW));
+    var tx1 = Math.min(n - 1, Math.floor(wMaxX / tileSpanW));
+    var ty0 = Math.max(0, Math.floor(wMinY / tileSpanW));
+    var ty1 = Math.min(n - 1, Math.floor(wMaxY / tileSpanW));
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    var minAvailZ = 99;
+    var fullyLoaded = true;
+
+    for (var ty = ty0; ty <= ty1; ty++) {
+      for (var tx = tx0; tx <= tx1; tx++) {
+        // 1. Find deepest available tile in sparse manifest along the quadtree chain
+        var availZ = 0, ax = 0, ay = 0;
+        for (var cz = targetZ; cz >= 0; cz--) {
+          var sh = targetZ - cz;
+          var cx = tx >> sh, cy = ty >> sh;
+          if (hasBasemapTile(cz, cx, cy)) {
+            availZ = cz; ax = cx; ay = cy;
+            break;
+          }
+        }
+        if (availZ < minAvailZ) minAvailZ = availZ;
+
+        // 2. Request the deepest available tile if not yet cached
+        var targetEntry = requestBasemapTile(availZ, ax, ay);
+        var drawZ = availZ, dxT = ax, dyT = ay, drawImg = (targetEntry && targetEntry.loaded) ? targetEntry.img : null;
+
+        // 3. Google-style instant ancestor fallback while high-z tile streams in
+        if (!drawImg) {
+          fullyLoaded = false;
+          for (var fz = availZ - 1; fz >= 0; fz--) {
+            var fsh = targetZ - fz;
+            var fx = tx >> fsh, fy = ty >> fsh;
+            var fEnt = bm.cache.get(fz + '/' + fx + '/' + fy);
+            if (fEnt && fEnt.loaded) {
+              drawZ = fz; dxT = fx; dyT = fy; drawImg = fEnt.img;
+              break;
+            }
+          }
+        }
+        if (!drawImg) continue;
+
+        // 4. Compute exact sub-rectangle inside drawImg corresponding to (targetZ, tx, ty)
+        var dShift = targetZ - drawZ;
+        var subDiv = 1 << dShift;
+        var subX = tx - (dxT << dShift);
+        var subY = ty - (dyT << dShift);
+        var srcSize = (drawImg.naturalWidth || bm.tileSize) / subDiv;
+        var srcX = subX * srcSize;
+        var srcY = subY * srcSize;
+
+        var dstX = (tx * tileSpanW - cam.x) * s + viewW * 0.5;
+        var dstY = (ty * tileSpanW - cam.y) * s + viewH * 0.5;
+        var dstSz = tileSpanW * s;
+        // +0.75px sub-pixel overlap eliminates canvas fractional-pixel hairline gaps
+        ctx.drawImage(drawImg, srcX, srcY, srcSize, srcSize, dstX - 0.35, dstY - 0.35, dstSz + 0.75, dstSz + 0.75);
+      }
+    }
+    ctx.restore();
+    return { minAvailZ: minAvailZ === 99 ? 0 : minAvailZ, fullyLoaded: fullyLoaded };
+  }
+
+  // Landmark shop key lookup in White Gull Harbor (maps exact 5m tile -> bespoke hand-inked atlas building!)
+  var WGH_LANDMARK_SPRITE_BY_OFFSET = {
+    '1,-4': 'herb_shop',
+    '-1,-9': 'forge_shop',
+    '-4,-1': 'city_hall',
+    '-1,8': 'tavern_inn',
+    '1,12': 'shipyard_barn',
+    '9,10': 'market_hall',
+  };
+  var RES_SPRITES_SLATE = ['house_slate_a', 'house_slate_b', 'house_wood_b'];
+  var RES_SPRITES_RED = ['house_terra_a', 'house_terra_b', 'house_wood_a'];
+
+  function drawHandInkedBuilding(ctx, tx, ty, bld, sx, sy, drawSz) {
+    var ha = shared.handAtlas;
+    if (ha && ha.buildingsImg && ha.meta) {
+      var spriteKey = null;
+      var wgh = shared.townBySlug.get('white_gull_harbor');
+      if (wgh && Math.abs(tx - wgh.tile[0]) <= 16 && Math.abs(ty - wgh.tile[1]) <= 18) {
+        spriteKey = WGH_LANDMARK_SPRITE_BY_OFFSET[(tx - wgh.tile[0]) + ',' + (ty - wgh.tile[1])] || null;
+      }
+      var isLandmark = !!spriteKey;
+      if (!spriteKey) {
+        var pool = (bld === BLD_ROOF_SLATE) ? RES_SPRITES_SLATE : RES_SPRITES_RED;
+        spriteKey = pool[Math.floor(hash2(tx * 13 + 5, ty * 19 + 7, 811) * pool.length) % pool.length];
+      }
+      var rec = ha.meta[spriteKey];
+      if (rec) {
+        var scaleMul = isLandmark ? 1.38 : 1.16;
+        var aspect = rec.w / Math.max(1, rec.h);
+        var dw = drawSz * scaleMul, dh = drawSz * scaleMul;
+        if (aspect > 1.0) dh = dw / aspect; else dw = dh * aspect;
+        var cxB = sx + drawSz * 0.5, cyB = sy + drawSz * 0.5;
+        ctx.save();
+        ctx.fillStyle = 'rgba(26, 20, 14, 0.28)';
+        ctx.beginPath();
+        ctx.ellipse(cxB + drawSz * 0.08, cyB + drawSz * 0.12, dw * 0.46, dh * 0.44, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.drawImage(ha.buildingsImg, rec.x, rec.y, rec.w, rec.h, cxB - dw * 0.5, cyB - dh * 0.5, dw, dh);
+        ctx.restore();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function drawHarborLandmarksAndShips(ctx, cam, viewW, viewH) {
+    var ha = shared.handAtlas;
+    if (!ha || !ha.buildingsImg || !ha.meta) return;
+    var s = cam.tilePx;
+    if (s < 4.0) return;
+    var items = [];
+    var wgh = shared.townBySlug.get('white_gull_harbor');
+    if (wgh) {
+      items.push(
+        { key: 'lighthouse_tower', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.1, rot: 0 },
+        { key: 'ship_merchant', tx: wgh.tile[0] + 18.2, ty: wgh.tile[1] - 3.6, sizeTiles: 3.1, rot: 0.04 },
+        { key: 'ship_barge', tx: wgh.tile[0] + 19.6, ty: wgh.tile[1] + 14.4, sizeTiles: 2.3, rot: -0.06 }
+      );
+    }
+    var gtp = shared.townBySlug.get('gull_tail_port');
+    if (gtp) {
+      items.push(
+        { key: 'ship_barge', tx: gtp.tile[0] + 4.8, ty: gtp.tile[1] + 20.5, sizeTiles: 2.5, rot: 0.12 },
+        { key: 'ship_merchant', tx: gtp.tile[0] - 5.2, ty: gtp.tile[1] + 23.4, sizeTiles: 2.9, rot: -0.08 }
+      );
+    }
+    var wsf = shared.townBySlug.get('west_strait_ferry');
+    if (wsf) {
+      items.push(
+        { key: 'ship_barge', tx: wsf.tile[0] - 23.2, ty: wsf.tile[1] + 4.8, sizeTiles: 2.6, rot: 1.52 },
+        { key: 'ship_merchant', tx: wsf.tile[0] - 26.2, ty: wsf.tile[1] - 4.2, sizeTiles: 3.0, rot: 1.60 }
+      );
+    }
+    var ncb = shared.townBySlug.get('north_cape_beacon');
+    if (ncb) {
+      items.push(
+        { key: 'lighthouse_tower', tx: ncb.tile[0] + 0.5, ty: ncb.tile[1] - 21.5, sizeTiles: 2.3, rot: 0 },
+        { key: 'ship_barge', tx: ncb.tile[0] + 5.2, ty: ncb.tile[1] - 21.8, sizeTiles: 2.4, rot: -0.10 }
+      );
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var rec = ha.meta[it.key];
+      if (!rec) continue;
+      var sx = (it.tx - cam.x) * s + viewW * 0.5;
+      var sy = (it.ty - cam.y) * s + viewH * 0.5;
+      var dw = it.sizeTiles * s;
+      var dh = dw * (rec.h / Math.max(1, rec.w));
+      if (sx < -dw || sx > viewW + dw || sy < -dh || sy > viewH + dh) continue;
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (it.rot) ctx.rotate(it.rot);
+      ctx.fillStyle = 'rgba(18, 42, 52, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(dw * 0.04, dh * 0.14, dw * 0.44, dh * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.drawImage(ha.buildingsImg, rec.x, rec.y, rec.w, rec.h, -dw * 0.5, -dh * 0.5, dw, dh);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawTownGroundInsets(ctx, cam, viewW, viewH) {
+    var list = shared.townGroundInsets;
+    if (!list || !list.length) return;
+    var s = cam.tilePx;
+    if (s < 2.2) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    for (var i = 0; i < list.length; i++) {
+      var ins = list[i];
+      if (!ins.img) continue;
+      var ix0 = (ins.x0 - cam.x) * s + viewW * 0.5;
+      var iy0 = (ins.y0 - cam.y) * s + viewH * 0.5;
+      var iw = ins.w * s;
+      var ih = ins.h * s;
+      if (ix0 + iw < 0 || ix0 > viewW || iy0 + ih < 0 || iy0 > viewH) continue;
+      ctx.drawImage(ins.img, ix0, iy0, iw, ih);
+    }
+    ctx.restore();
+  }
+
+  function ensureLoaded() {
+    if (shared.ready) return Promise.resolve();
+    if (shared.loading) return shared.loading;
+    var tileNames = [
+      'grass', 'sea', 'sand', 'cobble', 'forest', 'cliff', 'mountain', 'farmland', 'roof_red', 'roof_slate',
+      'tree_oak', 'tree_pine', 'tree_olive', 'tree_grove', 'mountain_strata', 'stone_pillar',
+      'mtn_peak_0', 'mtn_peak_1', 'mtn_peak_2', 'mtn_peak_3',
+      'boulder_0', 'boulder_1', 'boulder_2', 'boulder_3'
+    ];
+    var insetDefs = [
+      { slug: 'white_gull_harbor', url: '/maps/layers/wgh_bare_ground_1024.webp?v=' + VER, x0: 28506, y0: 18152, w: 96, h: 96 },
+      { slug: 'gull_tail_port', url: '/maps/layers/gull_tail_port_bare_ground_1024.webp?v=' + VER, x0: 20178, y0: 19577, w: 96, h: 96 },
+      { slug: 'west_strait_ferry', url: '/maps/layers/west_strait_ferry_bare_ground_1024.webp?v=' + VER, x0: 6819, y0: 10496, w: 96, h: 96 },
+      { slug: 'greypine_post', url: '/maps/layers/greypine_post_bare_ground_1024.webp?v=' + VER, x0: 16076, y0: 14604, w: 96, h: 96 },
+      { slug: 'north_cape_beacon', url: '/maps/layers/north_cape_beacon_bare_ground_1024.webp?v=' + VER, x0: 17701, y0: 4117, w: 96, h: 96 },
+    ];
+    shared.loading = Promise.all([
+      fetch('/data/island-5m-world.json?v=' + VER).then(function (r) { return r.json(); }),
+      loadImage('/maps/tiles5m/terrain_lut.png?v=' + VER),
+      loadImage('/maps/basemap/0/0/0.webp?v=' + VER),
+      fetch('/maps/basemap/manifest.json?v=' + VER).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      loadImage('/maps/wgh_island_atlas/atlas_buildings.webp?v=' + VER).catch(function () { return null; }),
+      fetch('/maps/wgh_island_atlas/atlas_meta.json?v=' + VER).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+    ].concat(insetDefs.map(function (d) { return loadImage(d.url).catch(function () { return null; }); }))
+     .concat(tileNames.map(function (n) { return loadImage('/maps/tiles5m/' + n + '.webp?v=' + VER); })))
+      .then(function (res) {
+        shared.world = res[0];
+        shared.worldTiles = shared.world.world_tiles;
+        shared.lutSize = shared.world.lut_size;
+        shared.macroImg = res[2];
+        var manifest = res[3];
+        shared.handAtlas.buildingsImg = res[4] || null;
+        shared.handAtlas.meta = res[5] || null;
+        shared.townGroundInsets = insetDefs.map(function (d, idx) {
+          return { slug: d.slug, img: res[6 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
+        });
+        shared.wghGroundInset = shared.townGroundInsets[0] ? shared.townGroundInsets[0].img : null;
+        if (manifest && manifest.tiles) {
+          shared.basemap.version = manifest.version || VER;
+          shared.basemap.tileSize = manifest.tile_size || 512;
+          shared.basemap.minZ = manifest.min_z || 0;
+          shared.basemap.maxZ = manifest.max_z || 8;
+          Object.keys(manifest.tiles).forEach(function (zk) {
+            shared.basemap.avail[Number(zk)] = new Set(manifest.tiles[zk]);
+          });
+          shared.basemap.cache.set('0/0/0', { img: res[2], loaded: true, failed: false });
+          shared.basemap.ready = true;
+          requestBasemapTile(1, 0, 0); requestBasemapTile(1, 1, 0);
+          requestBasemapTile(1, 0, 1); requestBasemapTile(1, 1, 1);
+        }
+        var baseIdx = 6 + insetDefs.length;
+        for (var i = 0; i < tileNames.length; i++) shared.tiles[tileNames[i]] = res[baseIdx + i];
+        shared.treeSprites = [
+          shared.tiles.tree_oak,
+          shared.tiles.tree_pine,
+          shared.tiles.tree_olive,
+          shared.tiles.tree_grove,
+        ];
+        shared.peakSprites = [
+          shared.tiles.mtn_peak_0,
+          shared.tiles.mtn_peak_1,
+          shared.tiles.mtn_peak_2,
+          shared.tiles.mtn_peak_3,
+        ];
+        shared.boulderSprites = [
+          shared.tiles.boulder_0,
+          shared.tiles.boulder_1,
+          shared.tiles.boulder_2,
+          shared.tiles.boulder_3,
+        ];
+
+        // Pre-build warm dirt road tile canvas for world-aligned seamless road stroke patterns
+        var dirtCv = document.createElement('canvas');
+        dirtCv.width = 160; dirtCv.height = 160;
+        var dctx = dirtCv.getContext('2d');
+        dctx.drawImage(shared.tiles.sand, 0, 0, 160, 160);
+        dctx.fillStyle = 'rgba(138, 108, 72, 0.24)';
+        dctx.fillRect(0, 0, 160, 160);
+        shared.dirtTileCanvas = dirtCv;
+
+        var off = document.createElement('canvas');
+        off.width = shared.lutSize;
+        off.height = shared.lutSize;
+        var octx = off.getContext('2d', { willReadFrequently: true });
+        octx.drawImage(res[1], 0, 0);
+        shared.lutData = octx.getImageData(0, 0, shared.lutSize, shared.lutSize).data;
+
+        shared.world.towns.forEach(function (town) {
+          shared.townBySlug.set(town.slug, town);
+          var k = Math.floor(town.tile[0] / 1024) + ',' + Math.floor(town.tile[1] / 1024);
+          var arr = shared.townSpatial.get(k);
+          if (!arr) { arr = []; shared.townSpatial.set(k, arr); }
+          arr.push(town);
+        });
+        shared.world.highways.forEach(function (hw) { indexPolylineBuckets(shared.roadBuckets, hw.points, hw, 128, 3); });
+        shared.world.rivers.forEach(function (rv) { indexPolylineBuckets(shared.riverBuckets, rv.points, rv, 128, (rv.width_tiles || 3) + 2); });
+        // Index persistent world props (stone pillars, town steles, milestones, etc.) into 64-tile spatial hash
+        (shared.world.props || []).forEach(function (rawProp) {
+          if (!rawProp || typeof rawProp.tx !== 'number' || typeof rawProp.ty !== 'number') return;
+          var prop = {
+            id: String(rawProp.id || ('prop_' + shared.propsById.size)),
+            kind: String(rawProp.kind || 'stone_pillar'),
+            kindLabel: PROP_KIND_LABELS[rawProp.kind] || '路邊物件',
+            tx: rawProp.tx,
+            ty: rawProp.ty,
+            size_m: Number(rawProp.size_m) || 2.3,
+            collide_m: Number(rawProp.collide_m) || 0,
+            label: String(rawProp.label || '石柱'),
+            desc: String(rawProp.desc || ''),
+            node_id: rawProp.node_id ? String(rawProp.node_id) : null,
+            bind_object_hint: rawProp.bind_object_hint ? String(rawProp.bind_object_hint) : null,
+            liveObjectId: null,
+            liveObjectCue: null,
+          };
+          shared.propsById.set(prop.id, prop);
+          var bk = Math.floor(prop.tx / PROP_BUCKET_SIZE) + ',' + Math.floor(prop.ty / PROP_BUCKET_SIZE);
+          var arrP = shared.propBuckets.get(bk);
+          if (!arrP) { arrP = []; shared.propBuckets.set(bk, arrP); }
+          arrP.push(prop);
+          if (prop.node_id) {
+            var arrN = shared.propsByNode.get(prop.node_id);
+            if (!arrN) { arrN = []; shared.propsByNode.set(prop.node_id, arrN); }
+            arrN.push(prop);
+          }
+        });
+        // Pre-build White Gull Harbor blueprint so permanent shops are always ready
+        var wgh = shared.townBySlug.get('white_gull_harbor');
+        if (wgh) shared.townBlueprints.set('white_gull_harbor', buildTownBlueprint(wgh));
+        shared.ready = true;
+      });
+    return shared.loading;
+  }
+
+  function cleanDirVec(dir) {
+    var d = String(dir || '').replace(/（[^）]*）/g, '').trim();
+    if (d.indexOf('東北') >= 0) return [0.707, -0.707];
+    if (d.indexOf('西北') >= 0) return [-0.707, -0.707];
+    if (d.indexOf('東南') >= 0) return [0.707, 0.707];
+    if (d.indexOf('西南') >= 0) return [-0.707, 0.707];
+    if (d.indexOf('北') >= 0) return [0, -1];
+    if (d.indexOf('南') >= 0) return [0, 1];
+    if (d.indexOf('東') >= 0) return [1, 0];
+    if (d.indexOf('西') >= 0) return [-1, 0];
+    return null;
+  }
+
+  function shortName(raw) {
+    var s = String(raw || '').trim();
+    var parts = s.split('・');
+    return (parts.length > 1 ? parts[parts.length - 1] : s).replace(/（[^）]*）/g, '').trim() || s;
+  }
+
+  function resolveNodeAnchor(nodeId, pos) {
+    var wgh = shared.townBySlug.get('white_gull_harbor');
+    if (wgh && nodeId && WGH_NODE_OFFSETS[nodeId]) {
+      var off = WGH_NODE_OFFSETS[nodeId];
+      return [wgh.tile[0] + off[0] + 0.5, wgh.tile[1] + off[1] + 0.5];
+    }
+    if (pos && pos.length >= 2) return azToTile(pos);
+    if (wgh) return [wgh.tile[0] + 0.5, wgh.tile[1] + 0.5];
+    return [28256.5, 18199.5];
+  }
+
+  // Sync live backend scene (`v`) WITHOUT teleporting player if they just walked into the new node,
+  // and WITHOUT shuffling NPCs or jumping house doors every 2s heartbeat!
+  function syncFromServerView(v) {
+    if (!shared.ready || !v || !v.scene) return;
+    liveState.lastView = v;
+    var sc = v.scene;
+    var me = v.player || v.me || {};
+    var pName = String(me.display_name || me.name || '我').trim();
+    liveState.playerChar = pName ? pName.charAt(0) : '我';
+
+    var anchor = findNearestWalkable.apply(null, resolveNodeAnchor(sc.node_id, sc.pos));
+    var nodeChanged = !!(sc.node_id && sc.node_id !== liveState.nodeId);
+    liveState.anchorX = anchor[0];
+    liveState.anchorY = anchor[1];
+    liveState.nodeShortName = shortName(sc.name || '');
+
+    // Bind live backend scene.objects (e.g. 廣場鎮志石碑) onto matching persistent world props at this node
+    var nodeProps = sc.node_id ? (shared.propsByNode.get(sc.node_id) || []) : [];
+    var sceneObjects = Array.isArray(sc.objects) ? sc.objects : [];
+    for (var npi = 0; npi < nodeProps.length; npi++) {
+      var np = nodeProps[npi];
+      np.liveObjectId = null;
+      np.liveObjectCue = null;
+      if (np.bind_object_hint && sceneObjects.length > 0) {
+        for (var soi = 0; soi < sceneObjects.length; soi++) {
+          var sobj = sceneObjects[soi];
+          if (sobj && sobj.name && String(sobj.name).indexOf(np.bind_object_hint) >= 0) {
+            np.liveObjectId = sobj.object_id || null;
+            np.liveObjectCue = sobj.cue || sobj.desc || null;
+            break;
+          }
+        }
+      }
+    }
+
+    if (nodeChanged) {
+      var prevId = liveState.nodeId;
+      liveState.prevNodeId = prevId;
+      liveState.nodeId = sc.node_id;
+      liveState.pendingMoveNode = null;
+
+      // If exiting from one of WGH's permanent shops back to the street, place cleanly at that shop's doorstep!
+      var wgh = shared.townBySlug.get('white_gull_harbor');
+      var exitedShop = prevId ? WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === prevId; }) : null;
+      if (wgh && exitedShop && !sc.indoor) {
+        var dv = DOOR_VEC[exitedShop.door];
+        liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * 0.72;
+        liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * 0.72;
+        liveState.targetX = null;
+        liveState.targetY = null;
+        liveState.clickRun = false;
+      } else {
+        var distToNew = Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]);
+        // Only snap player if this is initial boot OR a long jump (> 5 tiles); walking across adjacent street stays 100% silky continuous!
+        if (!prevId || distToNew > 5.0) {
+          liveState.x = anchor[0];
+          liveState.y = anchor[1];
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.clickRun = false;
+        }
+      }
+      liveState.autoMoveCooldownUntil = performance.now() + 900;
+    }
+
+    var exits = Array.isArray(sc.exits) ? sc.exits : [];
+    var indoorExits = exits.filter(function (ex) { return ex && ex.to && ex.to_indoor && ex.to_kind !== 'inn_room'; });
+    var outdoorExits = exits.filter(function (ex) { return ex && ex.to && !ex.to_indoor; });
+
+    // Rebuild doors & exits ONLY on node change (NEVER re-shuffle on 2s heartbeat!)
+    if (nodeChanged || (liveState.sceneExits.length === 0 && outdoorExits.length > 0)) {
+      var wgh2 = shared.townBySlug.get('white_gull_harbor');
+      var wghBp = shared.townBlueprints.get('white_gull_harbor');
+      liveState.sceneDoors = [];
+
+      // 1. Bind permanent landmark shops first (exact fixed 5m coordinates!)
+      var remainingIndoor = [];
+      indoorExits.forEach(function (iex) {
+        var perm = WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === iex.to; });
+        if (perm && wgh2) {
+          liveState.sceneDoors.push({
+            tx: wgh2.tile[0] + perm.dx,
+            ty: wgh2.tile[1] + perm.dy,
+            side: perm.door,
+            bld: perm.bld,
+            label: shortName(iex.to_name || perm.label),
+            nodeId: iex.to,
+          });
+        } else {
+          remainingIndoor.push(iex);
+        }
+      });
+
+      // 2. Bind any alley houses/other town indoor exits deterministically to houses around `anchor` (NOT moving player!)
+      if (remainingIndoor.length > 0) {
+        var atx = Math.floor(anchor[0]), aty = Math.floor(anchor[1]);
+        var taken = new Set(liveState.sceneDoors.map(function (d) { return d.tx + ',' + d.ty; }));
+        var nearHouses = [];
+        for (var hy = aty - 7; hy <= aty + 7; hy++) {
+          for (var hx = atx - 7; hx <= atx + 7; hx++) {
+            if (taken.has(hx + ',' + hy)) continue;
+            var ht = sampleTileFull(hx, hy);
+            if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
+              nearHouses.push({ tx: hx, ty: hy, side: ht.door, bld: ht.bld, dist: Math.hypot(hx + 0.5 - anchor[0], hy + 0.5 - anchor[1]) });
+            }
+          }
+        }
+        nearHouses.sort(function (a, b) { return a.dist - b.dist || a.tx - b.tx || a.ty - b.ty; });
+        for (var ri = 0; ri < remainingIndoor.length && ri < nearHouses.length; ri++) {
+          var nh = nearHouses[ri];
+          var rex = remainingIndoor[ri];
+          liveState.sceneDoors.push({
+            tx: nh.tx, ty: nh.ty, side: nh.side, bld: nh.bld,
+            label: shortName(rex.to_name || '屋舍'),
+            nodeId: rex.to,
+          });
+        }
+      }
+
+      // 3. Place real outdoor exits: use true coordinates if within <= 24 tiles (same town/district),
+      //    otherwise place a reachable trailhead 3.6 tiles along the TRUE road bearing (to_pos - pos)!
+      //    (All 718 real outdoor inter-node roads are baked permanently into island-5m-world.json — ZERO fake floating road stubs!)
+      liveState.sceneExits = [];
+      liveState.wildTiles.clear();
+      var inWgh = !!(sc.node_id && sc.node_id.indexOf('oi:white_gull_harbor:') === 0);
+      outdoorExits.forEach(function (oex, idx) {
+        var dstPos = null;
+        if (inWgh && wgh2 && WGH_NODE_OFFSETS[oex.to]) {
+          var off2 = WGH_NODE_OFFSETS[oex.to];
+          var cand = [wgh2.tile[0] + off2[0] + 0.5, wgh2.tile[1] + off2[1] + 0.5];
+          if (Math.hypot(cand[0] - anchor[0], cand[1] - anchor[1]) <= 24) dstPos = cand;
+        } else if (Array.isArray(oex.to_pos) && oex.to_pos.length >= 2 && (oex.to_pos[0] !== 0 || oex.to_pos[1] !== 0)) {
+          var rawDst = azToTile(oex.to_pos);
+          var dRaw = Math.hypot(rawDst[0] - anchor[0], rawDst[1] - anchor[1]);
+          if (dRaw <= 14) dstPos = rawDst;
+        }
+        if (!dstPos) {
+          var vec = null;
+          // Prefer TRUE world bearing (to_pos - sc.pos) so trailhead signpost sits DEAD-CENTER on the real road!
+          if (Array.isArray(oex.to_pos) && Array.isArray(sc.pos) && (oex.to_pos[0] !== 0 || oex.to_pos[1] !== 0)) {
+            var dxp = oex.to_pos[0] - sc.pos[0], dyp = oex.to_pos[1] - sc.pos[1];
+            var l = Math.hypot(dxp, dyp);
+            if (l > 0.001) vec = [dxp / l, dyp / l];
+          }
+          if (!vec) vec = cleanDirVec(oex.dir);
+          if (!vec) {
+            var ang = (idx / Math.max(1, outdoorExits.length)) * Math.PI * 2;
+            vec = [Math.cos(ang), Math.sin(ang)];
+          }
+          dstPos = [anchor[0] + vec[0] * 3.6, anchor[1] + vec[1] * 3.6];
+        }
+        var safeEx = findNearestWalkable(dstPos[0], dstPos[1]);
+        var realKm = null;
+        if (Array.isArray(oex.to_pos) && Array.isArray(sc.pos) && (oex.to_pos[0] !== 0 || oex.to_pos[1] !== 0)) {
+          var tDst = azToTile(oex.to_pos);
+          var rawM = Math.hypot(tDst[0] - anchor[0], tDst[1] - anchor[1]) * TILE_M;
+          if (!inWgh && rawM >= 800) realKm = (rawM / 1000).toFixed(1) + 'km';
+        }
+        liveState.sceneExits.push({
+          tx: safeEx[0], ty: safeEx[1],
+          to: oex.to,
+          dir: String(oex.dir || '').replace(/（[^）]*）/g, '').trim(),
+          label: shortName(oex.to_name || oex.dir || '前往') + (realKm ? (' · ' + realKm) : ''),
+          radius: 1.35,
+        });
+      });
+    }
+
+    // Rebuild NPC 1m circle positions ONLY when node or NPC list changes (anchored to `anchor`, NEVER teleporting every 2s!)
+    var people = Array.isArray(sc.npcs) ? sc.npcs : (Array.isArray(sc.people) ? sc.people : []);
+    var sig = (sc.node_id || '') + '|' + people.slice(0, 14).map(function (p) { return p.id || p.name; }).join(',');
+    if (sig !== liveState.peopleSig) {
+      liveState.peopleSig = sig;
+      liveState.scenePeople = [];
+      var atx2 = Math.floor(anchor[0]), aty2 = Math.floor(anchor[1]);
+      people.slice(0, 14).forEach(function (p, idx) {
+        var pid = String(p.id || p.resident_id || ('npc_' + idx));
+        var pname = String(p.name || p.label || '旅').trim();
+        var glyphSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
+        var glyph = glyphSrc.charAt(0) || '人';
+        var ang = hash2(idx * 17 + atx2, aty2 * 13 + pid.length, 419) * Math.PI * 2 + idx * 0.9;
+        var rad = 0.75 + (idx % 3) * 0.42;
+        var pos = findNearestWalkable(anchor[0] + Math.cos(ang) * rad, anchor[1] + Math.sin(ang) * rad);
+        var ptTile = sampleTileFull(Math.floor(pos[0]), Math.floor(pos[1]));
+        if (ptTile.ov & OV_PIER) {
+          pos[0] = Math.floor(pos[0]) + Math.max(0.32, Math.min(0.68, pos[0] - Math.floor(pos[0])));
+          pos[1] = Math.floor(pos[1]) + Math.max(0.32, Math.min(0.68, pos[1] - Math.floor(pos[1])));
+        }
+        liveState.scenePeople.push({
+          id: pid, name: pname, glyph: glyph, x: pos[0], y: pos[1], isPlayerPeer: !!p.is_player,
+        });
+      });
+    }
+  }
+
+  function detectActiveDoor() {
+    var best = null, bestD = Infinity;
+    for (var i = 0; i < liveState.sceneDoors.length; i++) {
+      var d = liveState.sceneDoors[i];
+      var dv = DOOR_VEC[d.side];
+      var doorX = d.tx + 0.5 + dv[0] * 0.5;
+      var doorY = d.ty + 0.5 + dv[1] * 0.5;
+      var outward = (liveState.x - doorX) * dv[0] + (liveState.y - doorY) * dv[1];
+      var lateral = Math.abs((liveState.x - doorX) * (-dv[1]) + (liveState.y - doorY) * dv[0]);
+      if (outward >= 0.04 && outward <= 0.48 && lateral <= 0.34) {
+        var dist = Math.hypot(outward, lateral);
+        if (dist < bestD) { bestD = dist; best = d; }
+      }
+    }
+    return best;
+  }
+
+  function mount(container, opts) {
+    opts = opts || {};
+    var isModal = !!opts.isModal;
+    var isAtlas = !!opts.atlasMode;
+    var hideBuiltInControls = !!opts.hideBuiltInControls;
+    if (isModal) shared.modalCount++;
+    var onMoveNode = opts.onMoveNode || function () {};
+    var onTalkPerson = opts.onTalkPerson || function () {};
+    var onInspectProp = opts.onInspectProp || function () {};
+    var onZoomModeChange = opts.onZoomModeChange || null;
+    var onRenderOverlay = typeof opts.onRenderOverlay === 'function' ? opts.onRenderOverlay : null;
+    var onMapClick = typeof opts.onMapClick === 'function' ? opts.onMapClick : null;
+    function isInputOwner() { return !isAtlas && (isModal || shared.modalCount === 0); }
+    var drawnExitPills = [];
+    var drawnProps = [];
+    var hoverPropId = null;
+
+    container.innerHTML =
+      '<div class="m5-root">' +
+        '<canvas class="m5-canvas"></canvas>' +
+        '<div class="m5-top-controls">' +
+          '<button type="button" class="m5-pill m5-btn-zoom" title="切換全島鳥瞰" aria-label="切換全島鳥瞰">🗺️</button>' +
+          '<button type="button" class="m5-pill m5-btn-center active" title="回到目前位置" aria-label="回到目前位置">📍</button>' +
+        '</div>' +
+        '<button type="button" class="m5-door-prompt" hidden><span class="m5-door-text">推門進入</span><span class="m5-door-key">E</span></button>' +
+        '<div class="m5-scale"><span class="m5-scale-bar"></span><span class="m5-scale-txt">5 m</span></div>' +
+      '</div>';
+
+    var root = container.querySelector('.m5-root');
+    var canvas = container.querySelector('.m5-canvas');
+    var ctx = canvas.getContext('2d', { alpha: false });
+    var btnZoom = container.querySelector('.m5-btn-zoom');
+    var btnCenter = container.querySelector('.m5-btn-center');
+    var topControlsEl = container.querySelector('.m5-top-controls');
+    if (hideBuiltInControls && topControlsEl) topControlsEl.style.display = 'none';
+    var doorPrompt = container.querySelector('.m5-door-prompt');
+    var doorText = container.querySelector('.m5-door-text');
+    var scaleBar = container.querySelector('.m5-scale-bar');
+    var scaleTxt = container.querySelector('.m5-scale-txt');
+
+    var isCompactScreen = window.innerWidth < 520;
+    var initNearPx = isCompactScreen ? 108 : DEFAULT_NEAR_PX;
+    var cam = {
+      x: liveState.x,
+      y: liveState.y,
+      tilePx: opts.initialTilePx || initNearPx,
+      follow: !opts.startOverview,
+    };
+    var viewW = 400, viewH = 300, dpr = 1;
+    var destroyed = false, rafId = 0;
+    var keys = new Set();
+    var dragging = false, dragMoved = false, dragStartX = 0, dragStartY = 0, dragCamX = 0, dragCamY = 0;
+    var pointers = new Map(), pinchDist0 = 0, pinchZoom0 = initNearPx;
+    var lastTapTime = 0, lastTapX = 0, lastTapY = 0;
+
+    function resize() {
+      var rect = root.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewW = rect.width;
+      viewH = rect.height;
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function fullIslandTilePx() {
+      return Math.min(viewW, viewH) * 0.90 / shared.worldTiles;
+    }
+
+    function w2s(wx, wy) {
+      return [(wx - cam.x) * cam.tilePx + viewW * 0.5, (wy - cam.y) * cam.tilePx + viewH * 0.5];
+    }
+
+    function s2w(sx, sy) {
+      return [(sx - viewW * 0.5) / cam.tilePx + cam.x, (sy - viewH * 0.5) / cam.tilePx + cam.y];
+    }
+
+    function updateBtns() {
+      var isNear = cam.tilePx >= MICRO_THRESHOLD_PX;
+      var zLabel = isNear ? '切換全島鳥瞰' : '切回近景';
+      btnZoom.textContent = '🗺️';
+      btnZoom.title = zLabel;
+      btnZoom.setAttribute('aria-label', zLabel);
+      btnZoom.classList.toggle('active', !isNear);
+      btnCenter.classList.toggle('active', cam.follow);
+      if (onZoomModeChange) onZoomModeChange(!isNear);
+    }
+
+    function zoomAt(sx, sy, factor) {
+      var minZ = Math.max(0.012, fullIslandTilePx() * 0.85);
+      var pt = s2w(sx, sy);
+      cam.tilePx = Math.max(minZ, Math.min(MAX_TILE_PX, cam.tilePx * factor));
+      cam.x = pt[0] - (sx - viewW * 0.5) / cam.tilePx;
+      cam.y = pt[1] - (sy - viewH * 0.5) / cam.tilePx;
+      updateBtns();
+    }
+
+    function setOverview(on) {
+      if (on) {
+        cam.follow = false;
+        cam.x = shared.worldTiles * 0.5;
+        cam.y = shared.worldTiles * 0.5;
+        cam.tilePx = fullIslandTilePx();
+      } else {
+        cam.follow = true;
+        cam.x = liveState.x;
+        cam.y = liveState.y;
+        cam.tilePx = initNearPx;
+      }
+      updateBtns();
+    }
+
+    btnZoom.addEventListener('click', function (e) {
+      e.stopPropagation();
+      setOverview(cam.tilePx >= MICRO_THRESHOLD_PX);
+    });
+    btnCenter.addEventListener('click', function (e) {
+      e.stopPropagation();
+      cam.follow = true;
+      cam.x = liveState.x;
+      cam.y = liveState.y;
+      if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
+      updateBtns();
+    });
+    doorPrompt.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (liveState.activeDoor && liveState.activeDoor.nodeId) {
+        onMoveNode(liveState.activeDoor.nodeId);
+      }
+    });
+
+    canvas.addEventListener('pointerdown', function (e) {
+      var rect = canvas.getBoundingClientRect();
+      var sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      pointers.set(e.pointerId, { x: sx, y: sy });
+      if (pointers.size === 1) {
+        dragging = true; dragMoved = false;
+        dragStartX = sx; dragStartY = sy;
+        dragCamX = cam.x; dragCamY = cam.y;
+      } else if (pointers.size === 2) {
+        dragging = false;
+        var pts = Array.from(pointers.values());
+        pinchDist0 = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        pinchZoom0 = cam.tilePx;
+      }
+    });
+
+    canvas.addEventListener('pointermove', function (e) {
+      var rect = canvas.getBoundingClientRect();
+      var sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+      if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: sx, y: sy });
+      if (pointers.size === 2 && pinchDist0 > 10) {
+        var pts = Array.from(pointers.values());
+        var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        cam.follow = false;
+        zoomAt((pts[0].x + pts[1].x) * 0.5, (pts[0].y + pts[1].y) * 0.5, (pinchZoom0 * (dist / pinchDist0)) / cam.tilePx);
+        return;
+      }
+      if (dragging) {
+        var dx = sx - dragStartX, dy = sy - dragStartY;
+        if (Math.hypot(dx, dy) > 6) {
+          dragMoved = true;
+          cam.follow = false;
+          updateBtns();
+          cam.x = dragCamX - dx / cam.tilePx;
+          cam.y = dragCamY - dy / cam.tilePx;
+        }
+      } else if (cam.tilePx >= MICRO_THRESHOLD_PX) {
+        var hitId = null;
+        for (var hi = drawnProps.length - 1; hi >= 0; hi--) {
+          var hp = drawnProps[hi];
+          if (Math.hypot(sx - hp.sx, sy - hp.sy) <= hp.hitR) { hitId = hp.prop.id; break; }
+        }
+        hoverPropId = hitId;
+        canvas.style.cursor = hitId ? 'pointer' : '';
+      } else if (hoverPropId) {
+        hoverPropId = null;
+        canvas.style.cursor = '';
+      }
+    });
+
+    function onPtrEnd(e) {
+      var rect = canvas.getBoundingClientRect();
+      var sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+      var wasTap = pointers.size === 1 && dragging && !dragMoved;
+      pointers.delete(e.pointerId);
+      if (pointers.size === 0) dragging = false;
+      if (!wasTap || !shared.ready) return;
+
+      var now = performance.now();
+      var isDouble = (now - lastTapTime <= 340) && Math.hypot(sx - lastTapX, sy - lastTapY) <= 36;
+      lastTapTime = now; lastTapX = sx; lastTapY = sy;
+
+      if (isAtlas) {
+        if (isDouble) {
+          cam.follow = false;
+          zoomAt(sx, sy, 2.4);
+          return;
+        }
+        var awp = s2w(sx, sy);
+        if (onMapClick) onMapClick(awp[0], awp[1], sx, sy, cam.tilePx);
+        return;
+      }
+
+      if (cam.tilePx < MICRO_THRESHOLD_PX) {
+        if (isDouble) {
+          cam.follow = false;
+          zoomAt(sx, sy, 3.0);
+        }
+        return;
+      }
+
+      var wp = s2w(sx, sy);
+      var wx = wp[0], wy = wp[1];
+
+      // 1. Tap NPC 1m circle -> talk!
+      for (var pi = 0; pi < liveState.scenePeople.length; pi++) {
+        var npc = liveState.scenePeople[pi];
+        var nsp = w2s(npc.x, npc.y);
+        if (Math.hypot(sx - nsp[0], sy - nsp[1]) <= Math.max(18, cam.tilePx * 0.14)) {
+          onTalkPerson(npc.id);
+          return;
+        }
+      }
+
+      // 1b. Tap persistent world prop (stone pillar, plaza stele, milestone...) -> inspect immediately if close, else walk right up beside it!
+      for (var ppi = drawnProps.length - 1; ppi >= 0; ppi--) {
+        var dpObj = drawnProps[ppi];
+        if (Math.hypot(sx - dpObj.sx, sy - dpObj.sy) <= dpObj.hitR) {
+          var prop = dpObj.prop;
+          var distProp = Math.hypot(liveState.x - prop.tx, liveState.y - prop.ty);
+          var reachTiles = ((prop.collide_m || 0.6) + 2.8) / TILE_M;
+          if (distProp <= reachTiles) {
+            liveState.targetX = null; liveState.targetY = null;
+            liveState.pendingInspectProp = null; liveState.pendingMoveNode = null;
+            onInspectProp(prop);
+          } else {
+            var vx = (liveState.x - prop.tx) / Math.max(0.001, distProp);
+            var vy = (liveState.y - prop.ty) / Math.max(0.001, distProp);
+            var stopR = ((prop.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.55) / TILE_M;
+            liveState.clickRun = isDouble;
+            liveState.targetX = prop.tx + vx * stopR;
+            liveState.targetY = prop.ty + vy * stopR;
+            liveState.pendingMoveNode = null;
+            liveState.pendingInspectProp = prop;
+            cam.follow = true;
+            updateBtns();
+          }
+          return;
+        }
+      }
+
+      // 2. Tap outdoor exit signpost (hit-test exact drawn clamped pill box!) -> walk/run there (auto-transitions on arrival!)
+      for (var pi2 = 0; pi2 < drawnExitPills.length; pi2++) {
+        var dp = drawnExitPills[pi2];
+        if (sx >= dp.x0 - 6 && sx <= dp.x1 + 6 && sy >= dp.y0 - 6 && sy <= dp.y1 + 6) {
+          liveState.clickRun = isDouble;
+          liveState.targetX = dp.ex.tx;
+          liveState.targetY = dp.ex.ty;
+          liveState.pendingMoveNode = dp.ex.to;
+          liveState.pendingInspectProp = null;
+          cam.follow = true;
+          updateBtns();
+          return;
+        }
+      }
+
+      // 3. Tap house tile -> walk/run strictly to its street-facing doorway!
+      liveState.clickRun = isDouble;
+      liveState.pendingMoveNode = null;
+      liveState.pendingInspectProp = null;
+      var htx = Math.floor(wx), hty = Math.floor(wy);
+      var ht = sampleTileFull(htx, hty);
+      if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
+        var dv = DOOR_VEC[ht.door];
+        liveState.targetX = htx + 0.5 + dv[0] * 0.72;
+        liveState.targetY = hty + 0.5 + dv[1] * 0.72;
+      } else {
+        liveState.targetX = wx;
+        liveState.targetY = wy;
+      }
+      cam.follow = true;
+      updateBtns();
+    }
+    canvas.addEventListener('pointerup', onPtrEnd);
+    canvas.addEventListener('pointercancel', onPtrEnd);
+
+    canvas.addEventListener('wheel', function (e) {
+      e.preventDefault();
+      var rect = canvas.getBoundingClientRect();
+      var factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+      cam.follow = false;
+      zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
+    }, { passive: false });
+
+    function onKeyDown(e) {
+      if (destroyed || !isInputOwner()) return;
+      var tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      var k = e.key.toLowerCase();
+      if ((k === 'e' || k === 'enter') && liveState.activeDoor && liveState.activeDoor.nodeId) {
+        e.preventDefault();
+        onMoveNode(liveState.activeDoor.nodeId);
+        return;
+      }
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) {
+        keys.add(k);
+      }
+    }
+    function onKeyUp(e) { keys.delete(e.key.toLowerCase()); }
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    var ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    if (ro) ro.observe(root);
+
+    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase) {
+      var rPx = (PERSON_DIAM_M * 0.5 / TILE_M) * s;
+      ctx.save();
+      if (s >= MICRO_THRESHOLD_PX) {
+        var r = Math.max(4, rPx);
+        var bob = Math.sin(walkPhase || 0) * Math.min(1.8, r * 0.08);
+        ctx.fillStyle = 'rgba(18, 14, 10, 0.34)';
+        ctx.beginPath();
+        ctx.ellipse(sx + r * 0.16, sy + r * 0.22, r * 1.02, r * 0.88, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = isPlayer ? '#b53f24' : '#2a4a6b';
+        ctx.strokeStyle = '#fbf4e6';
+        ctx.lineWidth = Math.max(1.5, r * 0.14);
+        ctx.beginPath();
+        ctx.arc(sx, sy + bob, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        if (r >= 7) {
+          ctx.fillStyle = '#fff9ee';
+          ctx.font = '700 ' + Math.round(r * 1.12) + 'px "Noto Sans TC", serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(glyph || (isPlayer ? '我' : '人'), sx, sy + bob + 0.5);
+        }
+        if (isPlayer && r >= 8) {
+          var fx = sx + Math.cos(angle || 0) * (r + 3.2);
+          var fy = sy + bob + Math.sin(angle || 0) * (r + 3.2);
+          ctx.fillStyle = '#ffe5b4';
+          ctx.beginPath();
+          ctx.arc(fx, fy, Math.max(2, r * 0.16), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (isPlayer) {
+        ctx.fillStyle = '#f7f0e3';
+        ctx.strokeStyle = '#8b2020';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath(); ctx.arc(sx, sy, 10.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#8b2020';
+        ctx.beginPath(); ctx.arc(sx, sy, 4.4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Fast reusable offscreen buffer for silky 5m-precision mid-zoom & regional rendering (ZERO 20m Minecraft blocks!)
+    function ensureMidBuffer(w, h) {
+      if (!shared.midCanvas) {
+        shared.midCanvas = document.createElement('canvas');
+        shared.midCtx = shared.midCanvas.getContext('2d');
+      }
+      if (shared.midCanvas.width !== w || shared.midCanvas.height !== h) {
+        shared.midCanvas.width = w;
+        shared.midCanvas.height = h;
+        shared.midImg = shared.midCtx.createImageData(w, h);
+      }
+      return shared.midImg;
+    }
+
+    function writeLutPixel(data, off, tx, ty) {
+      var bw = sampleLutBiomeWeights(tx, ty);
+      var cw = (smoothNoise(tx, ty, 42, 173) - 0.5) * 0.22 + (smoothNoise(tx, ty, 15, 211) - 0.5) * 0.08;
+      var wScore = bw.waterW + cw;
+      if (wScore > 0.50) {
+        var deepS = bw.deepSeaW + cw * 0.55;
+        if (deepS > 0.48) {
+          data[off] = 97; data[off + 1] = 158; data[off + 2] = 172; data[off + 3] = 255;
+        } else if (wScore < 0.56) {
+          // Soft luminous seafoam shoreline rim
+          data[off] = 194; data[off + 1] = 228; data[off + 2] = 224; data[off + 3] = 255;
+        } else {
+          data[off] = 139; data[off + 1] = 207; data[off + 2] = 210; data[off + 3] = 255;
+        }
+        return;
+      }
+      if (bw.mtnW >= 0.36) {
+        // Real West-sunlit / East-shaded 3D mountain slope color from LUT elevation gradient (matches macro_blocks.png!)
+        var stepE = 38;
+        var eC = sampleLutElev(tx, ty);
+        var gx = (sampleLutElev(tx + stepE, ty) - sampleLutElev(tx - stepE, ty)) * 12.5;
+        var gy = (sampleLutElev(tx, ty + stepE) - sampleLutElev(tx, ty - stepE)) * 12.5;
+        var sun = Math.max(-1, Math.min(1, gx + gy * 0.62));
+        var br = eC > 0.56 ? 148 : 164;
+        var bg = eC > 0.56 ? 140 : 154;
+        var bb = eC > 0.56 ? 122 : 130;
+        var cr = eC > 0.76 ? 18 : 0;
+        data[off] = Math.max(58, Math.min(240, Math.round(br + (sun > 0 ? sun * 60 : sun * 56) + cr)));
+        data[off + 1] = Math.max(58, Math.min(234, Math.round(bg + (sun > 0 ? sun * 54 : sun * 50) + cr)));
+        data[off + 2] = Math.max(66, Math.min(220, Math.round(bb + (sun > 0 ? sun * 40 : sun * 34) + cr)));
+        data[off + 3] = 255;
+        return;
+      }
+      var landFracR = Math.max(0.25, 1.0 - bw.waterW);
+      if ((bw.sandW / landFracR) + cw * 0.55 > 0.48) {
+        var sd = (smoothNoise(tx, ty, 18, 317) - 0.5) * 14;
+        data[off] = Math.round(240 + sd); data[off + 1] = Math.round(221 + sd * 0.9); data[off + 2] = Math.round(166 + sd * 0.7); data[off + 3] = 255;
+        return;
+      }
+      if (bw.forestW >= 0.44) {
+        var fw = smoothNoise(tx, ty, 16, 619);
+        if (fw > 0.58) { data[off] = 92; data[off + 1] = 118; data[off + 2] = 52; }
+        else if (fw < 0.38) { data[off] = 70; data[off + 1] = 94; data[off + 2] = 39; }
+        else { data[off] = 82; data[off + 1] = 107; data[off + 2] = 46; }
+        data[off + 3] = 255;
+        return;
+      }
+      var md = (smoothNoise(tx, ty, 24, 443) - 0.5) * 18;
+      data[off] = Math.round(176 + md); data[off + 1] = Math.round(173 + md * 0.9); data[off + 2] = Math.round(87 + md * 0.5); data[off + 3] = 255;
+    }
+
+    function writeTilePixel(data, off, tx, ty, t) {
+      var r = 176, g = 173, b = 87;
+      if (t.bld === BLD_ROOF_RED) { r = 182; g = 94; b = 60; }
+      else if (t.bld === BLD_ROOF_SLATE) { r = 111; g = 130; b = 142; }
+      else if (t.ov & OV_WALL) { r = 84; g = 80; b = 74; }
+      else if (t.ov & OV_BRIDGE) { r = 186; g = 169; b = 138; }
+      else if (t.ov & OV_PIER) { r = 156; g = 120; b = 78; }
+      else if (t.ov & OV_FENCE) { r = 134; g = 96; b = 54; }
+      else if (t.ov & OV_RIVER) { r = 118; g = 192; b = 208; }
+      else if (t.ov & OV_ROAD_STONE) { r = 194; g = 176; b = 144; }
+      else if (t.ov & OV_ROAD_DIRT) { r = 204; g = 181; b = 134; }
+      else if (t.g === G_SEA) { r = 97; g = 158; b = 172; }
+      else if (t.g === G_SHALLOW) {
+        var bwS = sampleLutBiomeWeights(tx, ty);
+        if (bwS.waterW < 0.56) { r = 178; g = 222; b = 220; }
+        else { r = 139; g = 207; b = 210; }
+      } else if (t.g === G_SAND) {
+        var sd2 = (smoothNoise(tx, ty, 9, 317) - 0.5) * 14;
+        r = Math.round(240 + sd2); g = Math.round(221 + sd2 * 0.9); b = Math.round(166 + sd2 * 0.7);
+      } else if (t.g === G_COBBLE) { r = 192; g = 173; b = 140; }
+      else if (t.g === G_FARMLAND) {
+        var fm = ((tx + ty) & 1) ? 10 : -6;
+        r = 186 + fm; g = 138 + fm; b = 62;
+      } else if (t.g === G_FOREST) {
+        var fn = smoothNoise(tx, ty, 3.6, 619);
+        if (fn > 0.60) { r = 96; g = 122; b = 54; }
+        else if (fn < 0.36) { r = 68; g = 92; b = 38; }
+        else { r = 82; g = 107; b = 46; }
+      } else if (t.g === G_MOUNTAIN || t.g === G_CLIFF) {
+        var stepM = 28;
+        var eM = sampleLutElev(tx, ty);
+        var gxM = (sampleLutElev(tx + stepM, ty) - sampleLutElev(tx - stepM, ty)) * 12.5;
+        var gyM = (sampleLutElev(tx, ty + stepM) - sampleLutElev(tx, ty - stepM)) * 12.5;
+        var sunM = Math.max(-1, Math.min(1, gxM + gyM * 0.62));
+        var bmR = t.g === G_MOUNTAIN ? 150 : 164;
+        var bmG = t.g === G_MOUNTAIN ? 142 : 154;
+        var bmB = t.g === G_MOUNTAIN ? 124 : 132;
+        var crM = eM > 0.75 ? 18 : 0;
+        r = Math.max(58, Math.min(242, Math.round(bmR + (sunM > 0 ? sunM * 62 : sunM * 56) + crM)));
+        g = Math.max(58, Math.min(236, Math.round(bmG + (sunM > 0 ? sunM * 56 : sunM * 50) + crM)));
+        b = Math.max(66, Math.min(222, Math.round(bmB + (sunM > 0 ? sunM * 42 : sunM * 34) + crM)));
+      } else {
+        var gn = (smoothNoise(tx, ty, 9.5, 443) - 0.5) * 18;
+        r = Math.round(176 + gn); g = Math.round(173 + gn * 0.9); b = Math.round(87 + gn * 0.5);
+      }
+      data[off] = r; data[off + 1] = g; data[off + 2] = b; data[off + 3] = 255;
+    }
+
+    function renderFrame() {
+      if (!shared.ready || viewW < 10 || viewH < 10) return;
+      var s = cam.tilePx;
+      var isMicro = s >= MICRO_THRESHOLD_PX;
+      var microAlpha = isMicro ? Math.min(1, (s - MICRO_THRESHOLD_PX) / MICRO_FADE_SPAN_PX) : 0;
+      // Google-Maps-style Strictly Layered Stack:
+      //   Layer 0 (Bottom) : Full-canvas Deep Sea Base (#4e8a9c)
+      //   Layer 1          : Sparse Multi-Level Static Basemap Pyramid (Landmass + Nearshore, z=0..8, 0.00px seam)
+      //   Layer 2          : Transparent 5m×5m Logical Coordinate Grid (38,425 × 38,425)
+      //   Layer 3 (Top)    : Discrete & Dynamic Objects stacked strictly ABOVE the transparent grid!
+      var isMid = s >= 3.5 && microAlpha < 0.999;
+
+      // Layer 0: Full-canvas Deep Sea Base (matches hand-painted deep-sea watercolor seamlessly!)
+      ctx.fillStyle = '#3f788a';
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      // Layer 1: Multi-Level Static Basemap Pyramid (Landmass + Nearshore + Hydrology + Mountains) + High-Res Town Bare-Ground Insets
+      var bmState = { minAvailZ: -1, fullyLoaded: false };
+      if (microAlpha < 0.999) {
+        if (shared.basemap.ready) {
+          bmState = drawBasemapPyramid(ctx, cam, viewW, viewH);
+        } else if (shared.macroImg) {
+          var b0 = w2s(0, 0);
+          var mapPx = shared.worldTiles * s;
+          ctx.imageSmoothingEnabled = true;
+          ctx.drawImage(shared.macroImg, b0[0], b0[1], mapPx, mapPx);
+        }
+        drawTownGroundInsets(ctx, cam, viewW, viewH);
+      }
+
+      // Layer 3 (Macro/Regional, s < 3.5): Crisp vector highway threads & cartographic town markers stacked ABOVE the transparent 5m coordinate grid!
+      if (s < 3.5 && microAlpha < 0.999) {
+        ctx.save();
+        // Subtle hand-inked ochre highways scaling naturally from 20km overview to 5km regional view
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        var hwCasingW = Math.max(1.8, Math.min(4.2, 2.2 * s + 1.4));
+        var hwCoreW = Math.max(1.0, Math.min(2.6, 1.3 * s + 0.8));
+        ctx.beginPath();
+        shared.world.highways.forEach(function (hw) {
+          if (!hw.points || hw.points.length < 2) return;
+          for (var hi = 0; hi < hw.points.length; hi++) {
+            var sp = w2s(hw.points[hi][0], hw.points[hi][1]);
+            if (hi === 0) ctx.moveTo(sp[0], sp[1]); else ctx.lineTo(sp[0], sp[1]);
+          }
+        });
+        ctx.strokeStyle = 'rgba(82, 58, 32, 0.42)';
+        ctx.lineWidth = hwCasingW;
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(232, 214, 170, 0.78)';
+        ctx.lineWidth = hwCoreW;
+        ctx.stroke();
+
+        shared.world.towns.forEach(function (town) {
+          var tp = w2s(town.tile[0], town.tile[1]);
+          if (tp[0] < -40 || tp[0] > viewW + 40 || tp[1] < -40 || tp[1] > viewH + 40) return;
+          if (town.major) {
+            var rM = Math.max(4.5, Math.min(10, 14 * s + 3.2));
+            ctx.fillStyle = '#b84a2d';
+            ctx.strokeStyle = '#fdf6e6';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(tp[0], tp[1], rM, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (s >= 0.08) {
+            var rS = Math.max(2.6, Math.min(5.5, 6 * s + 1.8));
+            ctx.fillStyle = '#8b4d31';
+            ctx.strokeStyle = '#f5ecd8';
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.arc(tp[0], tp[1], rS, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        });
+        ctx.restore();
+      }
+
+      if (isMid) {
+        var wMin = s2w(0, 0), wMax = s2w(viewW, viewH);
+        var btx0 = Math.max(0, Math.floor(wMin[0]) - 2);
+        var bty0 = Math.max(0, Math.floor(wMin[1]) - 2);
+        var btx1 = Math.min(shared.worldTiles - 1, Math.ceil(wMax[0]) + 2);
+        var bty1 = Math.min(shared.worldTiles - 1, Math.ceil(wMax[1]) + 2);
+        var stride = 1;
+        while (Math.ceil((btx1 - btx0 + 1) / stride) * Math.ceil((bty1 - bty0 + 1) / stride) > 95000) stride++;
+        var mw = Math.max(1, Math.ceil((btx1 - btx0 + 1) / stride));
+        var mh = Math.max(1, Math.ceil((bty1 - bty0 + 1) / stride));
+        var dx0 = (btx0 - cam.x) * s + viewW * 0.5;
+        var dy0 = (bty0 - cam.y) * s + viewH * 0.5;
+        var dwM = mw * stride * s;
+        var dhM = mh * stride * s;
+
+        // Static basemap pyramid (z=7..8) already provides the ultra-crisp bare terrain floor underneath the transparent 5m grid!
+        // Only run procedural terrain fallback when deep inside sparse wilderness where z<7 tiles are omitted.
+        var useStaticBasemapFloor = shared.basemap.ready && bmState.minAvailZ >= 7;
+
+        var totalPix = mw * mh;
+        var maskSand = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
+        var maskFarm = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
+        var maskWater = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
+        var maskDeep = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
+        var hasSand = false, hasFarm = false, hasWater = false, hasDeep = false;
+        var townRoads = [], townCanals = [], townWalls = [], townFences = [], townPiers = [], townBridges = [], townRoofs = [];
+
+        for (var my = 0; my < mh; my++) {
+          var tyM = Math.min(shared.worldTiles - 1, bty0 + my * stride);
+          var rowIdx = my * mw;
+          for (var mx = 0; mx < mw; mx++) {
+            var txM = Math.min(shared.worldTiles - 1, btx0 + mx * stride);
+            var tM = sampleTileFull(txM, tyM);
+            if (!useStaticBasemapFloor) {
+              var piM = rowIdx + mx;
+              if (tM.g === G_SAND) { maskSand[piM] = 255; hasSand = true; }
+              else if (tM.g === G_FARMLAND) { maskFarm[piM] = 255; hasFarm = true; }
+              else if (tM.g === G_SHALLOW) { maskWater[piM] = 255; hasWater = true; }
+              else if (tM.g === G_SEA) { maskWater[piM] = 255; maskDeep[piM] = 255; hasWater = true; hasDeep = true; }
+            }
+            if (tM.ov & OV_ROAD_STONE) townRoads.push(txM, tyM);
+            if (tM.ov & OV_RIVER) townCanals.push(txM, tyM);
+            if (tM.ov & OV_WALL) townWalls.push(txM, tyM);
+            if (tM.ov & OV_FENCE) townFences.push(txM, tyM);
+            if (tM.ov & OV_PIER) townPiers.push(txM, tyM);
+            if (tM.ov & OV_BRIDGE) townBridges.push(txM, tyM);
+            if (tM.bld !== BLD_NONE) townRoofs.push(txM, tyM, tM.bld);
+          }
+        }
+
+        if (!useStaticBasemapFloor) {
+          if (!shared.midLayerCanvas) {
+            shared.midLayerCanvas = document.createElement('canvas');
+            shared.midLayerCtx = shared.midLayerCanvas.getContext('2d');
+          }
+          var lcw = Math.max(8, Math.round(viewW)), lch = Math.max(8, Math.round(viewH));
+          if (shared.midLayerCanvas.width !== lcw || shared.midLayerCanvas.height !== lch) {
+            shared.midLayerCanvas.width = lcw;
+            shared.midLayerCanvas.height = lch;
+          }
+          var lctx = shared.midLayerCtx;
+          var makeWorldPat = function (img, scaleMul) {
+            if (!img) return null;
+            var p = lctx.createPattern(img, 'repeat');
+            if (p && p.setTransform && typeof DOMMatrix !== 'undefined') {
+              var scP = (s * scaleMul) / (img.naturalWidth || 160);
+              p.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scP, scP));
+            }
+            return p;
+          };
+          var blitMaskedPattern = function (maskArr, tileImg, scaleMul, fallbackCol, tintCol) {
+            var mImg = ensureMidBuffer(mw, mh);
+            var mDat = mImg.data;
+            for (var i = 0; i < totalPix; i++) {
+              var o = i * 4;
+              mDat[o] = 255; mDat[o + 1] = 255; mDat[o + 2] = 255; mDat[o + 3] = maskArr[i];
+            }
+            shared.midCtx.putImageData(mImg, 0, 0);
+            lctx.save();
+            lctx.globalCompositeOperation = 'source-over';
+            lctx.clearRect(0, 0, lcw, lch);
+            lctx.imageSmoothingEnabled = true;
+            lctx.drawImage(shared.midCanvas, dx0, dy0, dwM, dhM);
+            lctx.globalCompositeOperation = 'source-in';
+            lctx.fillStyle = makeWorldPat(tileImg, scaleMul) || fallbackCol;
+            lctx.fillRect(0, 0, lcw, lch);
+            if (tintCol) {
+              lctx.fillStyle = tintCol;
+              lctx.fillRect(0, 0, lcw, lch);
+            }
+            lctx.restore();
+            ctx.drawImage(shared.midLayerCanvas, 0, 0, viewW, viewH);
+          };
+
+          // Remote wilderness fallback ground (where sparse basemap stops at z=4..5)
+          ctx.save();
+          var gPatM = ctx.createPattern(shared.tiles.grass, 'repeat');
+          if (gPatM && gPatM.setTransform && typeof DOMMatrix !== 'undefined') {
+            var scGM = (s * 1.65) / (shared.tiles.grass.naturalWidth || 160);
+            gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scGM, scGM));
+          }
+          ctx.fillStyle = gPatM || '#b0ad57';
+          ctx.fillRect(0, 0, viewW, viewH);
+          if (hasSand) blitMaskedPattern(maskSand, shared.tiles.sand, 2.2, '#f2dfa8', null);
+          if (hasFarm) blitMaskedPattern(maskFarm, shared.tiles.farmland, 1.5, '#b6853c', null);
+          if (hasWater) {
+            var surfImg = ensureMidBuffer(mw, mh);
+            var sDat = surfImg.data;
+            for (var si2 = 0; si2 < totalPix; si2++) {
+              var so = si2 * 4;
+              sDat[so] = 224; sDat[so + 1] = 246; sDat[so + 2] = 242; sDat[so + 3] = maskWater[si2];
+            }
+            shared.midCtx.putImageData(surfImg, 0, 0);
+            ctx.save();
+            ctx.imageSmoothingEnabled = true;
+            ctx.globalAlpha = 0.65;
+            ctx.drawImage(shared.midCanvas, dx0 - 2.5, dy0 - 1.5, dwM + 5, dhM + 3);
+            ctx.restore();
+            blitMaskedPattern(maskWater, shared.tiles.sea, 2.4, '#8bcfd2', 'rgba(135, 212, 218, 0.24)');
+          }
+          if (hasDeep) blitMaskedPattern(maskDeep, shared.tiles.sea, 2.6, '#619eac', 'rgba(42, 92, 118, 0.34)');
+
+          // Smooth Anti-Aliased Vector Rivers & Highways for sparse wilderness fallback
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          var rbx0M = Math.floor(btx0 / 128) - 1, rbx1M = Math.floor(btx1 / 128) + 1;
+          var rby0M = Math.floor(bty0 / 128) - 1, rby1M = Math.floor(bty1 / 128) + 1;
+          var seenRvM = new Set();
+          var riverDraws = [];
+          for (var rbyM = rby0M; rbyM <= rby1M; rbyM++) {
+            for (var rbxM = rbx0M; rbxM <= rbx1M; rbxM++) {
+              var rvArr = shared.riverBuckets.get(rbxM + ',' + rbyM);
+              if (!rvArr) continue;
+              for (var rvi = 0; rvi < rvArr.length; rvi++) {
+                var rvS = rvArr[rvi];
+                if (seenRvM.has(rvS)) continue;
+                seenRvM.add(rvS);
+                if (Math.max(rvS.ax, rvS.bx) < btx0 - 8 || Math.min(rvS.ax, rvS.bx) > btx1 + 8 ||
+                    Math.max(rvS.ay, rvS.by) < bty0 - 8 || Math.min(rvS.ay, rvS.by) > bty1 + 8) continue;
+                riverDraws.push({
+                  x0: (rvS.ax - cam.x) * s + viewW * 0.5,
+                  y0: (rvS.ay - cam.y) * s + viewH * 0.5,
+                  x1: (rvS.bx - cam.x) * s + viewW * 0.5,
+                  y1: (rvS.by - cam.y) * s + viewH * 0.5,
+                  w: Math.max(4, (rvS.meta.width_tiles || 3) * 1.9 * s),
+                });
+              }
+            }
+          }
+          if (riverDraws.length > 0) {
+            ctx.strokeStyle = 'rgba(72, 120, 128, 0.45)';
+            for (var rd1 = 0; rd1 < riverDraws.length; rd1++) {
+              var r1 = riverDraws[rd1];
+              ctx.beginPath(); ctx.moveTo(r1.x0, r1.y0); ctx.lineTo(r1.x1, r1.y1);
+              ctx.lineWidth = r1.w + 3; ctx.stroke();
+            }
+            ctx.strokeStyle = '#7ec8d8';
+            for (var rd2 = 0; rd2 < riverDraws.length; rd2++) {
+              var r2 = riverDraws[rd2];
+              ctx.beginPath(); ctx.moveTo(r2.x0, r2.y0); ctx.lineTo(r2.x1, r2.y1);
+              ctx.lineWidth = r2.w; ctx.stroke();
+            }
+            ctx.strokeStyle = 'rgba(222, 248, 255, 0.24)';
+            for (var rd3 = 0; rd3 < riverDraws.length; rd3++) {
+              var r3 = riverDraws[rd3];
+              ctx.beginPath(); ctx.moveTo(r3.x0, r3.y0); ctx.lineTo(r3.x1, r3.y1);
+              ctx.lineWidth = r3.w * 0.34; ctx.stroke();
+            }
+          }
+          ctx.restore();
+        }
+        // Layer 3: Everything below this point stacks cleanly ABOVE the transparent 5m coordinate grid!
+        ctx.save();
+
+        // M4. Smooth Hand-Inked Packed-Earth Approach Highways (ALWAYS drawn over bare-ground insets, terminating cleanly at each town's real City Gate!)
+        {
+          var hbx0M = Math.floor(btx0 / 128) - 1, hbx1M = Math.floor(btx1 / 128) + 1;
+          var hby0M = Math.floor(bty0 / 128) - 1, hby1M = Math.floor(bty1 / 128) + 1;
+          var seenMidSeg = new Set();
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          var hasMidRoad = false;
+          for (var hby = hby0M; hby <= hby1M; hby++) {
+            for (var hbx = hbx0M; hbx <= hbx1M; hbx++) {
+              var mSegs = shared.roadBuckets.get(hbx + ',' + hby);
+              if (!mSegs) continue;
+              for (var msi = 0; msi < mSegs.length; msi++) {
+                var mseg = mSegs[msi];
+                if (seenMidSeg.has(mseg)) continue;
+                seenMidSeg.add(mseg);
+                if (Math.max(mseg.ax, mseg.bx) < btx0 - 4 || Math.min(mseg.ax, mseg.bx) > btx1 + 4 ||
+                    Math.max(mseg.ay, mseg.by) < bty0 - 4 || Math.min(mseg.ay, mseg.by) > bty1 + 4) continue;
+                ctx.moveTo((mseg.ax - cam.x) * s + viewW * 0.5, (mseg.ay - cam.y) * s + viewH * 0.5);
+                ctx.lineTo((mseg.bx - cam.x) * s + viewW * 0.5, (mseg.by - cam.y) * s + viewH * 0.5);
+                hasMidRoad = true;
+              }
+            }
+          }
+          if (hasMidRoad) {
+            ctx.strokeStyle = 'rgba(98, 74, 44, 0.44)';
+            ctx.lineWidth = Math.max(3.4, s * 1.06);
+            ctx.stroke();
+            ctx.strokeStyle = '#dac395';
+            ctx.lineWidth = Math.max(2.2, s * 0.72);
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(248, 236, 206, 0.34)';
+            ctx.lineWidth = Math.max(0.9, s * 0.24);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // M5. Crisp Architectural Town Layer (Cobble Avenues, Masonry Walls, Piers, Bridges & Real Scaled Watercolor Roofs!)
+        var tileDraw = stride * s;
+        if (townRoads.length > 0) {
+          ctx.save();
+          var cobPat = ctx.createPattern(shared.tiles.cobble, 'repeat');
+          if (cobPat && cobPat.setTransform && typeof DOMMatrix !== 'undefined') {
+            var scCb = (s * 1.2) / (shared.tiles.cobble.naturalWidth || 160);
+            cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCb, scCb));
+          }
+          ctx.fillStyle = cobPat || '#c6b494';
+          for (var tri = 0; tri < townRoads.length; tri += 2) {
+            ctx.fillRect((townRoads[tri] - cam.x) * s + viewW * 0.5 - 0.3, (townRoads[tri + 1] - cam.y) * s + viewH * 0.5 - 0.3, tileDraw + 0.6, tileDraw + 0.6);
+          }
+          ctx.restore();
+        }
+        if (townBridges.length > 0) {
+          ctx.fillStyle = '#d0bf9c';
+          ctx.strokeStyle = '#4c3e2c';
+          ctx.lineWidth = Math.max(0.9, s * 0.09);
+          for (var tbi = 0; tbi < townBridges.length; tbi += 2) {
+            var bxS = (townBridges[tbi] - cam.x) * s + viewW * 0.5;
+            var byS = (townBridges[tbi + 1] - cam.y) * s + viewH * 0.5;
+            ctx.fillRect(bxS, byS, tileDraw + 0.4, tileDraw + 0.4);
+            ctx.strokeRect(bxS, byS, tileDraw, tileDraw);
+          }
+        }
+        if (townPiers.length > 0) {
+          ctx.save();
+          for (var tpi = 0; tpi < townPiers.length; tpi += 2) {
+            var pxS = (townPiers[tpi] - cam.x) * s + viewW * 0.5;
+            var pyS = (townPiers[tpi + 1] - cam.y) * s + viewH * 0.5;
+            ctx.fillStyle = 'rgba(20, 38, 44, 0.28)';
+            ctx.fillRect(pxS + s * 0.08, pyS + s * 0.12, tileDraw + 0.4, tileDraw + 0.4);
+            ctx.fillStyle = '#ad875a';
+            ctx.fillRect(pxS - 0.2, pyS - 0.2, tileDraw + 0.4, tileDraw + 0.4);
+            ctx.strokeStyle = '#4c341a';
+            ctx.lineWidth = Math.max(0.7, s * 0.07);
+            ctx.strokeRect(pxS, pyS, tileDraw, tileDraw);
+            // Subtle hand-drawn timber deck planks
+            ctx.strokeStyle = 'rgba(66, 44, 20, 0.36)';
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.moveTo(pxS + tileDraw * 0.33, pyS); ctx.lineTo(pxS + tileDraw * 0.33, pyS + tileDraw);
+            ctx.moveTo(pxS + tileDraw * 0.67, pyS); ctx.lineTo(pxS + tileDraw * 0.67, pyS + tileDraw);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        if (townFences.length > 0) {
+          ctx.save();
+          // Continuous connected wooden palisade rails + round vertical timber posts (ZERO disconnected polka-dot squares!)
+          var fenceSet = new Set();
+          for (var tfs = 0; tfs < townFences.length; tfs += 2) {
+            fenceSet.add(townFences[tfs] + ',' + townFences[tfs + 1]);
+          }
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          var railW = Math.max(2.4, tileDraw * 0.46);
+          // 1. Soft cast shadow beneath continuous palisade
+          ctx.beginPath();
+          for (var tf0 = 0; tf0 < townFences.length; tf0 += 2) {
+            var ftx0 = townFences[tf0], fty0 = townFences[tf0 + 1];
+            var fcx0 = (ftx0 + 0.5 - cam.x) * s + viewW * 0.5 + s * 0.08;
+            var fcy0 = (fty0 + 0.5 - cam.y) * s + viewH * 0.5 + s * 0.10;
+            if (fenceSet.has((ftx0 + stride) + ',' + fty0)) {
+              ctx.moveTo(fcx0, fcy0); ctx.lineTo(fcx0 + tileDraw, fcy0);
+            }
+            if (fenceSet.has(ftx0 + ',' + (fty0 + stride))) {
+              ctx.moveTo(fcx0, fcy0); ctx.lineTo(fcx0, fcy0 + tileDraw);
+            }
+          }
+          ctx.strokeStyle = 'rgba(24, 18, 10, 0.28)';
+          ctx.lineWidth = railW + 1.2;
+          ctx.stroke();
+          // 2. Dark timber outline + warm weathered palisade rail body
+          ctx.beginPath();
+          for (var tf1 = 0; tf1 < townFences.length; tf1 += 2) {
+            var ftx1 = townFences[tf1], fty1 = townFences[tf1 + 1];
+            var fcx1 = (ftx1 + 0.5 - cam.x) * s + viewW * 0.5;
+            var fcy1 = (fty1 + 0.5 - cam.y) * s + viewH * 0.5;
+            if (fenceSet.has((ftx1 + stride) + ',' + fty1)) {
+              ctx.moveTo(fcx1, fcy1); ctx.lineTo(fcx1 + tileDraw, fcy1);
+            }
+            if (fenceSet.has(ftx1 + ',' + (fty1 + stride))) {
+              ctx.moveTo(fcx1, fcy1); ctx.lineTo(fcx1, fcy1 + tileDraw);
+            }
+          }
+          ctx.strokeStyle = '#3d2713';
+          ctx.lineWidth = railW + Math.max(1.2, s * 0.14);
+          ctx.stroke();
+          ctx.strokeStyle = '#9c7345';
+          ctx.lineWidth = railW;
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(218, 184, 134, 0.42)';
+          ctx.lineWidth = Math.max(0.8, railW * 0.28);
+          ctx.stroke();
+          // 3. Round timber palisade posts seated smoothly onto the continuous rail
+          var postR = Math.max(1.8, tileDraw * 0.28);
+          ctx.fillStyle = '#73502b';
+          ctx.strokeStyle = '#36210f';
+          ctx.lineWidth = Math.max(0.7, s * 0.07);
+          for (var tf2 = 0; tf2 < townFences.length; tf2 += 2) {
+            var fcx2 = (townFences[tf2] + 0.5 - cam.x) * s + viewW * 0.5;
+            var fcy2 = (townFences[tf2 + 1] + 0.5 - cam.y) * s + viewH * 0.5;
+            ctx.beginPath();
+            ctx.arc(fcx2, fcy2, postR, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        if (townWalls.length > 0) {
+          ctx.save();
+          // Soft cast shadow beneath stone masonry walls
+          ctx.fillStyle = 'rgba(26, 22, 18, 0.28)';
+          for (var tw0 = 0; tw0 < townWalls.length; tw0 += 2) {
+            ctx.fillRect((townWalls[tw0] - cam.x) * s + viewW * 0.5 + s * 0.12, (townWalls[tw0 + 1] - cam.y) * s + viewH * 0.5 + s * 0.14, tileDraw + 0.4, tileDraw + 0.4);
+          }
+          // Warm weathered limestone masonry blocks + NW sunlit top bevel + dark sepia ink outline
+          for (var twi = 0; twi < townWalls.length; twi += 2) {
+            var wxS = (townWalls[twi] - cam.x) * s + viewW * 0.5;
+            var wyS = (townWalls[twi + 1] - cam.y) * s + viewH * 0.5;
+            ctx.fillStyle = '#8e8679';
+            ctx.fillRect(wxS - 0.2, wyS - 0.2, tileDraw + 0.4, tileDraw + 0.4);
+            ctx.fillStyle = 'rgba(236, 226, 206, 0.36)';
+            ctx.fillRect(wxS, wyS, tileDraw, Math.max(1.2, tileDraw * 0.28));
+            ctx.strokeStyle = '#3d362d';
+            ctx.lineWidth = Math.max(0.75, s * 0.08);
+            ctx.strokeRect(wxS, wyS, tileDraw, tileDraw);
+          }
+          ctx.restore();
+        }
+        if (townRoofs.length > 0) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = true;
+          var rRed = shared.tiles.roof_red, rSlate = shared.tiles.roof_slate;
+          for (var rfi = 0; rfi < townRoofs.length; rfi += 3) {
+            var rtx = townRoofs[rfi], rty = townRoofs[rfi + 1], rb = townRoofs[rfi + 2];
+            var rfx = (rtx - cam.x) * s + viewW * 0.5;
+            var rfy = (rty - cam.y) * s + viewH * 0.5;
+            if (!drawHandInkedBuilding(ctx, rtx, rty, rb, rfx, rfy, tileDraw)) {
+              ctx.fillStyle = 'rgba(24, 18, 12, 0.30)';
+              ctx.fillRect(rfx + s * 0.12, rfy + s * 0.14, tileDraw, tileDraw);
+              var rImg = (rb === BLD_ROOF_SLATE) ? rSlate : rRed;
+              if (rImg) ctx.drawImage(rImg, rfx, rfy, tileDraw, tileDraw);
+              else {
+                ctx.fillStyle = rb === BLD_ROOF_SLATE ? '#6f828e' : '#b45e3c';
+                ctx.fillRect(rfx, rfy, tileDraw, tileDraw);
+              }
+            }
+          }
+          ctx.restore();
+        }
+        drawHarborLandmarksAndShips(ctx, cam, viewW, viewH);
+
+        // M6. Real Hand-Painted Multi-Tile Alpine Peaks & Watercolor Tree Sea Canopies ALL THE WAY DOWN TO s=3.5px! (ZERO dark-green Minecraft squares!)
+        if (shared.peakSprites.length > 0) {
+          var midRocks = queryRocksInRect(btx0 - 6, bty0 - 6, btx1 + 6, bty1 + 6);
+          if (midRocks.length > 0) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = true;
+            for (var mri = 0; mri < midRocks.length; mri++) {
+              var mrk = midRocks[mri];
+              if (!mrk.isPeak) continue;
+              if (s < 5.5 && mrk.tier < 3) continue;
+              var mpkImg = shared.peakSprites[mrk.spIdx] || shared.peakSprites[0];
+              if (!mpkImg) continue;
+              var mrx = (mrk.tx - cam.x) * s + viewW * 0.5;
+              var mry = (mrk.ty - cam.y) * s + viewH * 0.5;
+              var mrSz = (mrk.size_m / TILE_M) * s;
+              if (mrx < -mrSz || mrx > viewW + mrSz || mry < -mrSz || mry > viewH + mrSz) continue;
+              ctx.drawImage(mpkImg, mrx - mrSz * 0.5, mry - mrSz * 0.5, mrSz, mrSz);
+            }
+            ctx.restore();
+          }
+        }
+        if (shared.treeSprites.length > 0) {
+          var midTrees = queryTreesInRect(btx0 - 2, bty0 - 2, btx1 + 2, bty1 + 2);
+          if (midTrees.length > 0) {
+            var treeStep = midTrees.length > 1200 ? Math.ceil(midTrees.length / 900) : (s < 8 ? 2 : 1);
+            var crownBoost = treeStep > 1 ? 1.48 : 1.15;
+            ctx.save();
+            ctx.imageSmoothingEnabled = true;
+            // Soft ground shadow pass
+            ctx.fillStyle = 'rgba(20, 34, 16, 0.22)';
+            ctx.beginPath();
+            for (var mti1 = 0; mti1 < midTrees.length; mti1 += treeStep) {
+              var mtr1 = midTrees[mti1];
+              var mtx1 = (mtr1.tx - cam.x) * s + viewW * 0.5 + s * 0.14;
+              var mty1 = (mtr1.ty - cam.y) * s + viewH * 0.5 + s * 0.16;
+              var mtrR = (mtr1.crown_m * 0.42 * crownBoost / TILE_M) * s;
+              if (mtx1 < -mtrR || mtx1 > viewW + mtrR || mty1 < -mtrR || mty1 > viewH + mtrR) continue;
+              ctx.moveTo(mtx1 + mtrR, mty1);
+              ctx.arc(mtx1, mty1, mtrR, 0, Math.PI * 2);
+            }
+            ctx.fill();
+            // Crisp hand-painted watercolor tree canopies
+            for (var mti2 = 0; mti2 < midTrees.length; mti2 += treeStep) {
+              var mtr2 = midTrees[mti2];
+              var mtImg = shared.treeSprites[mtr2.spIdx] || shared.treeSprites[0];
+              if (!mtImg) continue;
+              var mtx2 = (mtr2.tx - cam.x) * s + viewW * 0.5;
+              var mty2 = (mtr2.ty - cam.y) * s + viewH * 0.5;
+              var mtSz = (mtr2.crown_m * crownBoost / TILE_M) * s;
+              if (mtx2 < -mtSz || mtx2 > viewW + mtSz || mty2 < -mtSz || mty2 > viewH + mtSz) continue;
+              ctx.drawImage(mtImg, mtx2 - mtSz * 0.5, mty2 - mtSz * 0.5, mtSz, mtSz);
+            }
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+
+      var playerUnderCanopy = false;
+      var pp = w2s(liveState.x, liveState.y);
+
+      if (isMicro) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        if (microAlpha < 1) ctx.globalAlpha = microAlpha;
+        var mMin = s2w(0, 0), mMax = s2w(viewW, viewH);
+        var tx0 = Math.max(0, Math.floor(mMin[0]) - 1), ty0 = Math.max(0, Math.floor(mMin[1]) - 1);
+        var tx1 = Math.min(shared.worldTiles - 1, Math.ceil(mMax[0]) + 1), ty1 = Math.min(shared.worldTiles - 1, Math.ceil(mMax[1]) + 1);
+        if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= 4500) {
+          // Pass 1: Dual-octave rotated aperiodic watercolor meadow (ZERO grid seams & ZERO polka-dot tiling!)
+          var grassImg = shared.tiles.grass;
+          var gNat = grassImg.naturalWidth || 160;
+          var oxW = viewW * 0.5 - cam.x * s, oyW = viewH * 0.5 - cam.y * s;
+          var grassPat1 = ctx.createPattern(grassImg, 'repeat');
+          if (grassPat1 && grassPat1.setTransform && typeof DOMMatrix !== 'undefined') {
+            var scG1 = (s * 1.95) / gNat;
+            grassPat1.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scG1, scG1));
+          }
+          ctx.fillStyle = grassPat1 || '#b0ad57';
+          ctx.fillRect(0, 0, viewW, viewH);
+          // Second incommensurate rotated grass octave (37°, 1.39× scale) breaks 100% of periodic polka-dot patterns!
+          var grassPat2 = ctx.createPattern(grassImg, 'repeat');
+          if (grassPat2 && grassPat2.setTransform && typeof DOMMatrix !== 'undefined') {
+            var scG2 = (s * 2.71) / gNat;
+            grassPat2.setTransform(new DOMMatrix().translate(oxW, oyW).rotate(37).scale(scG2, scG2));
+            ctx.save();
+            ctx.globalAlpha = 0.48;
+            ctx.fillStyle = grassPat2;
+            ctx.fillRect(0, 0, viewW, viewH);
+            ctx.restore();
+          }
+
+          // Low-frequency bilinear-smoothed watercolor meadow tonal wash (warm sunlit olive & cool lush green)
+          var mwW = (tx1 - tx0) + 3, mwH = (ty1 - ty0) + 3;
+          if (!shared.meadowCanvas) shared.meadowCanvas = document.createElement('canvas');
+          if (shared.meadowCanvas.width !== mwW || shared.meadowCanvas.height !== mwH) {
+            shared.meadowCanvas.width = mwW;
+            shared.meadowCanvas.height = mwH;
+          }
+          var mctx = shared.meadowCanvas.getContext('2d');
+          var mImg = mctx.createImageData(mwW, mwH);
+          var md = mImg.data;
+          for (var myi = 0; myi < mwH; myi++) {
+            var mty = ty0 - 1 + myi;
+            for (var mxi = 0; mxi < mwW; mxi++) {
+              var mtx = tx0 - 1 + mxi;
+              var mTone = smoothNoise(mtx, mty, 9.5, 443) * 0.68 + smoothNoise(mtx, mty, 3.8, 557) * 0.32;
+              var mi = (myi * mwW + mxi) * 4;
+              if (mTone > 0.53) {
+                md[mi] = 218; md[mi + 1] = 206; md[mi + 2] = 114;
+                md[mi + 3] = Math.min(72, Math.round((mTone - 0.53) * 210));
+              } else if (mTone < 0.45) {
+                md[mi] = 62; md[mi + 1] = 98; md[mi + 2] = 42;
+                md[mi + 3] = Math.min(66, Math.round((0.45 - mTone) * 195));
+              } else {
+                md[mi + 3] = 0;
+              }
+            }
+          }
+          mctx.putImageData(mImg, 0, 0);
+          ctx.save();
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(
+            shared.meadowCanvas,
+            (tx0 - 1.5 - cam.x) * s + viewW * 0.5,
+            (ty0 - 1.5 - cam.y) * s + viewH * 0.5,
+            mwW * s, mwH * s
+          );
+          ctx.restore();
+
+          // Non-grass base tiles (ocean, shallow sea, seamless beach sand, cobble plaza, wheat farmland)
+          var sandPat = null;
+          for (var ty = ty0; ty <= ty1; ty++) {
+            var sy = (ty - cam.y) * s + viewH * 0.5;
+            for (var tx = tx0; tx <= tx1; tx++) {
+              var t = sampleTileFull(tx, ty);
+              if (t.g === G_GRASS || t.g === G_FOREST || t.g === G_CLIFF || t.g === G_MOUNTAIN) continue;
+              var sx = (tx - cam.x) * s + viewW * 0.5;
+              if (t.g === G_SAND) {
+                if (!sandPat) {
+                  sandPat = ctx.createPattern(shared.tiles.sand, 'repeat');
+                  if (sandPat && sandPat.setTransform && typeof DOMMatrix !== 'undefined') {
+                    var scSd = (s * 1.65) / (shared.tiles.sand.naturalWidth || 160);
+                    sandPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scSd, scSd));
+                  }
+                }
+                ctx.fillStyle = sandPat || '#f2dfa8';
+                ctx.fillRect(sx - 0.4, sy - 0.4, s + 0.8, s + 0.8);
+              } else {
+                ctx.drawImage(tileImageForGround(t.g), sx, sy, s + 0.6, s + 0.6);
+              }
+            }
+          }
+          // Pass 2a: Unified World-Space Organic Dirt Roads (OV_ROAD_DIRT)
+          //          Stroke true continuous highway/trail polylines from roadBuckets directly (ZERO 2×2 pinholes & ZERO staircase jaggies at any angle!)
+          //          plus tile-to-tile links for town-blueprint dirt approaches!
+          ctx.save();
+          ctx.beginPath();
+          var hasAnyDirt = false;
+          // 1. Real island road network polylines visible in viewport (clipped off open ocean via chunk check at endpoints/midpoint)
+          var rbx0 = Math.floor(tx0 / 128) - 1, rbx1 = Math.floor(tx1 / 128) + 1;
+          var rby0 = Math.floor(ty0 / 128) - 1, rby1 = Math.floor(ty1 / 128) + 1;
+          var drawnSegs = new Set();
+          for (var rby = rby0; rby <= rby1; rby++) {
+            for (var rbx = rbx0; rbx <= rbx1; rbx++) {
+              var segs = shared.roadBuckets.get(rbx + ',' + rby);
+              if (!segs) continue;
+              for (var si = 0; si < segs.length; si++) {
+                var seg = segs[si];
+                if (drawnSegs.has(seg)) continue;
+                drawnSegs.add(seg);
+                if (Math.max(seg.ax, seg.bx) < tx0 - 4 || Math.min(seg.ax, seg.bx) > tx1 + 4 ||
+                    Math.max(seg.ay, seg.by) < ty0 - 4 || Math.min(seg.ay, seg.by) > ty1 + 4) continue;
+                ctx.moveTo((seg.ax - cam.x) * s + viewW * 0.5, (seg.ay - cam.y) * s + viewH * 0.5);
+                ctx.lineTo((seg.bx - cam.x) * s + viewW * 0.5, (seg.by - cam.y) * s + viewH * 0.5);
+                hasAnyDirt = true;
+              }
+            }
+          }
+          // 2. Town-blueprint cardinal dirt approaches (outside city walls)
+          for (var dry = ty0 - 1; dry <= ty1 + 1; dry++) {
+            for (var drx = tx0 - 1; drx <= tx1 + 1; drx++) {
+              var drt = sampleTileFull(drx, dry);
+              if (!(drt.ov & OV_ROAD_DIRT)) continue;
+              // Only draw tile-to-tile if inside a town blueprint area (island highways already stroked cleanly above!)
+              var inBp = false;
+              var ntList = findNearbyTowns(drx, dry);
+              for (var ti2 = 0; ti2 < ntList.length; ti2++) {
+                if (Math.abs(ntList[ti2].tile[0] - drx) <= 30 && Math.abs(ntList[ti2].tile[1] - dry) <= 30) { inBp = true; break; }
+              }
+              if (!inBp) continue;
+              hasAnyDirt = true;
+              var cx0 = (drx + 0.5 - cam.x) * s + viewW * 0.5;
+              var cy0 = (dry + 0.5 - cam.y) * s + viewH * 0.5;
+              if (sampleTileFull(drx + 1, dry).ov & (OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER)) {
+                ctx.moveTo(cx0, cy0); ctx.lineTo(cx0 + s, cy0);
+              }
+              if (sampleTileFull(drx, dry + 1).ov & (OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER)) {
+                ctx.moveTo(cx0, cy0); ctx.lineTo(cx0, cy0 + s);
+              }
+            }
+          }
+          if (hasAnyDirt) {
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            // Soft outer earthen verge
+            ctx.strokeStyle = 'rgba(116, 92, 60, 0.34)';
+            ctx.lineWidth = s * 0.68;
+            ctx.stroke();
+            // Textured world-aligned watercolor dirt road
+            if (shared.dirtTileCanvas) {
+              var dp = ctx.createPattern(shared.dirtTileCanvas, 'repeat');
+              if (dp && dp.setTransform && typeof DOMMatrix !== 'undefined') {
+                var scD = s / 160;
+                dp.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scD, scD));
+              }
+              ctx.strokeStyle = dp || '#c9b386';
+            } else {
+              ctx.strokeStyle = '#c9b386';
+            }
+            ctx.lineWidth = s * 0.54;
+            ctx.stroke();
+            // Subtle worn trail centerline
+            ctx.strokeStyle = 'rgba(242, 226, 190, 0.22)';
+            ctx.lineWidth = s * 0.22;
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // Pass 2b: Continuous overlays (rivers, stone avenues, bridges, wooden piers, city walls, fences)
+          for (var oy = ty0; oy <= ty1; oy++) {
+            var osy = (oy - cam.y) * s + viewH * 0.5;
+            for (var ox = tx0; ox <= tx1; ox++) {
+              var ot = sampleTileFull(ox, oy);
+              if (ot.ov) drawTileOverlay(ctx, ox, oy, (ox - cam.x) * s + viewW * 0.5, osy, s, ot.ov);
+            }
+          }
+
+          // Pass 3a: Approach A — 3-Tier Stacked Hand-Painted Mountain Peaks & Mossy Foothill Boulders (ZERO 5m square cliff staircases!)
+          drawnProps = [];
+          var visRocks = (shared.peakSprites.length > 0 && shared.boulderSprites.length > 0)
+            ? queryRocksInRect(tx0 - 7.5, ty0 - 7.5, tx1 + 7.5, ty1 + 7.5)
+            : [];
+          if (visRocks.length > 0) {
+            // 1. Soft rocky talus ground cushion strictly tucked underneath placed peak sprites (ZERO exposed polka-dot circles on grass, ZERO green pinholes between peaks!)
+            ctx.save();
+            ctx.beginPath();
+            var hasRockBed = false;
+            for (var pbi = 0; pbi < visRocks.length; pbi++) {
+              var prk = visRocks[pbi];
+              if (!prk.isPeak) continue;
+              var pbx = (prk.tx - cam.x) * s + viewW * 0.5;
+              var pby = (prk.ty - cam.y) * s + viewH * 0.5;
+              var pbSz = (prk.size_m / TILE_M) * s;
+              if (pbx < -pbSz * 0.65 || pbx > viewW + pbSz * 0.65 || pby < -pbSz * 0.65 || pby > viewH + pbSz * 0.65) continue;
+              var rxBed = pbSz * 0.36, ryBed = pbSz * 0.22;
+              ctx.moveTo(pbx + rxBed, pby + pbSz * 0.15);
+              ctx.ellipse(pbx, pby + pbSz * 0.15, rxBed, ryBed, prk.sway * 0.5, 0, Math.PI * 2);
+              hasRockBed = true;
+            }
+            if (hasRockBed) {
+              ctx.clip();
+              var strataImgA = shared.tiles.mountain_strata || shared.tiles.cliff;
+              var patA = ctx.createPattern(strataImgA, 'repeat');
+              if (patA && patA.setTransform && typeof DOMMatrix !== 'undefined') {
+                var scA = (s * 2.0) / (strataImgA.naturalWidth || 320);
+                patA.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scA, scA));
+              }
+              ctx.fillStyle = patA || '#9c9382';
+              ctx.fillRect(0, 0, viewW, viewH);
+              ctx.fillStyle = 'rgba(54, 58, 66, 0.22)';
+              ctx.fillRect(0, 0, viewW, viewH);
+            }
+            ctx.restore();
+
+            // 2. Y-sorted hand-painted NW-lit Alpine Peaks (34–58m), Foothill Crags (15–26m) & Clickable Mossy Boulders (2.5–4.3m)!
+            for (var vri = 0; vri < visRocks.length; vri++) {
+              var rk = visRocks[vri];
+              var rkImg = rk.isPeak
+                ? (shared.peakSprites[rk.spIdx] || shared.peakSprites[0])
+                : (shared.boulderSprites[rk.spIdx] || shared.boulderSprites[0]);
+              if (!rkImg) continue;
+              var rxS = (rk.tx - cam.x) * s + viewW * 0.5;
+              var ryS = (rk.ty - cam.y) * s + viewH * 0.5;
+              var rkSz = (rk.size_m / TILE_M) * s;
+              if (rxS < -rkSz * 0.65 || rxS > viewW + rkSz * 0.65 || ryS < -rkSz * 0.65 || ryS > viewH + rkSz * 0.65) continue;
+              var isHovRk = (!rk.isPeak && hoverPropId === rk.id);
+
+              ctx.save();
+              ctx.translate(rxS, ryS);
+              ctx.rotate(rk.sway);
+              // Soft directional SE cast shadow grounding every peak & boulder onto the landscape
+              ctx.fillStyle = rk.isPeak ? 'rgba(22, 28, 40, 0.24)' : 'rgba(20, 24, 20, 0.26)';
+              ctx.beginPath();
+              ctx.ellipse(rkSz * 0.08, rkSz * 0.16, rkSz * 0.39, rkSz * 0.24, 0.14, 0, Math.PI * 2);
+              ctx.fill();
+              if (isHovRk) {
+                ctx.shadowColor = 'rgba(255, 228, 156, 0.85)';
+                ctx.shadowBlur = 9;
+              }
+              ctx.drawImage(rkImg, -rkSz * 0.5, -rkSz * 0.5, rkSz, rkSz);
+              ctx.restore();
+
+              if (!rk.isPeak && s >= 38) {
+                drawnProps.push({
+                  prop: rk,
+                  sx: rxS,
+                  sy: ryS,
+                  hitR: Math.max(14, rkSz * 0.38),
+                });
+                if (isHovRk && rk.label) {
+                  ctx.save();
+                  ctx.font = '600 11px "Noto Sans TC", sans-serif';
+                  ctx.textAlign = 'center';
+                  var rtw = ctx.measureText(rk.label).width + 12;
+                  var rly0 = ryS - rkSz * 0.44 - 16;
+                  ctx.fillStyle = 'rgba(24, 20, 15, 0.88)';
+                  ctx.strokeStyle = 'rgba(240, 196, 118, 0.84)';
+                  ctx.lineWidth = 1;
+                  ctx.beginPath();
+                  ctx.roundRect(rxS - rtw * 0.5, rly0, rtw, 19, 9);
+                  ctx.fill(); ctx.stroke();
+                  ctx.fillStyle = '#f8eed9';
+                  ctx.fillText(rk.label, rxS, rly0 + 13);
+                  ctx.restore();
+                }
+              }
+            }
+          }
+
+          // Pass 3b: Procedural Tree Sea Ground Shadows & Trunks (ground-layer base; actual canopies render OVER player in Pass 4b!)
+          var visTrees = (shared.treeSprites.length > 0) ? queryTreesInRect(tx0 - 1.5, ty0 - 1.5, tx1 + 1.5, ty1 + 1.5) : [];
+          if (visTrees.length > 0) {
+            // 1. Unified soft circular SE woodland canopy cast shadow onto grass (pure circles -> ZERO 90° square corners!)
+            ctx.save();
+            ctx.beginPath();
+            for (var ts1 = 0; ts1 < visTrees.length; ts1++) {
+              var tr1 = visTrees[ts1];
+              var tsx = (tr1.tx - cam.x) * s + viewW * 0.5 + s * 0.10;
+              var tsy = (tr1.ty - cam.y) * s + viewH * 0.5 + s * 0.12;
+              var tsr = (tr1.crown_m * 0.42 / TILE_M) * s;
+              ctx.moveTo(tsx + tsr, tsy);
+              ctx.arc(tsx, tsy, tsr, 0, Math.PI * 2);
+            }
+            ctx.fillStyle = 'rgba(18, 32, 16, 0.24)';
+            ctx.fill();
+            ctx.restore();
+            // 2. Subtle dark mossy under-bed strictly inside dense 8-neighbor forest cores
+            ctx.save();
+            ctx.beginPath();
+            for (var fy = ty0 - 1; fy <= ty1 + 1; fy++) {
+              for (var fx2 = tx0 - 1; fx2 <= tx1 + 1; fx2++) {
+                if (sampleTileFull(fx2, fy).g !== G_FOREST) continue;
+                var fmMass = rawMask8(fx2, fy, function (x, y) { return sampleTileFull(x, y).g === G_FOREST; });
+                if ((fmMass & 255) === 255) {
+                  ctx.rect((fx2 - cam.x) * s + viewW * 0.5 - 0.8, (fy - cam.y) * s + viewH * 0.5 - 0.8, s + 1.6, s + 1.6);
+                }
+              }
+            }
+            ctx.fillStyle = '#314720';
+            ctx.fill();
+            ctx.restore();
+            // 3. Real ground-level tree trunks (visible through faded canopy when walking underneath!)
+            if (s >= 42) {
+              ctx.save();
+              ctx.fillStyle = '#5a3d24';
+              ctx.strokeStyle = '#2d1c0e';
+              ctx.lineWidth = Math.max(0.8, s * 0.01);
+              for (var tt1 = 0; tt1 < visTrees.length; tt1++) {
+                var trT = visTrees[tt1];
+                if (!trT.collide_m || trT.collide_m <= 0) continue;
+                var ttxS = (trT.tx - cam.x) * s + viewW * 0.5;
+                var ttyS = (trT.ty - cam.y) * s + viewH * 0.5;
+                var trR = Math.max(2.5, (trT.collide_m / TILE_M) * s);
+                ctx.beginPath();
+                ctx.arc(ttxS, ttyS, trR, 0, Math.PI * 2);
+                ctx.fill(); ctx.stroke();
+              }
+              ctx.restore();
+            }
+          }
+
+          // Pass 3c: Persistent World Props Layer (roadside stone pillars, town steles, milestones — Y-sorted with real physical scale, circular collision & click inspection!)
+          if (s >= 28 && shared.propBuckets.size > 0) {
+            var visProps = queryPropsInRect(tx0 - 1.5, ty0 - 1.5, tx1 + 1.5, ty1 + 1.5);
+            for (var vpi = 0; vpi < visProps.length; vpi++) {
+              var prp = visProps[vpi];
+              var spP = resolvePropSprite(prp);
+              if (!spP) continue;
+              var lp = w2s(prp.tx, prp.ty);
+              var pSize = Math.max(18, (prp.size_m / TILE_M) * s);
+              if (lp[0] < -pSize || lp[0] > viewW + pSize || lp[1] < -pSize || lp[1] > viewH + pSize) continue;
+              var isHov = (hoverPropId === prp.id);
+              var distP = Math.hypot(liveState.x - prp.tx, liveState.y - prp.ty);
+              var isNearProp = distP <= ((prp.collide_m || 0.6) + 2.6) / TILE_M;
+
+              ctx.save();
+              ctx.fillStyle = 'rgba(20, 22, 18, 0.24)';
+              ctx.beginPath();
+              ctx.ellipse(lp[0] + pSize * 0.08, lp[1] + pSize * 0.14, pSize * 0.36, pSize * 0.24, 0.25, 0, Math.PI * 2);
+              ctx.fill();
+              if (isHov) {
+                ctx.shadowColor = 'rgba(255, 226, 152, 0.85)';
+                ctx.shadowBlur = 10;
+              }
+              ctx.drawImage(spP, lp[0] - pSize * 0.5, lp[1] - pSize * 0.5, pSize, pSize);
+              ctx.restore();
+
+              drawnProps.push({
+                prop: prp,
+                sx: lp[0],
+                sy: lp[1],
+                hitR: Math.max(18, pSize * 0.44),
+              });
+
+              if ((isHov || (isNearProp && s >= 78)) && prp.label) {
+                ctx.save();
+                ctx.font = '600 11px "Noto Sans TC", sans-serif';
+                ctx.textAlign = 'center';
+                var ltxt = prp.label;
+                var ltw = ctx.measureText(ltxt).width + 12;
+                var ly0 = lp[1] - pSize * 0.54 - 16;
+                ctx.fillStyle = isHov ? 'rgba(24, 20, 15, 0.90)' : 'rgba(24, 20, 15, 0.72)';
+                ctx.strokeStyle = isHov ? 'rgba(240, 196, 118, 0.85)' : 'rgba(232, 198, 144, 0.45)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(lp[0] - ltw * 0.5, ly0, ltw, 19, 9);
+                ctx.fill(); ctx.stroke();
+                ctx.fillStyle = '#f8eed9';
+                ctx.fillText(ltxt, lp[0], ly0 + 13);
+                ctx.restore();
+              }
+            }
+          }
+
+          // Pass 4: Standalone 1-tile (5m×5m) Houses & Shops (trimmed cleanly with soft drop shadow — NEVER stitched!)
+          var wghBp = shared.townBlueprints.get('white_gull_harbor');
+          for (var hy = ty0; hy <= ty1; hy++) {
+            var hsy = (hy - cam.y) * s + viewH * 0.5;
+            for (var hx = tx0; hx <= tx1; hx++) {
+              var ht = sampleTileFull(hx, hy);
+              if (ht.bld !== BLD_NONE) {
+                var hsx = (hx - cam.x) * s + viewW * 0.5;
+                if (!drawHandInkedBuilding(ctx, hx, hy, ht.bld, hsx, hsy, s)) {
+                  var roofImg = ht.bld === BLD_ROOF_SLATE ? shared.tiles.roof_slate : shared.tiles.roof_red;
+                  var padH = s * 0.03;
+                  var rwH = s - padH * 2;
+                  ctx.save();
+                  ctx.fillStyle = 'rgba(20, 16, 12, 0.30)';
+                  ctx.beginPath();
+                  ctx.roundRect(hsx + padH + s * 0.05, hsy + padH + s * 0.06, rwH, rwH, Math.max(2, s * 0.04));
+                  ctx.fill();
+                  ctx.beginPath();
+                  ctx.roundRect(hsx + padH, hsy + padH, rwH, rwH, Math.max(2, s * 0.03));
+                  ctx.clip();
+                  var trim = Math.round((roofImg.naturalWidth || 160) * 0.05);
+                  var sw = (roofImg.naturalWidth || 160) - trim * 2;
+                  var sh = (roofImg.naturalHeight || 160) - trim * 2;
+                  ctx.drawImage(roofImg, trim, trim, sw, sh, hsx + padH, hsy + padH, rwH, rwH);
+                  ctx.restore();
+                }
+                if (ht.door !== DOOR_NONE && s >= 28) {
+                  var bound = liveState.sceneDoors.find(function (d) { return d.tx === hx && d.ty === hy; });
+                  var permLabel = wghBp ? wghBp.labels.get(hx + ',' + hy) : null;
+                  var isAct = liveState.activeDoor && liveState.activeDoor.tx === hx && liveState.activeDoor.ty === hy;
+                  var dw = s * 0.28, dd = s * 0.13;
+                  var dx0 = hsx + (s - dw) * 0.5, dy0 = hsy + s - dd * 0.5, rw = dw, rh = dd;
+                  if (ht.door === DOOR_N) { dx0 = hsx + (s - dw) * 0.5; dy0 = hsy - dd * 0.5; }
+                  else if (ht.door === DOOR_E) { dx0 = hsx + s - dd * 0.5; dy0 = hsy + (s - dw) * 0.5; rw = dd; rh = dw; }
+                  else if (ht.door === DOOR_W) { dx0 = hsx - dd * 0.5; dy0 = hsy + (s - dw) * 0.5; rw = dd; rh = dw; }
+                  ctx.save();
+                  if (isAct || bound) {
+                    ctx.shadowColor = isAct ? 'rgba(255, 198, 92, 0.95)' : 'rgba(255, 214, 130, 0.55)';
+                    ctx.shadowBlur = isAct ? 14 : 6;
+                  }
+                  ctx.fillStyle = isAct ? '#f0b85c' : (bound ? '#d39752' : '#9c7143');
+                  ctx.strokeStyle = isAct ? '#fff4d2' : '#3a2410';
+                  ctx.lineWidth = Math.max(1.2, s * 0.016);
+                  ctx.beginPath();
+                  ctx.roundRect(dx0, dy0, rw, rh, Math.max(2, s * 0.025));
+                  ctx.fill(); ctx.stroke();
+                  ctx.restore();
+
+                  var showName = (bound && bound.label) || permLabel;
+                  if (showName && s >= 48) {
+                    ctx.save();
+                    ctx.font = '700 11.5px "Noto Sans TC", sans-serif';
+                    ctx.textAlign = 'center';
+                    var tw = ctx.measureText(showName).width + 12;
+                    ctx.fillStyle = bound ? 'rgba(22, 20, 16, 0.88)' : 'rgba(22, 20, 16, 0.65)';
+                    ctx.beginPath();
+                    ctx.roundRect(hsx + s * 0.5 - tw * 0.5, hsy + s * 0.42, tw, 19, 6);
+                    ctx.fill();
+                    ctx.fillStyle = bound ? '#ffe9c4' : '#ded6c6';
+                    ctx.fillText(showName, hsx + s * 0.5, hsy + s * 0.42 + 13);
+                    ctx.restore();
+                  }
+                }
+              }
+            }
+          }
+          drawHarborLandmarksAndShips(ctx, cam, viewW, viewH);
+
+          // Ground-level live NPCs & Player (drawn BEFORE overhead tree canopies so characters naturally walk under foliage!)
+          if (!isAtlas) {
+            liveState.scenePeople.forEach(function (npc) {
+              var np = w2s(npc.x, npc.y);
+              if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
+              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, 0, 0);
+            });
+            drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
+          }
+
+          // Pass 4b: Overhead Procedural Tree Canopy Objects (Y-sorted, auto-translucent when player steps beneath + trunk click inspect!)
+          if (visTrees.length > 0 && shared.treeSprites.length > 0) {
+            var sprites = shared.treeSprites;
+            for (var ti2 = 0; ti2 < visTrees.length; ti2++) {
+              var tr = visTrees[ti2];
+              var spImg = sprites[tr.spIdx] || sprites[0];
+              var txS = (tr.tx - cam.x) * s + viewW * 0.5;
+              var tyS = (tr.ty - cam.y) * s + viewH * 0.5;
+              var scC = (tr.crown_m / TILE_M) * s;
+              if (txS < -scC || txS > viewW + scC || tyS < -scC || tyS > viewH + scC) continue;
+              var distPl = Math.hypot(liveState.x - tr.tx, liveState.y - tr.ty);
+              var underThis = distPl < (tr.crown_m * 0.50 / TILE_M);
+              if (underThis) playerUnderCanopy = true;
+              var isHovTree = (hoverPropId === tr.id);
+
+              ctx.save();
+              ctx.translate(txS, tyS);
+              ctx.rotate(tr.sway);
+              if (underThis) ctx.globalAlpha = 0.38;
+              else if (isHovTree) {
+                ctx.shadowColor = 'rgba(255, 232, 166, 0.72)';
+                ctx.shadowBlur = 8;
+              }
+              ctx.fillStyle = 'rgba(14, 24, 12, 0.20)';
+              ctx.beginPath();
+              ctx.ellipse(scC * 0.08, scC * 0.10, scC * 0.38, scC * 0.34, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.drawImage(spImg, -scC * 0.5, -scC * 0.5, scC, scC);
+              ctx.restore();
+
+              // Register trunk core for click-to-inspect (compact hit radius so clicking outer canopy still walks smoothly!)
+              if (s >= 42) {
+                drawnProps.push({
+                  prop: tr,
+                  sx: txS,
+                  sy: tyS,
+                  hitR: Math.max(11, s * 0.16),
+                });
+              }
+              if (isHovTree && tr.label) {
+                ctx.save();
+                ctx.font = '600 11px "Noto Sans TC", sans-serif';
+                ctx.textAlign = 'center';
+                var ttw = ctx.measureText(tr.label).width + 12;
+                var tly0 = tyS - scC * 0.32 - 18;
+                ctx.fillStyle = 'rgba(24, 20, 15, 0.88)';
+                ctx.strokeStyle = 'rgba(240, 196, 118, 0.82)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(txS - ttw * 0.5, tly0, ttw, 19, 9);
+                ctx.fill(); ctx.stroke();
+                ctx.fillStyle = '#f8eed9';
+                ctx.fillText(tr.label, txS, tly0 + 13);
+                ctx.restore();
+              }
+            }
+          }
+
+          // Real outdoor exit street signposts (drawn ABOVE canopies so signposts are never buried by trees!)
+          drawnExitPills = [];
+          if (s >= 44 && !isAtlas) {
+            ctx.save();
+            ctx.font = '600 11.5px "Noto Sans TC", sans-serif';
+            ctx.textAlign = 'center';
+            var minY = 58, maxY = Math.max(minY + 10, viewH - 56);
+            var pills = [];
+            liveState.sceneExits.forEach(function (ex) {
+              var ep = w2s(ex.tx, ex.ty);
+              var txt = (ex.dir ? ex.dir + '・' : '') + ex.label;
+              var tw = ctx.measureText(txt).width + 14;
+              var padX = tw * 0.5 + 10;
+              var cxp = Math.max(padX, Math.min(viewW - padX, ep[0]));
+              var cyp = Math.max(minY, Math.min(maxY, ep[1]));
+              var isClamped = (cxp !== ep[0] || cyp !== ep[1]);
+              pills.push({ cx: cxp, cy: cyp, tw: tw, txt: txt, isClamped: isClamped, ex: ex });
+            });
+            for (var piA = 0; piA < pills.length; piA++) {
+              for (var piB = 0; piB < piA; piB++) {
+                var a = pills[piB], b = pills[piA];
+                if (Math.abs(a.cx - b.cx) < (a.tw + b.tw) * 0.5 + 8 && Math.abs(a.cy - b.cy) < 27) {
+                  var nextUp = b.cy - 28;
+                  var nextDown = b.cy + 28;
+                  b.cy = (nextUp >= minY) ? nextUp : Math.min(maxY, nextDown);
+                }
+              }
+            }
+            pills.forEach(function (pl) {
+              ctx.fillStyle = pl.isClamped ? 'rgba(28, 22, 16, 0.78)' : 'rgba(28, 22, 16, 0.90)';
+              ctx.strokeStyle = 'rgba(232, 188, 120, 0.75)';
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.roundRect(pl.cx - pl.tw * 0.5, pl.cy - 11, pl.tw, 22, 11);
+              ctx.fill(); ctx.stroke();
+              ctx.fillStyle = '#f8ecd4';
+              ctx.fillText(pl.txt, pl.cx, pl.cy + 4);
+              drawnExitPills.push({
+                x0: pl.cx - pl.tw * 0.5, y0: pl.cy - 11,
+                x1: pl.cx + pl.tw * 0.5, y1: pl.cy + 11,
+                ex: pl.ex,
+              });
+            });
+            ctx.restore();
+          }
+        }
+        ctx.restore();
+      }
+
+      if (s < 11) {
+        ctx.save();
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        var drawn = [];
+        shared.world.towns.forEach(function (town) {
+          if (!town.major && s < 0.25) return;
+          var tp = w2s(town.tile[0], town.tile[1]);
+          if (tp[0] < -80 || tp[0] > viewW + 80 || tp[1] < -30 || tp[1] > viewH + 30) return;
+          if (!town.major && drawn.some(function (q) { return Math.hypot(q[0] - tp[0], q[1] - tp[1]) < 42; })) return;
+          drawn.push(tp);
+          if (town.major && s >= 2.2) {
+            // Clean floating parchment badge above the north wall so town name NEVER collides with dark rooftops!
+            var ly = tp[1] - Math.min(viewH * 0.25, 19 * s + 14);
+            ctx.font = '700 12.5px "Noto Sans TC", serif';
+            var lw2 = ctx.measureText(town.name).width + 16;
+            ctx.fillStyle = 'rgba(26, 20, 15, 0.84)';
+            ctx.strokeStyle = 'rgba(235, 202, 136, 0.78)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.roundRect(tp[0] - lw2 * 0.5, ly - 11, lw2, 22, 11);
+            ctx.fill(); ctx.stroke();
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#fff5e2';
+            ctx.fillText(town.name, tp[0], ly + 0.5);
+            ctx.textAlign = 'left';
+          } else {
+            ctx.fillStyle = town.major ? '#8b2020' : '#5e4a34';
+            ctx.beginPath(); ctx.arc(tp[0], tp[1], town.major ? 4 : 2.6, 0, Math.PI * 2); ctx.fill();
+            ctx.font = (town.major ? '700 12px' : '600 10.5px') + ' "Noto Sans TC", serif';
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(247, 240, 227, 0.92)';
+            var lblX = tp[0] + (town.major ? 14 : 7);
+            ctx.strokeText(town.name, lblX, tp[1]);
+            ctx.fillStyle = '#2c1e0f';
+            ctx.fillText(town.name, lblX, tp[1]);
+          }
+        });
+        ctx.restore();
+      }
+
+      if (liveState.targetX !== null && isMicro) {
+        var rp = w2s(liveState.targetX, liveState.targetY);
+        ctx.save();
+        var br = Math.max(5, s * 0.08);
+        ctx.strokeStyle = liveState.clickRun ? 'rgba(240, 146, 62, 0.95)' : 'rgba(255, 226, 168, 0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(rp[0], rp[1], br, 0, Math.PI * 2); ctx.stroke();
+        if (liveState.clickRun) {
+          ctx.strokeStyle = 'rgba(255, 210, 130, 0.7)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.arc(rp[0], rp[1], br * 1.65, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Pass 5: Real Day / Dusk / Deep-Night Atmospheric Lighting + Warm Lantern Halos!
+      var isNightUi = document.body.classList.contains('sw-night') || document.body.classList.contains('night');
+      var clockEl = document.getElementById('oi-weather-pill') || document.getElementById('oi-clock-text');
+      var skyTxt = clockEl ? String(clockEl.textContent || '') : '';
+      var isDeepNight = isNightUi || skyTxt.indexOf('深宵') >= 0 || skyTxt.indexOf('夜闌') >= 0 || skyTxt.indexOf('夜靜') >= 0 || skyTxt.indexOf('殘夜') >= 0;
+      var isDusk = !isDeepNight && (skyTxt.indexOf('黃昏') >= 0 || skyTxt.indexOf('夕') >= 0 || skyTxt.indexOf('入夜') >= 0);
+      var isDawn = !isDeepNight && !isDusk && (skyTxt.indexOf('拂曉') >= 0 || skyTxt.indexOf('黎明') >= 0);
+      if (isDeepNight || isDusk || isDawn) {
+        ctx.save();
+        if (isDeepNight) {
+          ctx.fillStyle = 'rgba(12, 20, 46, 0.46)';
+          ctx.fillRect(0, 0, viewW, viewH);
+          // Warm player lantern pool & town doorway lamplight glow
+          if (isMicro && !isAtlas) {
+            ctx.globalCompositeOperation = 'lighter';
+            var lRad = Math.max(70, s * 1.55);
+            var pg = ctx.createRadialGradient(pp[0], pp[1], 4, pp[0], pp[1], lRad);
+            pg.addColorStop(0, 'rgba(255, 206, 126, 0.28)');
+            pg.addColorStop(0.5, 'rgba(255, 184, 96, 0.10)');
+            pg.addColorStop(1, 'rgba(255, 168, 72, 0)');
+            ctx.fillStyle = pg;
+            ctx.fillRect(pp[0] - lRad, pp[1] - lRad, lRad * 2, lRad * 2);
+            liveState.sceneDoors.forEach(function (d) {
+              var dv = DOOR_VEC[d.side];
+              var dp = w2s(d.tx + 0.5 + dv[0] * 0.55, d.ty + 0.5 + dv[1] * 0.55);
+              if (dp[0] < -100 || dp[0] > viewW + 100 || dp[1] < -100 || dp[1] > viewH + 100) return;
+              var dr = Math.max(48, s * 0.95);
+              var dg = ctx.createRadialGradient(dp[0], dp[1], 2, dp[0], dp[1], dr);
+              dg.addColorStop(0, 'rgba(255, 198, 108, 0.32)');
+              dg.addColorStop(1, 'rgba(255, 174, 72, 0)');
+              ctx.fillStyle = dg;
+              ctx.fillRect(dp[0] - dr, dp[1] - dr, dr * 2, dr * 2);
+            });
+          }
+        } else if (isDusk) {
+          ctx.fillStyle = 'rgba(182, 98, 46, 0.16)';
+          ctx.fillRect(0, 0, viewW, viewH);
+        } else if (isDawn) {
+          ctx.fillStyle = 'rgba(84, 112, 164, 0.14)';
+          ctx.fillRect(0, 0, viewW, viewH);
+        }
+        ctx.restore();
+      }
+
+      if (!isAtlas) {
+        if (!isMicro) {
+          drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
+        } else if (playerUnderCanopy) {
+          // Crisp dashed-ring silhouette (虛線圓) on top of translucent tree canopy so player NEVER loses sight under foliage!
+          var rDash = Math.max(5, (PERSON_DIAM_M * 0.5 / TILE_M) * s);
+          var bobD = Math.sin(liveState.walkPhase || 0) * Math.min(1.8, rDash * 0.08);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255, 244, 210, 0.96)';
+          ctx.lineWidth = Math.max(2, rDash * 0.15);
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(pp[0], pp[1] + bobD, rDash + 1.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (rDash >= 7) {
+            ctx.fillStyle = 'rgba(255, 249, 232, 0.96)';
+            ctx.font = '700 ' + Math.round(rDash * 1.08) + 'px "Noto Sans TC", serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(liveState.playerChar || '我', pp[0], pp[1] + bobD + 0.5);
+          }
+          ctx.restore();
+        } else {
+          // Crisp bright player beacon above night dim layer when standing in open air
+          drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
+        }
+      }
+
+      if (onRenderOverlay) {
+        ctx.save();
+        onRenderOverlay(ctx, viewW, viewH, cam, {
+          w2s: w2s,
+          s2w: s2w,
+          azToTile: azToTile,
+          tileToAz: tileToAz,
+          resolveNodeAnchor: resolveNodeAnchor,
+          fullIslandTilePx: fullIslandTilePx,
+        });
+        ctx.restore();
+      }
+
+      // Live local terrain & exploration distance HUD pill (responds immediately when walking off-road into tree sea!)
+      if (isMicro && !isModal && !isAtlas) {
+        var walkDistM = Math.round(Math.hypot(liveState.x - liveState.anchorX, liveState.y - liveState.anchorY) * TILE_M);
+        var under = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
+        if (walkDistM >= 6 || under.g === G_FOREST) {
+          var terrName = (under.ov & OV_ROAD_STONE) ? '石板街'
+            : (under.ov & OV_ROAD_DIRT) ? '驛道土路'
+            : (under.ov & OV_PIER) ? '木棧碼頭'
+            : under.g === G_FOREST ? '深林樹海'
+            : under.g === G_MOUNTAIN ? '峻嶺山脈'
+            : under.g === G_CLIFF ? '岩崖坡地'
+            : under.g === G_SAND ? '海岸沙灘'
+            : under.g === G_FARMLAND ? '郊外農田'
+            : '開闊草坡';
+          var hudTxt = walkDistM >= 6
+            ? (terrName + ' · 距' + (liveState.nodeShortName || '起點') + ' ' + walkDistM + 'm')
+            : (terrName + ' · ' + (liveState.nodeShortName || '起點'));
+          ctx.save();
+          ctx.font = '600 11.5px "Noto Sans TC", sans-serif';
+          ctx.textAlign = 'left';
+          var hw = ctx.measureText(hudTxt).width + 18;
+          ctx.fillStyle = 'rgba(22, 20, 18, 0.78)';
+          ctx.strokeStyle = 'rgba(232, 198, 144, 0.45)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(12, 12, hw, 24, 12);
+          ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#f5e9d4';
+          ctx.fillText(hudTxt, 21, 28);
+          ctx.restore();
+        }
+      }
+
+      var pxPerM = s / TILE_M;
+      var stepsM = [1, 2, 5, 10, 20, 50, 100, 500, 1000, 5000, 20000];
+      var chosen = 5;
+      for (var si = 0; si < stepsM.length; si++) {
+        var wpx = stepsM[si] * pxPerM;
+        if (wpx >= 80 && wpx <= 170) { chosen = stepsM[si]; break; }
+        if (wpx < 80) chosen = stepsM[si];
+      }
+      scaleBar.style.width = Math.max(24, Math.min(170, Math.round(chosen * pxPerM))) + 'px';
+      scaleTxt.textContent = chosen >= 1000 ? (chosen / 1000) + ' km' : chosen + ' m';
+    }
+
+    var lastT = performance.now();
+    function loop(now) {
+      if (destroyed) return;
+      var dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+
+      if (shared.ready && viewW > 10 && viewH > 10) {
+        if (isInputOwner()) {
+          var mx = 0, my = 0;
+          if (keys.has('w') || keys.has('arrowup')) my -= 1;
+          if (keys.has('s') || keys.has('arrowdown')) my += 1;
+          if (keys.has('a') || keys.has('arrowleft')) mx -= 1;
+          if (keys.has('d') || keys.has('arrowright')) mx += 1;
+          if (mx !== 0 || my !== 0) {
+            liveState.targetX = null; liveState.targetY = null;
+            liveState.pendingMoveNode = null; liveState.pendingInspectProp = null; liveState.clickRun = false;
+            cam.follow = true;
+            var l = Math.hypot(mx, my);
+            mx /= l; my /= l;
+          } else if (liveState.targetX !== null) {
+            var dtx = liveState.targetX - liveState.x, dty = liveState.targetY - liveState.y;
+            var dist = Math.hypot(dtx, dty);
+            if (liveState.pendingInspectProp) {
+              var pip = liveState.pendingInspectProp;
+              var reachNow = ((pip.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.9) / TILE_M;
+              if (Math.hypot(liveState.x - pip.tx, liveState.y - pip.ty) <= reachNow) {
+                liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
+                liveState.pendingInspectProp = null;
+                onInspectProp(pip);
+                dist = 0;
+              }
+            }
+            if (liveState.targetX !== null) {
+              if (dist < 0.09) {
+                liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
+                if (liveState.pendingMoveNode) {
+                  var go = liveState.pendingMoveNode;
+                  liveState.pendingMoveNode = null;
+                  onMoveNode(go);
+                } else if (liveState.pendingInspectProp) {
+                  var goP = liveState.pendingInspectProp;
+                  liveState.pendingInspectProp = null;
+                  onInspectProp(goP);
+                }
+              } else {
+                mx = dtx / dist; my = dty / dist;
+              }
+            }
+          }
+          if (mx !== 0 || my !== 0) {
+            var isRun = liveState.clickRun || keys.has('shift');
+            var speedMps = isRun ? 3.8 : 1.4;
+            var step = (speedMps / TILE_M) * dt;
+            var nx = liveState.x + mx * step, ny = liveState.y + my * step;
+            var moved = false;
+            if (canStandAt(nx, liveState.y)) { liveState.x = nx; moved = true; }
+            if (canStandAt(liveState.x, ny)) { liveState.y = ny; moved = true; }
+            liveState.angle = Math.atan2(my, mx);
+            if (moved) liveState.walkPhase += dt * (isRun ? 12 : 6.5);
+            else if (liveState.targetX !== null) {
+              liveState.targetX = null; liveState.targetY = null;
+              liveState.pendingMoveNode = null; liveState.clickRun = false;
+            }
+
+            // TRUE WALKING SYNC: walking physically toward an adjacent street/node automatically updates the backend scene!
+            if (moved && now >= liveState.autoMoveCooldownUntil) {
+              for (var ei = 0; ei < liveState.sceneExits.length; ei++) {
+                var ex = liveState.sceneExits[ei];
+                var edx = ex.tx - liveState.x, edy = ex.ty - liveState.y;
+                var edist = Math.hypot(edx, edy);
+                var movingToward = (edx * mx + edy * my) > 0;
+                if (edist <= (ex.radius || 1.35) && (movingToward || edist < 0.45)) {
+                  liveState.autoMoveCooldownUntil = now + 1200;
+                  liveState.pendingMoveNode = null;
+                  onMoveNode(ex.to);
+                  break;
+                }
+              }
+            }
+          }
+
+          // Strict front-doorway prompt (NEVER triggers from back/side walls!)
+          var nd = detectActiveDoor();
+          liveState.activeDoor = nd;
+        }
+        var activeD = liveState.activeDoor;
+        if (activeD && cam.tilePx >= MICRO_THRESHOLD_PX) {
+          doorText.textContent = '推門進入【' + activeD.label + '】';
+          doorPrompt.hidden = false;
+        } else {
+          doorPrompt.hidden = true;
+        }
+
+        if (cam.follow) {
+          cam.x += (liveState.x - cam.x) * Math.min(1, dt * 10);
+          cam.y += (liveState.y - cam.y) * Math.min(1, dt * 10);
+        }
+        renderFrame();
+      }
+      rafId = requestAnimationFrame(loop);
+    }
+
+    ensureLoaded().then(function () {
+      if (destroyed) return;
+      resize();
+      if (opts.initialView) syncFromServerView(opts.initialView);
+      if (opts.startOverview) setOverview(true);
+      else {
+        cam.x = liveState.x;
+        cam.y = liveState.y;
+        updateBtns();
+      }
+    });
+    resize();
+    rafId = requestAnimationFrame(loop);
+
+    return {
+      updateView: function (v) {
+        ensureLoaded().then(function () {
+          if (destroyed) return;
+          syncFromServerView(v);
+        });
+      },
+      setOverview: setOverview,
+      centerOnPlayer: function () {
+        cam.follow = true;
+        cam.x = liveState.x;
+        cam.y = liveState.y;
+        if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
+        updateBtns();
+      },
+      jumpTo: function (tx, ty, tilePx, label) {
+        ensureLoaded().then(function () {
+          if (destroyed) return;
+          var safe = findNearestWalkable(tx, ty);
+          liveState.x = safe[0];
+          liveState.y = safe[1];
+          liveState.anchorX = safe[0];
+          liveState.anchorY = safe[1];
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.pendingMoveNode = null;
+          liveState.pendingInspectProp = null;
+          liveState.clickRun = false;
+          if (label) liveState.nodeShortName = label;
+          cam.follow = true;
+          cam.x = safe[0];
+          cam.y = safe[1];
+          if (typeof tilePx === 'number' && tilePx > 0) cam.tilePx = tilePx;
+          else if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
+          updateBtns();
+        });
+      },
+      getCamera: function () {
+        var tx = Math.floor(liveState.x), ty = Math.floor(liveState.y);
+        return {
+          x: cam.x,
+          y: cam.y,
+          tilePx: cam.tilePx,
+          playerX: liveState.x,
+          playerY: liveState.y,
+          follow: cam.follow,
+          tile: shared.ready ? sampleTileFull(tx, ty) : null,
+          ready: shared.ready,
+        };
+      },
+      setCamera: function (tx, ty, tilePx) {
+        ensureLoaded().then(function () {
+          if (destroyed) return;
+          cam.follow = false;
+          if (typeof tx === 'number' && isFinite(tx)) cam.x = tx;
+          if (typeof ty === 'number' && isFinite(ty)) cam.y = ty;
+          if (typeof tilePx === 'number' && isFinite(tilePx) && tilePx > 0) {
+            var minZ = Math.max(0.012, fullIslandTilePx() * 0.85);
+            cam.tilePx = Math.max(minZ, Math.min(MAX_TILE_PX, tilePx));
+          }
+          updateBtns();
+        });
+      },
+      zoomBy: function (factor) {
+        if (!shared.ready || !factor) return;
+        cam.follow = false;
+        zoomAt(viewW * 0.5, viewH * 0.5, factor);
+      },
+      resize: resize,
+      destroy: function () {
+        if (destroyed) return;
+        destroyed = true;
+        if (isModal) shared.modalCount = Math.max(0, shared.modalCount - 1);
+        if (rafId) cancelAnimationFrame(rafId);
+        if (ro) ro.disconnect();
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+      },
+    };
+  }
+
+  window.Island5mEngine = {
+    VERSION: VER,
+    mount: mount,
+    ensureLoaded: ensureLoaded,
+    syncFromServerView: syncFromServerView,
+    getWorld: function () { return shared.world; },
+    getTownBlueprint: function (slug) {
+      if (!shared.ready || !slug) return null;
+      var bp = shared.townBlueprints.get(slug);
+      if (!bp) {
+        var t = shared.townBySlug.get(slug);
+        if (t) {
+          bp = buildTownBlueprint(t);
+          shared.townBlueprints.set(slug, bp);
+        }
+      }
+      return bp || null;
+    },
+    azToTile: azToTile,
+    tileToAz: tileToAz,
+    resolveNodeAnchor: resolveNodeAnchor,
+    _debugState: function () { return liveState; },
+    _canStandAt: canStandAt,
+    _queryProps: queryPropsInRect,
+  };
+})();

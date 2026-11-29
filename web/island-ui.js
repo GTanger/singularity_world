@@ -1354,6 +1354,18 @@
     renderActiveSheet();
   }
 
+  function inspectWorldProp(prop) {
+    if (!prop) return;
+    if (prop.liveObjectId) {
+      openObjectSheet(prop.liveObjectId);
+      return;
+    }
+    appState.activeSheet = 'world_prop';
+    appState.activeProp = prop;
+    byId('oi-sheet-backdrop').hidden = false;
+    renderActiveSheet();
+  }
+
   function openInfoSheet(kind) {
     appState.activeSheet = kind;
     byId('oi-sheet-backdrop').hidden = false;
@@ -1496,6 +1508,24 @@
         '<div class="oi-kv-card"><div style="line-height:1.65;color:var(--ink-main);">' + esc(curObj.desc || curObj.cue || '') + '</div></div>' +
         optsListHtml +
         '</div>';
+      return;
+    }
+
+    if (appState.activeSheet === 'world_prop') {
+      var curProp = appState.activeProp;
+      if (!curProp) {
+        closeSheet();
+        return;
+      }
+      titleEl.textContent = curProp.label || '路邊物件';
+      var kindTag = curProp.kindLabel || '地標物件';
+      var descTxt = curProp.liveObjectCue || curProp.desc || '風化已久的石刻地標靜靜立在路畔。';
+      bodyEl.innerHTML =
+        '<div class="oi-kv-list">' +
+        '<div class="oi-kv-card">' +
+        '<div style="font-size:0.82rem;color:var(--ink-sub);margin-bottom:6px;">' + esc(kindTag) + '</div>' +
+        '<div style="line-height:1.7;color:var(--ink-main);">' + esc(descTxt) + '</div>' +
+        '</div></div>';
       return;
     }
 
@@ -1831,6 +1861,34 @@
     });
   }
 
+  var miniMap5m = null;
+  var modalMap5m = null;
+
+  function talkToPersonById(pid) {
+    var v = appState.view;
+    var sc = (v && v.scene) || {};
+    var people = Array.isArray(sc.npcs) ? sc.npcs : (Array.isArray(sc.people) ? sc.people : []);
+    var found = people.find(function (p) { return String(p.id || p.resident_id) === String(pid); });
+    if (found) {
+      var roleText = (found.race ? (found.race + '・') : '') + (found.role || '');
+      openTalkSheet(found.id || found.resident_id, found.name || found.label || '旅人', roleText, !!found.is_player);
+    }
+  }
+
+  function destroyMiniMap5m() {
+    if (miniMap5m) {
+      miniMap5m.destroy();
+      miniMap5m = null;
+    }
+  }
+
+  function destroyModalMap5m() {
+    if (modalMap5m) {
+      modalMap5m.destroy();
+      modalMap5m = null;
+    }
+  }
+
   function renderDesktopMiniMap() {
     if (appState.mapOpen) return;
     var shell = byId('oi-shell');
@@ -1838,7 +1896,7 @@
     var wrap = byId('oi-mini-map-frame');
     var indoorBar = byId('oi-indoor-bar');
     var v = appState.view;
-    if (!wrap || !v || !v.scene || !window.StaticNodeMap) return;
+    if (!wrap || !v || !v.scene) return;
     var aside = byId('oi-map-aside');
     var sc = v.scene;
     var isIndoorCollapse = !!(sc.indoor && !sc.dungeon && appState.asideMode !== 'island');
@@ -1857,6 +1915,8 @@
     if (appState.mobileMapCollapsed && window.innerWidth < 960) return;
 
     if (isIndoorCollapse && indoorBar) {
+      if (window.Island5mEngine) window.Island5mEngine.syncFromServerView(v);
+      destroyMiniMap5m();
       wrap.hidden = true;
       indoorBar.hidden = false;
       var exits = Array.isArray(sc.exits) ? sc.exits : [];
@@ -1883,6 +1943,25 @@
     if (indoorBar) indoorBar.hidden = true;
     wrap.hidden = false;
 
+    if (window.Island5mEngine) {
+      if (!miniMap5m) {
+        miniMap5m = window.Island5mEngine.mount(wrap, {
+          isModal: false,
+          startOverview: appState.asideMode === 'island',
+          initialView: v,
+          onMoveNode: moveNodeTo,
+          onTalkPerson: talkToPersonById,
+          onInspectProp: inspectWorldProp,
+        });
+      } else {
+        miniMap5m.updateView(v);
+      }
+      // Keep text exits accessible in the narrative door list alongside the interactive 5m map
+      appState.mappedExitIds = {};
+      return;
+    }
+
+    if (!window.StaticNodeMap) return;
     var opts = { isNight: document.body.classList.contains('sw-night') };
     if (appState.asideMode === 'island') {
       window.StaticNodeMap.renderIslandOverview(wrap, v, appState.mapData, opts);
@@ -1900,10 +1979,49 @@
   function renderFullscreenMap() {
     var wrap = byId('oi-map-canvas');
     var v = appState.view;
-    if (!wrap || !v || !v.scene || !window.StaticNodeMap) return;
+    if (!wrap || !v || !v.scene) return;
     Array.prototype.forEach.call(document.querySelectorAll('[data-map-scale]'), function (btn) {
       btn.classList.toggle('active', btn.getAttribute('data-map-scale') === appState.mapScaleMode);
     });
+    if (window.Island5mEngine) {
+      var bannerEl = byId('oi-map-banner');
+      var sceneLabel = (v.scene && v.scene.name) || '銀鷗島 5m×5m';
+      if (!modalMap5m) {
+        setTextIfChanged(bannerEl, appState.mapScaleMode === 'island' ? '銀鷗島・全島方塊鳥瞰' : sceneLabel);
+        modalMap5m = window.Island5mEngine.mount(wrap, {
+          isModal: true,
+          startOverview: appState.mapScaleMode === 'island',
+          initialView: v,
+          onZoomModeChange: function (isOverview) {
+            appState.mapScaleMode = isOverview ? 'island' : 'local';
+            setTextIfChanged(bannerEl, isOverview ? '銀鷗島・全島方塊鳥瞰' : ((appState.view && appState.view.scene && appState.view.scene.name) || '銀鷗島 5m×5m'));
+          },
+          onMoveNode: function (nid) {
+            appState.mapOpen = false;
+            byId('oi-map-modal').hidden = true;
+            destroyModalMap5m();
+            moveNodeTo(nid);
+          },
+          onTalkPerson: function (pid) {
+            appState.mapOpen = false;
+            byId('oi-map-modal').hidden = true;
+            destroyModalMap5m();
+            talkToPersonById(pid);
+          },
+          onInspectProp: function (prop) {
+            appState.mapOpen = false;
+            byId('oi-map-modal').hidden = true;
+            destroyModalMap5m();
+            inspectWorldProp(prop);
+          },
+        });
+      } else {
+        // NEVER force setOverview() on 2s heartbeat pulse — preserve user's zoom & pan!
+        modalMap5m.updateView(v);
+      }
+      return;
+    }
+    if (!window.StaticNodeMap) return;
     var opts = { isNight: document.body.classList.contains('sw-night') };
     if (appState.mapScaleMode === 'island') {
       setTextIfChanged(byId('oi-map-banner'), '銀鷗外島・輿圖');
@@ -2085,6 +2203,7 @@
     function openMapModal(preferredMode) {
       appState.mapOpen = true;
       appState.mapScaleMode = preferredMode || appState.asideMode || 'local';
+      destroyMiniMap5m();
       byId('oi-map-modal').hidden = false;
       renderFullscreenMap();
     }
@@ -2099,6 +2218,7 @@
     byId('oi-map-close').addEventListener('click', function () {
       appState.mapOpen = false;
       byId('oi-map-modal').hidden = true;
+      destroyModalMap5m();
       renderDesktopMiniMap();
     });
 
@@ -2107,7 +2227,8 @@
       var scaleBtn = ev.target.closest('[data-map-scale]');
       if (scaleBtn) {
         appState.mapScaleMode = scaleBtn.getAttribute('data-map-scale') || 'local';
-        renderFullscreenMap();
+        if (modalMap5m) modalMap5m.setOverview(appState.mapScaleMode === 'island');
+        else renderFullscreenMap();
         return;
       }
       var hopBtn = ev.target.closest('[data-node-hop]');
