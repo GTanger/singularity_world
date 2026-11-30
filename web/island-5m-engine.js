@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r29';
+  var VER = '20261130r30';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1924,6 +1924,27 @@
     ctx.restore();
   }
 
+  function isInsideSettlementOrSea(tx, ty) {
+    var cls = sampleTerrainAtTile(Math.round(tx), Math.round(ty)).cls;
+    if (cls === LUT_DEEP_SEA || cls === LUT_SHALLOW_SEA) return true;
+    var near = findNearbyTowns(tx, ty);
+    for (var i = 0; i < near.length; i++) {
+      var tw = near[i];
+      var cx = tw.tile[0], cy = tw.tile[1];
+      if (tw.slug === 'white_gull_harbor') {
+        if (tx >= cx - 32.5 && tx <= cx + 25.5 && ty >= cy - 18.5 && ty <= cy + 19.5) return true;
+      } else if (tw.major) {
+        if (Math.abs(tx - cx) <= 14.2 && Math.abs(ty - cy) <= 12.2) return true;
+      } else {
+        if (Math.abs(tx - cx) <= 8.2 && Math.abs(ty - cy) <= 7.2) return true;
+        var tName = tw.name || '';
+        var isFarmstead = !tw.has_port && !tw.walled && !/[灣塢堡寨哨崖石林松炭橡煤橋溪河泉谷集]/.test(tName);
+        if (isFarmstead && tx >= cx + 7.5 && tx <= cx + 15.2 && ty >= cy - 2.8 && ty <= cy + 3.2) return true;
+      }
+    }
+    return false;
+  }
+
   function setTreadTraces(rawList) {
     if (!Array.isArray(rawList) || !shared.world) return;
     var traces = [];
@@ -1945,23 +1966,59 @@
       var nx = -(by - ay) / dist, ny = (bx - ax) / dist;
       var wobbleAmp = Math.min(4.5, dist * 0.035);
       var seed = Math.round(ax * 7 + ay * 13 + bx * 19 + by * 23);
-      var pts = [];
+      var rawPts = [];
       for (var k = 0; k <= steps; k++) {
         var t = k / steps;
         var env = Math.sin(t * Math.PI);
         var w = env * wobbleAmp * (Math.sin(t * Math.PI * 2 + (seed % 17)) * 0.55 + (hash2(seed, k, 919) - 0.5) * 0.9);
-        pts.push([ax + (bx - ax) * t + nx * w, ay + (by - ay) * t + ny * w]);
+        rawPts.push([ax + (bx - ax) * t + nx * w, ay + (by - ay) * t + ny * w]);
       }
-      var segObj = { pts: pts, heat: heat, minX: Math.min(ax, bx) - 8, maxX: Math.max(ax, bx) + 8, minY: Math.min(ay, by) - 8, maxY: Math.max(ay, by) + 8 };
-      traces.push(segObj);
-      var gx0 = Math.floor(segObj.minX / B), gx1 = Math.floor(segObj.maxX / B);
-      var gy0 = Math.floor(segObj.minY / B), gy1 = Math.floor(segObj.maxY / B);
-      for (var gy = gy0; gy <= gy1; gy++) {
-        for (var gx = gx0; gx <= gx1; gx++) {
-          var bk = gx + ',' + gy;
-          var arr = buckets.get(bk);
-          if (!arr) { arr = []; buckets.set(bk, arr); }
-          arr.push(segObj);
+
+      // Clip wild tracks strictly OUTSIDE town/village walls, yards, houses & sea so cart ruts never slice under roofs!
+      var runs = [];
+      var curRun = [];
+      for (var si = 0; si < rawPts.length - 1; si++) {
+        var pa = rawPts[si], pb = rawPts[si + 1];
+        var segLen = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
+        var subN = Math.max(1, Math.min(24, Math.ceil(segLen / 3.0)));
+        for (var j = (si === 0 ? 0 : 1); j <= subN; j++) {
+          var u = j / subN;
+          var px = pa[0] + (pb[0] - pa[0]) * u;
+          var py = pa[1] + (pb[1] - pa[1]) * u;
+          if (isInsideSettlementOrSea(px, py)) {
+            if (curRun.length >= 2) runs.push(curRun);
+            curRun = [];
+          } else {
+            curRun.push([px, py]);
+          }
+        }
+      }
+      if (curRun.length >= 2) runs.push(curRun);
+
+      for (var ri = 0; ri < runs.length; ri++) {
+        var pts = runs[ri];
+        var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        var runLen = 0;
+        for (var pi = 0; pi < pts.length; pi++) {
+          var pt = pts[pi];
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[1] > maxY) maxY = pt[1];
+          if (pi > 0) runLen += Math.hypot(pt[0] - pts[pi - 1][0], pt[1] - pts[pi - 1][1]);
+        }
+        if (runLen < 1.5) continue;
+        var segObj = { pts: pts, heat: heat, minX: minX - 4, maxX: maxX + 4, minY: minY - 4, maxY: maxY + 4 };
+        traces.push(segObj);
+        var gx0 = Math.floor(segObj.minX / B), gx1 = Math.floor(segObj.maxX / B);
+        var gy0 = Math.floor(segObj.minY / B), gy1 = Math.floor(segObj.maxY / B);
+        for (var gy = gy0; gy <= gy1; gy++) {
+          for (var gx = gx0; gx <= gx1; gx++) {
+            var bk = gx + ',' + gy;
+            var arr = buckets.get(bk);
+            if (!arr) { arr = []; buckets.set(bk, arr); }
+            arr.push(segObj);
+          }
         }
       }
     }
@@ -2604,7 +2661,7 @@
           if (!arr) { arr = []; shared.townSpatial.set(k, arr); }
           arr.push(town);
         });
-        shared.world.highways.forEach(function (hw) { indexPolylineBuckets(shared.roadBuckets, hw.points, hw, 128, 3); });
+        // Wild footpaths & cart ruts emerge exclusively from real dynamic `treadTraces`; do NOT stamp static `world.highways` into `roadBuckets` (prevents ghost forest corridors & false wild "驛道土路" HUD labels!)
         shared.world.rivers.forEach(function (rv) { indexPolylineBuckets(shared.riverBuckets, rv.points, rv, 128, (rv.width_tiles || 3) + 2); });
         // Index persistent world props (stone pillars, town steles, milestones, etc.) into 64-tile spatial hash
         (shared.world.props || []).forEach(function (rawProp) {
@@ -3949,20 +4006,25 @@
             );
             ctx.restore();
 
-            // Non-grass base tiles (ocean, shallow sea, seamless beach sand, cobble plaza, wheat farmland)
+            // Non-grass base tiles (dual-octave aperiodic ocean, seamless beach sand, cobble plaza, wheat farmland)
             var sandPat = null;
+            var waterTiles = [];
+            var deepTiles = [];
             for (var ty = ty0; ty <= ty1; ty++) {
               var sy = (ty - cam.y) * s + viewH * 0.5;
               for (var tx = tx0; tx <= tx1; tx++) {
                 var t = sampleTileFull(tx, ty);
                 if (t.g === G_GRASS || t.g === G_FOREST || t.g === G_CLIFF || t.g === G_MOUNTAIN) continue;
                 var sx = (tx - cam.x) * s + viewW * 0.5;
-                if (t.g === G_SAND) {
+                if (t.g === G_SEA || t.g === G_SHALLOW) {
+                  waterTiles.push(sx, sy);
+                  if (t.g === G_SEA) deepTiles.push(sx, sy);
+                } else if (t.g === G_SAND) {
                   if (!sandPat) {
                     sandPat = ctx.createPattern(shared.tiles.sand, 'repeat');
                     if (sandPat && sandPat.setTransform && typeof DOMMatrix !== 'undefined') {
                       var scSd = (s * 1.65) / (shared.tiles.sand.naturalWidth || 160);
-                      sandPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scSd, scSd));
+                      sandPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scSd, scSd));
                     }
                   }
                   ctx.fillStyle = sandPat || '#f2dfa8';
@@ -3971,6 +4033,76 @@
                   ctx.drawImage(tileImageForGround(t.g), sx, sy, s + 0.6, s + 0.6);
                 }
               }
+            }
+            if (waterTiles.length > 0) {
+              ctx.save();
+              ctx.beginPath();
+              for (var wi = 0; wi < waterTiles.length; wi += 2) {
+                ctx.rect(waterTiles[wi] - 0.5, waterTiles[wi + 1] - 0.5, s + 1.0, s + 1.0);
+              }
+              ctx.clip();
+              // Dual-octave rotated aperiodic watercolor ocean (ZERO 1x1 square tile grid or repetitive wave wallpaper!)
+              var seaImg = shared.tiles.sea;
+              var seaNat = seaImg.naturalWidth || 160;
+              var seaPat1 = ctx.createPattern(seaImg, 'repeat');
+              if (seaPat1 && seaPat1.setTransform && typeof DOMMatrix !== 'undefined') {
+                var scS1 = (s * 2.15) / seaNat;
+                seaPat1.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scS1, scS1));
+              }
+              ctx.fillStyle = seaPat1 || '#5aa4b4';
+              ctx.fillRect(0, 0, viewW, viewH);
+              var seaPat2 = ctx.createPattern(seaImg, 'repeat');
+              if (seaPat2 && seaPat2.setTransform && typeof DOMMatrix !== 'undefined') {
+                var scS2 = (s * 3.07) / seaNat;
+                seaPat2.setTransform(new DOMMatrix().translate(oxW, oyW).rotate(31).scale(scS2, scS2));
+                ctx.save();
+                ctx.globalAlpha *= 0.46;
+                ctx.fillStyle = seaPat2;
+                ctx.fillRect(0, 0, viewW, viewH);
+                ctx.restore();
+              }
+              // Low-frequency bilinear watercolor ocean swell & sunlit turquoise variation
+              if (!shared.seaWashCanvas) shared.seaWashCanvas = document.createElement('canvas');
+              if (shared.seaWashCanvas.width !== mwW || shared.seaWashCanvas.height !== mwH) {
+                shared.seaWashCanvas.width = mwW;
+                shared.seaWashCanvas.height = mwH;
+              }
+              var swctx = shared.seaWashCanvas.getContext('2d');
+              var swImg = swctx.createImageData(mwW, mwH);
+              var swd = swImg.data;
+              for (var swy = 0; swy < mwH; swy++) {
+                var swty = ty0 - 1 + swy;
+                for (var swx = 0; swx < mwW; swx++) {
+                  var swtx = tx0 - 1 + swx;
+                  var swTone = smoothNoise(swtx, swty, 8.5, 617) * 0.65 + smoothNoise(swtx, swty, 3.6, 733) * 0.35;
+                  var swi = (swy * mwW + swx) * 4;
+                  if (swTone > 0.52) {
+                    swd[swi] = 152; swd[swi + 1] = 224; swd[swi + 2] = 228;
+                    swd[swi + 3] = Math.min(62, Math.round((swTone - 0.52) * 190));
+                  } else if (swTone < 0.46) {
+                    swd[swi] = 26; swd[swi + 1] = 74; swd[swi + 2] = 104;
+                    swd[swi + 3] = Math.min(72, Math.round((0.46 - swTone) * 205));
+                  } else {
+                    swd[swi + 3] = 0;
+                  }
+                }
+              }
+              swctx.putImageData(swImg, 0, 0);
+              ctx.drawImage(
+                shared.seaWashCanvas,
+                (tx0 - 1.5 - cam.x) * s + viewW * 0.5,
+                (ty0 - 1.5 - cam.y) * s + viewH * 0.5,
+                mwW * s, mwH * s
+              );
+              if (deepTiles.length > 0) {
+                ctx.fillStyle = 'rgba(24, 68, 98, 0.24)';
+                ctx.beginPath();
+                for (var di = 0; di < deepTiles.length; di += 2) {
+                  ctx.rect(deepTiles[di] - 0.5, deepTiles[di + 1] - 0.5, s + 1.0, s + 1.0);
+                }
+                ctx.fill();
+              }
+              ctx.restore();
             }
             ctx.restore();
           }

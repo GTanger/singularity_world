@@ -19,8 +19,7 @@ fn short_label(name: &str) -> &str {
 
 fn is_clean_oral_memory(s: &str) -> bool {
     let n = s.chars().count();
-    n >= 8
-        && n <= 96
+    (8..=96).contains(&n)
         && !s.contains('〔')
         && !s.contains("你只勉強")
         && !s.contains("（暗記")

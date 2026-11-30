@@ -497,7 +497,7 @@ pub fn apply_inspect_tracks(
             .unwrap_or(0);
         exit_tracks.push((h, ex.dir.clone(), ex.to_name.clone()));
     }
-    exit_tracks.sort_by(|a, b| b.0.cmp(&a.0));
+    exit_tracks.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     let active_tracks: Vec<String> = exit_tracks
         .iter()
@@ -584,7 +584,7 @@ pub fn apply_inspect_tracks(
             .map(|occ| {
                 occ.iter()
                     .filter(|oid| {
-                        delta.actors.get(*oid).is_some_and(|a| {
+                        delta.actors.get(oid).is_some_and(|a| {
                             a.alive && a.setup_done && a.controller_id.is_none() && a.node_id == dst.id
                         })
                     })
