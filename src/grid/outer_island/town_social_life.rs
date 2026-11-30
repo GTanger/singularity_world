@@ -268,7 +268,7 @@ pub fn build_active_town_lead_json(
     }
     let cell_id = node.cell_id;
     for (nid, nd) in &doc.nodes {
-        if nd.cell_id != cell_id {
+        if nd.cell_id != cell_id || nid == &node.id {
             continue;
         }
         if nd.kind == "shop" {
@@ -490,6 +490,14 @@ mod tests {
             .expect("sealed shop must surface as active town lead");
         assert_eq!(active_lead["kind"], "sealed_shop");
         assert!(active_lead["text"].as_str().unwrap_or("").contains("24"));
+        let wgh_forge = doc
+            .nodes
+            .get("oi:white_gull_harbor:bal_forge")
+            .expect("wgh forge exists");
+        assert!(
+            build_active_town_lead_json(&doc, &delta, wgh_forge).is_none(),
+            "must not emit redundant town lead when player is already standing inside the target shop"
+        );
 
         // 2. 真實 FamilyOral + 非玩家熟人關係 -> 必須解鎖 lineage / town_pulse / people_ties 三大活話題
         let mut a = UnifiedMindBody::default();

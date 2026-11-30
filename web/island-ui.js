@@ -187,12 +187,14 @@
   function showToast(msg) {
     var t = byId('oi-toast');
     if (!t || !msg) return;
-    t.textContent = msg;
+    var text = String(msg);
+    t.textContent = text;
     t.hidden = false;
     clearTimeout(toastTimer);
+    var holdMs = Math.min(7200, Math.max(2800, text.length * 68));
     toastTimer = setTimeout(function () {
       t.hidden = true;
-    }, 2800);
+    }, holdMs);
   }
 
   function apiJson(url, method, bodyObj) {

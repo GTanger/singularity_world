@@ -566,9 +566,9 @@
           : (v.gx != null && v.gy != null ? subGridTo5mTile(v.gx, v.gy, sub) : null);
         if (!vt) return;
         var baseS = h.w2s(vt[0], vt[1]);
-        var s = [baseS[0] + ((vi % 3) - 1) * 14, baseS[1] + (v.mode === 'barge' ? 18 : -18)];
+        var s = [baseS[0], baseS[1]];
         var vSlots = [
-          [0, 0], [-20, 0], [0, 22], [0, -22], [-24, 22], [-24, -22], [24, 22], [24, -22], [0, 40], [0, -40]
+          [0, 0], [-18, 0], [18, 0], [0, -18], [0, 18], [-20, -18], [20, -18], [-20, 18], [20, 18], [0, -34], [0, 34]
         ];
         for (var vsi = 0; vsi < vSlots.length; vsi++) {
           var candX = s[0] + vSlots[vsi][0], candY = s[1] + vSlots[vsi][1];

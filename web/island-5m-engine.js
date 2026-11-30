@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r28';
+  var VER = '20261130r29';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -76,6 +76,7 @@
     liveVehicles: new Map(),
     bargeSeaAnchorCache: new Map(),
     livePollTimer: null,
+    nonAtlasCount: 0,
     riverBuckets: new Map(),
     propBuckets: new Map(),
     propsById: new Map(),
@@ -2120,6 +2121,7 @@
     if (s < 0.015) return;
     var slotTotals = new Map();
     var slotCounts = new Map();
+    var pendingTags = [];
     shared.liveVehicles.forEach(function (ve) {
       if (!ve.raw) return;
       var tp0 = sampleVehicleTilePos(ve, now);
@@ -2218,7 +2220,7 @@
       } else {
         // Mid & micro zoom: hand-inked top-down physical carriage or sailboat with wake!
         ctx.rotate(ang);
-        var u = Math.max(8, Math.min(44, s * 0.62));
+        var u = Math.max(9, Math.min(78, s * 0.48));
         if (isBarge) {
           // Gentle V-shaped water wake trailing behind
           ctx.strokeStyle = 'rgba(235, 250, 255, 0.52)';
@@ -2317,25 +2319,11 @@
         }
         ctx.restore();
 
-        // Compact floating tag below vehicle at mid/micro zoom (only 1 consolidated pill per stop to prevent label stacking!)
+        // Defer floating tag to Pass 2 so stacked convoy hulls NEVER cover the consolidated label pill!
         if (slotIdx === 0) {
-          ctx.save();
-          ctx.translate(sx, sy);
           var vTag = (isBarge ? '⛵ ' : '🐎 ') + (r.dest_name ? '往' + r.dest_name : (r.name_zh || '班車'));
           if (slotTotal > 1) vTag += ' ×' + slotTotal;
-          ctx.font = '600 10.5px "Noto Sans TC", sans-serif';
-          ctx.textAlign = 'center';
-          var vtw = ctx.measureText(vTag).width + 12;
-          ctx.fillStyle = 'rgba(24, 20, 15, 0.84)';
-          ctx.strokeStyle = r.route_blocked ? '#e85d4a' : 'rgba(232, 198, 128, 0.72)';
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.roundRect(-vtw * 0.5, u * 0.56 + 4, vtw, 17, 8);
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = '#f8eed9';
-          ctx.fillText(vTag, 0, u * 0.56 + 15.8);
-          ctx.restore();
+          pendingTags.push({ sx: sx, sy: sy + u * 0.65 + 6, text: vTag, blocked: !!r.route_blocked });
         }
         hitR = Math.max(18, u * 0.85);
       }
@@ -2344,6 +2332,24 @@
         outDrawn.push({ ve: ve, sx: sx, sy: sy, hitR: hitR });
       }
     });
+    for (var pti = 0; pti < pendingTags.length; pti++) {
+      var ptg = pendingTags[pti];
+      ctx.save();
+      ctx.translate(ptg.sx, ptg.sy);
+      ctx.font = '600 10.5px "Noto Sans TC", sans-serif';
+      ctx.textAlign = 'center';
+      var vtw = ctx.measureText(ptg.text).width + 12;
+      ctx.fillStyle = 'rgba(24, 20, 15, 0.86)';
+      ctx.strokeStyle = ptg.blocked ? '#e85d4a' : 'rgba(232, 198, 128, 0.78)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(-vtw * 0.5, 0, vtw, 17, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8eed9';
+      ctx.fillText(ptg.text, 0, 11.8);
+      ctx.restore();
+    }
     ctx.restore();
   }
 
@@ -2361,6 +2367,13 @@
         .catch(function () {});
     };
     shared.livePollTimer = setInterval(pull, 3200);
+  }
+
+  function stopLiveLayerPollingIfIdle() {
+    if (shared.nonAtlasCount <= 0 && shared.livePollTimer) {
+      clearInterval(shared.livePollTimer);
+      shared.livePollTimer = null;
+    }
   }
 
   function drawDynamicTreadTraces(ctx, cam, viewW, viewH, minTx, minTy, maxTx, maxTy) {
@@ -2521,13 +2534,12 @@
         shared.worldTiles = shared.world.world_tiles;
         shared.lutSize = shared.world.lut_size;
         shared.macroImg = res[2];
-        // Pull live server foot/cart tread traces + live transit vehicles (non-blocking)
+        // Initial non-blocking hydration of live tread traces + vehicles (continuous 3.2s polling starts only on non-atlas mounts!)
         fetch('/api/island/tread_traces').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
           if (!d) return;
           if (Array.isArray(d.tread_traces)) setTreadTraces(d.tread_traces);
           if (Array.isArray(d.vehicles)) setLiveVehicles(d.vehicles);
         }).catch(function () {});
-        startLiveLayerPolling();
         var manifest = res[3];
         shared.handAtlas.buildingsImg = res[4] || null;
         shared.handAtlas.meta = res[5] || null;
@@ -2882,6 +2894,10 @@
     var isAtlas = !!opts.atlasMode;
     var hideBuiltInControls = !!opts.hideBuiltInControls;
     if (isModal) shared.modalCount++;
+    if (!isAtlas) {
+      shared.nonAtlasCount++;
+      startLiveLayerPolling();
+    }
     var onMoveNode = opts.onMoveNode || function () {};
     var onTalkPerson = opts.onTalkPerson || function () {};
     var onInspectProp = opts.onInspectProp || function () {};
@@ -4737,6 +4753,10 @@
         if (destroyed) return;
         destroyed = true;
         if (isModal) shared.modalCount = Math.max(0, shared.modalCount - 1);
+        if (!isAtlas) {
+          shared.nonAtlasCount = Math.max(0, shared.nonAtlasCount - 1);
+          stopLiveLayerPollingIfIdle();
+        }
         if (rafId) cancelAnimationFrame(rafId);
         if (ro) ro.disconnect();
         window.removeEventListener('keydown', onKeyDown);
