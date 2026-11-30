@@ -87,10 +87,11 @@
     ctx.translate(cx, cy);
     if (rotRad) ctx.rotate(rotRad);
     if (withShadow) {
-      ctx.shadowColor = 'rgba(18, 11, 5, 0.36)';
-      ctx.shadowBlur = Math.max(4, Math.min(pw, ph) * 0.14);
-      ctx.shadowOffsetX = Math.max(2, Math.min(pw, ph) * 0.05);
-      ctx.shadowOffsetY = Math.max(3, Math.min(pw, ph) * 0.08);
+      // Soft flat ground contact shadow (ZERO per-frame ctx.shadowBlur GPU/CPU tax!)
+      ctx.fillStyle = 'rgba(20, 12, 6, 0.22)';
+      ctx.beginPath();
+      ctx.roundRect(-dw * 0.46 + Math.max(2, dw * 0.04), -dh * 0.44 + Math.max(3, dh * 0.06), dw * 0.94, dh * 0.92, Math.max(3, Math.min(dw, dh) * 0.14));
+      ctx.fill();
     }
     ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
     ctx.restore();
@@ -172,6 +173,7 @@
     if (kind === 'inn_room' || nid.indexOf(':inn_room_') >= 0) return 'inn_room';
     if (nid.indexOf(':bal_forge') >= 0) return 'forge';
     if (nid.indexOf(':gale_carriage') >= 0) return 'carriage';
+    if (nid.indexOf(':tally_house') >= 0) return 'tally_house';
     if (nid.indexOf(':herb_hall') >= 0) return 'herb_hall';
     if (nid.indexOf(':workshop') >= 0) return 'workshop';
     if (kind === 'civic' || nid.indexOf(':civic_hall') >= 0) return 'civic_hall';
@@ -324,6 +326,27 @@
       g.spawn = [6.8, 8.2];
       g.npcSpots = [[3.5, 2.2], [4.5, 4.5], [8.5, 4.5], [9.5, 6.5]];
       g.objSpots = [[5.5, 4.5], [9.5, 2.5], [10.5, 4.5]];
+    } else if (arch === 'tally_house') {
+      // 港務記籌寮屋：石磚貨坪、驗貨記籌長櫃、海港貨箱酒桶與鐵箍帳箱
+      g = createRoom(13, 10, FL_COBBLE, ST_WALL_STONE);
+      g.theme = 'stone';
+      g.fillFl(1, 1, 5, 4, FL_PLANK);
+      g.setSt(4, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
+      g.addProp({ kind: 'counter', x: 2, y: 3, w: 4, h: 1 });
+      g.addProp({ kind: 'cabinet', x: 1, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'chest', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'crate', x: 9, y: 1 }); g.addProp({ kind: 'crate', x: 10, y: 1 }); g.addProp({ kind: 'crate', x: 11, y: 1 });
+      g.addProp({ kind: 'barrel', x: 11, y: 2 }); g.addProp({ kind: 'barrel', x: 11, y: 3 });
+      g.addProp({ kind: 'crate', x: 1, y: 7 }); g.addProp({ kind: 'barrel', x: 1, y: 8 });
+      g.addProp({ kind: 'table', x: 9, y: 6, w: 2, h: 1 });
+      g.addProp({ kind: 'stool', x: 9, y: 7, solid: false });
+      g.setSt(6, 9, ST_DOOR);
+      if (mainExit) {
+        g.doors.push({ x: 6, y: 9, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+      }
+      g.spawn = [6.5, 8.2];
+      g.npcSpots = [[3.5, 2.2], [5.5, 5.5], [8.5, 4.5], [7.5, 6.5]];
+      g.objSpots = [[4.5, 4.5], [8.5, 2.5], [10.5, 5.5]];
     } else if (arch === 'herb_hall' || arch === 'workshop') {
       g = createRoom(13, 10, FL_PLANK, ST_WALL_STONE);
       g.addProp({ kind: 'rug', x: 6, y: 4, w: 4, h: 3, color: arch === 'herb_hall' ? 'sage' : 'ochre', solid: false });
@@ -680,11 +703,26 @@
       ctx.strokeRect(px + s * 0.18, py + s * 0.28, s * 0.64, s * 0.44);
       ctx.beginPath(); ctx.moveTo(px + s * 0.5, py + s * 0.28); ctx.lineTo(px + s * 0.5, py + s * 0.72); ctx.stroke();
     } else if (st === ST_DOOR || st === ST_ARCH) {
-      ctx.fillStyle = st === ST_ARCH ? 'rgba(130, 152, 148, 0.35)' : 'rgba(232, 178, 92, 0.26)';
-      ctx.fillRect(px + s * 0.08, py + s * 0.08, s * 0.84, s * 0.84);
-      ctx.strokeStyle = st === ST_ARCH ? '#3c4a4c' : '#5b381a';
-      ctx.lineWidth = Math.max(2.2, s * 0.085);
-      ctx.beginPath(); ctx.moveTo(px + s * 0.16, py + s * 0.5); ctx.lineTo(px + s * 0.78, py + s * 0.26); ctx.stroke();
+      // Seamless timber doorway threshold & jambs (double doors join cleanly without ugly diagonal slashes!)
+      var dLeft = g.getSt(tx - 1, ty) === st;
+      var dRight = g.getSt(tx + 1, ty) === st;
+      var dUp = g.getSt(tx, ty - 1) === st;
+      var dDown = g.getSt(tx, ty + 1) === st;
+      var isHoriz = isWallStruct(g.getSt(tx - 1, ty)) || isWallStruct(g.getSt(tx + 1, ty)) || dLeft || dRight;
+      ctx.fillStyle = st === ST_ARCH ? 'rgba(130, 152, 148, 0.34)' : 'rgba(196, 152, 92, 0.42)';
+      ctx.fillRect(px, py, s + 0.5, s + 0.5);
+      ctx.fillStyle = st === ST_ARCH ? '#546164' : '#7a4d26';
+      ctx.strokeStyle = st === ST_ARCH ? '#262e30' : '#331d0d';
+      ctx.lineWidth = Math.max(1.2, s * 0.036);
+      if (isHoriz) {
+        var sillH = s * 0.28, sillY = py + (s - sillH) * 0.5;
+        ctx.fillRect(px + (dLeft ? 0 : s * 0.06), sillY, s - (dLeft ? 0 : s * 0.06) - (dRight ? 0 : s * 0.06), sillH);
+        ctx.strokeRect(px + (dLeft ? -1 : s * 0.06), sillY, s + (dLeft ? 1 : -s * 0.06) + (dRight ? 1 : -s * 0.06), sillH);
+      } else {
+        var sillW = s * 0.28, sillX = px + (s - sillW) * 0.5;
+        ctx.fillRect(sillX, py + (dUp ? 0 : s * 0.06), sillW, s - (dUp ? 0 : s * 0.06) - (dDown ? 0 : s * 0.06));
+        ctx.strokeRect(sillX, py + (dUp ? -1 : s * 0.06), sillW, s + (dUp ? 1 : -s * 0.06) + (dDown ? 1 : -s * 0.06));
+      }
     }
     ctx.restore();
   }
@@ -765,36 +803,57 @@
       ctx.fillStyle = '#7b4b24';
       ctx.fillRect(px + cPad, py + cPad, pw - cPad * 2, ph - cPad * 2);
     } else if (k === 'bar_l') {
-      // 完整一體成型 ㄇ 型橡木大吧台（手繪木紋＋落地陰影＋錫杯）
+      // 完整一體成型 ㄇ 型橡木大吧台（手繪木紋＋正確多邊形外框＋高光導角＋錫杯）
       var bp = s * 0.06, barT = s - bp * 2;
+      function traceBarLPath() {
+        ctx.beginPath();
+        ctx.moveTo(px + bp, py + bp);
+        ctx.lineTo(px + pw - bp, py + bp);
+        ctx.lineTo(px + pw - bp, py + ph - bp);
+        ctx.lineTo(px + bp, py + ph - bp);
+        ctx.lineTo(px + bp, py + ph - bp - barT);
+        ctx.lineTo(px + pw - bp - barT, py + ph - bp - barT);
+        ctx.lineTo(px + pw - bp - barT, py + bp + barT);
+        ctx.lineTo(px + bp, py + bp + barT);
+        ctx.closePath();
+      }
       ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(px + bp, py + bp);
-      ctx.lineTo(px + pw - bp, py + bp);
-      ctx.lineTo(px + pw - bp, py + ph - bp);
-      ctx.lineTo(px + bp, py + ph - bp);
-      ctx.lineTo(px + bp, py + ph - bp - barT);
-      ctx.lineTo(px + pw - bp - barT, py + ph - bp - barT);
-      ctx.lineTo(px + pw - bp - barT, py + bp + barT);
-      ctx.lineTo(px + bp, py + bp + barT);
-      ctx.closePath();
-      ctx.save(); ctx.translate(s * 0.06, s * 0.08); ctx.fillStyle = 'rgba(18, 12, 6, 0.30)'; ctx.fill(); ctx.restore();
-      ctx.fillStyle = '#8b572d'; ctx.fill();
       ctx.save();
+      ctx.translate(s * 0.06, s * 0.08);
+      traceBarLPath();
+      ctx.fillStyle = 'rgba(18, 12, 6, 0.30)';
+      ctx.fill();
+      ctx.restore();
+      traceBarLPath();
+      var barGrad = ctx.createLinearGradient(px, py, px + pw, py + ph);
+      barGrad.addColorStop(0, '#9a6537');
+      barGrad.addColorStop(0.5, '#855229');
+      barGrad.addColorStop(1, '#734520');
+      ctx.fillStyle = barGrad;
+      ctx.fill();
+      ctx.save();
+      traceBarLPath();
       ctx.clip();
-      ctx.strokeStyle = 'rgba(54, 28, 12, 0.28)';
+      ctx.strokeStyle = 'rgba(54, 28, 12, 0.26)';
       ctx.lineWidth = Math.max(0.9, s * 0.022);
       for (var wy = py + bp + s * 0.22; wy < py + ph; wy += s * 0.28) {
         ctx.beginPath(); ctx.moveTo(px, wy); ctx.lineTo(px + pw, wy); ctx.stroke();
       }
       ctx.restore();
-      ctx.strokeStyle = '#331d0d'; ctx.lineWidth = Math.max(1.6, s * 0.044); ctx.stroke();
+      // Rebuild full polygon path before stroking the crisp outer ink outline!
+      traceBarLPath();
+      ctx.strokeStyle = '#331d0d';
+      ctx.lineWidth = Math.max(1.6, s * 0.042);
+      ctx.lineJoin = 'round';
+      ctx.stroke();
       [[0.5, 0.5], [1.5, 0.5], [2.5, 1.5], [2.5, 2.5], [2.5, 3.5], [1.5, 4.5]].forEach(function (mp) {
-        ctx.fillStyle = '#d4d8da';
-        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.11, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(24, 14, 6, 0.28)';
+        ctx.beginPath(); ctx.arc(px + mp[0] * s + 1.5, py + mp[1] * s + 2, s * 0.11, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#c9cfd2';
+        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.105, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = '#3c4044'; ctx.lineWidth = 1.0; ctx.stroke();
-        ctx.fillStyle = '#9c5c26';
-        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.07, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#a46126';
+        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.068, 0, Math.PI * 2); ctx.fill();
       });
       ctx.restore();
     } else if (k === 'table') {
@@ -947,15 +1006,33 @@
     ctx.restore();
   }
 
-  function drawPill(ctx, cx, cy, text, bg, border, fg) {
+  // Hand-inked antique parchment cartographic label (unified with outdoor 5m map!)
+  function drawPill(ctx, cx, cy, text, isDoor, isDarkRoom) {
     ctx.save();
-    ctx.font = '700 11.5px "Noto Sans TC", sans-serif';
+    ctx.font = (isDoor ? '700 11.5px' : '600 11px') + ' "Noto Serif TC", "Songti TC", Georgia, serif';
     var tw = ctx.measureText(text).width;
-    var pw = tw + 14, ph = 22;
-    var x0 = cx - pw * 0.5, y0 = cy - ph * 0.5;
-    ctx.fillStyle = bg; ctx.strokeStyle = border; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.roundRect(x0, y0, pw, ph, 999); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    var pw = Math.ceil(tw + (isDoor ? 18 : 14));
+    var ph = isDoor ? 21 : 19;
+    var x0 = Math.round(cx - pw * 0.5), y0 = Math.round(cy - ph * 0.5);
+    // Warm sepia paper cast shadow
+    ctx.fillStyle = isDarkRoom ? 'rgba(0, 0, 0, 0.42)' : 'rgba(38, 25, 14, 0.26)';
+    ctx.beginPath(); ctx.roundRect(x0 + 1.5, y0 + 2, pw, ph, 3); ctx.fill();
+    // Parchment body
+    ctx.fillStyle = isDarkRoom
+      ? (isDoor ? 'rgba(46, 38, 30, 0.92)' : 'rgba(38, 32, 26, 0.88)')
+      : (isDoor ? 'rgba(248, 238, 212, 0.95)' : 'rgba(245, 235, 212, 0.91)');
+    ctx.strokeStyle = isDarkRoom
+      ? (isDoor ? 'rgba(214, 176, 112, 0.78)' : 'rgba(176, 148, 102, 0.62)')
+      : (isDoor ? 'rgba(104, 62, 26, 0.88)' : 'rgba(108, 76, 44, 0.72)');
+    ctx.lineWidth = isDoor ? 1.3 : 1.0;
+    ctx.beginPath(); ctx.roundRect(x0, y0, pw, ph, 3); ctx.fill(); ctx.stroke();
+    if (isDoor) {
+      ctx.strokeStyle = isDarkRoom ? 'rgba(222, 184, 118, 0.34)' : 'rgba(148, 102, 54, 0.35)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(x0 + 2, y0 + 2, pw - 4, ph - 4);
+    }
+    ctx.fillStyle = isDarkRoom ? '#f6ebd6' : (isDoor ? '#3c1e0c' : '#322112');
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(text, cx, cy + 0.5);
     ctx.restore();
     return { x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph };
@@ -1364,22 +1441,23 @@
         ctx.restore();
       }
 
-      // 實體地上物件互動標籤
+      // 實體地上物件互動標籤（統一古羊皮紙風格）
+      var isDarkLbl = (g.theme === 'dungeon' || isNight);
       state.drawnObjects = [];
       for (var bi = 0; bi < state.objects.length; bi++) {
         var obj = state.objects[bi];
         var osp = w2s(obj.x, obj.y);
-        var oBox = drawPill(ctx, osp[0], osp[1], obj.name, 'rgba(34, 26, 18, 0.86)', 'rgba(222, 184, 118, 0.80)', '#fdf4e2');
+        var oBox = drawPill(ctx, osp[0], osp[1], obj.name, false, isDarkLbl);
         oBox.obj = obj;
         state.drawnObjects.push(oBox);
       }
 
-      // 門戶與樓梯標籤
+      // 門戶與樓梯標籤（統一古羊皮紙門牌風格）
       state.drawnDoors = [];
       for (var di = 0; di < g.doors.length; di++) {
         var d = g.doors[di];
         var dsp = w2s(d.x + (d.w === 2 ? 1.0 : 0.5), d.y + 0.5);
-        var dBox = drawPill(ctx, dsp[0], dsp[1], d.label, 'rgba(24, 19, 14, 0.90)', 'rgba(240, 188, 102, 0.88)', '#fff5e0');
+        var dBox = drawPill(ctx, dsp[0], dsp[1], d.label, true, isDarkLbl);
         dBox.door = d;
         state.drawnDoors.push(dBox);
       }
@@ -1389,15 +1467,7 @@
         var npc = state.npcs[ni];
         var nsp = w2s(npc.x, npc.y);
         drawHumanoidCircle(ctx, nsp[0], nsp[1], s, npc.glyph, false, now * 0.002 + ni);
-        ctx.save();
-        ctx.font = '700 10.5px "Noto Sans TC", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(20,16,12,0.78)';
-        var nw = ctx.measureText(npc.name).width + 8;
-        ctx.beginPath(); ctx.roundRect(nsp[0] - nw * 0.5, nsp[1] + s * 0.44, nw, 15, 6); ctx.fill();
-        ctx.fillStyle = '#f8f0e2';
-        ctx.fillText(npc.name, nsp[0], nsp[1] + s * 0.44 + 11);
-        ctx.restore();
+        drawPill(ctx, nsp[0], nsp[1] + s * 0.44 + 10, npc.name, false, isDarkLbl);
       }
 
       // 玩家 1m 圓牌

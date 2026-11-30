@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r51';
+  var VER = '20261130r52';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -627,6 +627,7 @@
     var tmap = new Map(), labels = new Map(), permanentDoors = new Map();
     var landmarkSprites = new Map(), houseSprites = new Map(), shopCoords = new Map(), shopDoorsByKey = new Map();
     var decorProps = [];
+    var shopFrontClear = new Set();
     function setRec(tx, ty, patch) {
       var k = tx + ',' + ty;
       var cur = tmap.get(k) || { g: null, ov: 0, bld: BLD_NONE, door: DOOR_NONE };
@@ -661,6 +662,14 @@
       labels.set(k, label);
       landmarkSprites.set(k, sprite);
       permanentDoors.set(k, { tx: tx, ty: ty, side: door, bld: bld, label: label });
+      var dvS = DOOR_VEC[door];
+      if (dvS) {
+        var ftx = tx + dvS[0], fty = ty + dvS[1];
+        shopFrontClear.add(ftx + ',' + fty);
+        // Keep the immediate flanking tiles of the landmark's street front open so residential roofs never crowd the shop entrance or sign!
+        shopFrontClear.add((ftx + dvS[1]) + ',' + (fty + dvS[0]));
+        shopFrontClear.add((ftx - dvS[1]) + ',' + (fty - dvS[0]));
+      }
       if (subKey) {
         shopCoords.set(subKey, [tx + 0.5, ty + 0.5]);
         shopDoorsByKey.set(subKey, {
@@ -682,6 +691,7 @@
             var htx = cx + dx, hty = cy + dy;
             var cur = tmap.get(htx + ',' + hty);
             if (cur && (cur.bld !== BLD_NONE || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE | OV_PIER | OV_RIVER)))) continue;
+            if (shopFrontClear.has(htx + ',' + hty)) continue;
             var adjRoad = isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1);
             if (pass === 0 && !adjRoad) continue;
             if (pass >= 1 && !adjRoad) {
@@ -2157,8 +2167,8 @@
     ctx.restore();
   }
 
-  // Anchor doorplate strictly outside the building's true rendered roof eaves on the street (ZERO roof overlap at any zoom!)
-  function doorplateAnchorForTile(hsx, hsy, s, doorSide, bGeom) {
+  // Anchor doorplate strictly outside the building's true rendered roof eaves on the street (ZERO roof overlap across all 34 towns!)
+  function doorplateAnchorForTile(hsx, hsy, s, doorSide, bGeom, tx, ty, textLen) {
     var cx = bGeom ? bGeom.cx : (hsx + s * 0.5);
     var cy = bGeom ? bGeom.cy : (hsy + s * 0.5);
     var roofHW = bGeom ? bGeom.halfW * 0.92 : s * 0.50;
@@ -2169,13 +2179,36 @@
     if (doorSide === DOOR_S) {
       return { x: cx, y: Math.max(cy + roofHH + 13, hsy + s + 13), align: 'center', clampX: null };
     }
-    if (doorSide === DOOR_E) {
-      if (s < 120) return { x: hsx + s * 1.5, y: cy, align: 'vertical', clampX: null };
-      return { x: Math.max(cx + roofHW + 10, hsx + s + 10), y: cy, align: 'left', clampX: null };
-    }
-    if (doorSide === DOOR_W) {
-      if (s < 120) return { x: hsx - s * 0.5, y: cy, align: 'vertical', clampX: null };
-      return { x: Math.min(cx - roofHW - 10, hsx - 10), y: cy, align: 'right', clampX: null };
+    if (doorSide === DOOR_E || doorSide === DOOR_W) {
+      var isE = (doorSide === DOOR_E);
+      if (s < 120) {
+        var streetX = isE ? (hsx + s * 1.5) : (hsx - s * 0.5);
+        var ftx = typeof tx === 'number' ? (tx + (isE ? 1 : -1)) : null;
+        var vertClear = true;
+        if (ftx !== null && typeof ty === 'number') {
+          var tN = sampleTileFull(ftx, ty - 1);
+          var tS = sampleTileFull(ftx, ty + 1);
+          if ((tN && tN.bld !== BLD_NONE) || (tS && tS.bld !== BLD_NONE)) vertClear = false;
+        }
+        if (vertClear && (!textLen || textLen <= 6)) {
+          return { x: streetX, y: cy, align: 'vertical', clampX: null };
+        }
+        // If north/south neighbor on the street has a house or label is long (>6 chars), use open N/S side cleanly off the roof!
+        if (typeof tx === 'number' && typeof ty === 'number') {
+          var belowSelf = sampleTileFull(tx, ty + 1);
+          if (!belowSelf || belowSelf.bld === BLD_NONE) {
+            return { x: cx, y: Math.max(cy + roofHH + 13, hsy + s + 13), align: 'center', clampX: null };
+          }
+          var aboveSelf = sampleTileFull(tx, ty - 1);
+          if (!aboveSelf || aboveSelf.bld === BLD_NONE) {
+            return { x: cx, y: Math.min(cy - roofHH - 13, hsy - 13), align: 'center', clampX: null };
+          }
+        }
+        return { x: streetX, y: cy, align: 'vertical', clampX: null };
+      }
+      return isE
+        ? { x: Math.max(cx + roofHW + 10, hsx + s + 10), y: cy, align: 'left', clampX: null }
+        : { x: Math.min(cx - roofHW - 10, hsx - 10), y: cy, align: 'right', clampX: null };
     }
     return { x: cx, y: Math.max(cy + roofHH + 13, hsy + s + 13), align: 'center', clampX: null };
   }
@@ -4354,8 +4387,8 @@
       ? (townDoors.length + '|' + townDoors[0].node_id + '|' + townDoors[townDoors.length - 1].node_id)
       : ('exits|' + (sc.node_id || '') + '|' + indoorExits.length);
 
-    // Rebuild doors when settlement door catalog changes (or on first boot) — NEVER reshuffle walking street-to-street inside the same town!
-    if (nextTownDoorsSig !== liveState.townDoorsSig || (nodeChanged && townDoors.length === 0)) {
+    // Rebuild doors ONLY outdoors when settlement door catalog changes — NEVER wipe town doors while inside a room so exiting ANY house snaps cleanly to its exact doorstep!
+    if (!sc.indoor && !sc.dungeon && (nextTownDoorsSig !== liveState.townDoorsSig || (nodeChanged && townDoors.length === 0))) {
       liveState.townDoorsSig = nextTownDoorsSig;
       var wgh2 = shared.townBySlug.get('white_gull_harbor');
       liveState.sceneDoors = [];
@@ -5467,7 +5500,7 @@
                   var isLmDoor = !!permLabelG;
                   var nearPlayerDoor = !isAtlas && Math.hypot(liveState.x - (hxG + 0.5), liveState.y - (hyG + 0.5)) <= 2.4;
                   if (showNameG && (isActG || isHovDoor || (isLmDoor && s >= 42) || (!isLmDoor && nearPlayerDoor && s >= 58))) {
-                    var dpAncG = doorplateAnchorForTile(hsxG, hsyG, s, htG.door, bGeomG);
+                    var dpAncG = doorplateAnchorForTile(hsxG, hsyG, s, htG.door, bGeomG, hxG, hyG, showNameG.length);
                     pendingNameplates.push({
                       text: showNameG,
                       x: dpAncG.x,
@@ -6568,7 +6601,7 @@
                   var isLm2d = !!permLabel;
                   var near2d = !isAtlas && Math.hypot(liveState.x - (hx + 0.5), liveState.y - (hy + 0.5)) <= 2.4;
                   if (showName && (isAct || isHov2d || (isLm2d && s >= 42) || (!isLm2d && near2d && s >= 58))) {
-                    var dpAnc2 = doorplateAnchorForTile(hsx, hsy, s, ht.door, bGeom2);
+                    var dpAnc2 = doorplateAnchorForTile(hsx, hsy, s, ht.door, bGeom2, hx, hy, showName.length);
                     pendingNameplates2D.push({
                       text: showName,
                       x: dpAnc2.x,
