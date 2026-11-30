@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r32';
+  var VER = '20261130r34';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -550,10 +550,10 @@
       }
     });
 
-    // Collect all real placed houses for 1-to-1 observatory & atlas roof binding (ZERO dots floating in empty sand!)
+    // Collect all real placed residential houses for 1-to-1 observatory & atlas roof binding (NEVER bind residential :hN onto named landmark shops!)
     var houses = [];
     tmap.forEach(function (rec, k) {
-      if (rec.bld !== BLD_NONE) {
+      if (rec.bld !== BLD_NONE && !labels.has(k)) {
         var spk = k.split(',');
         houses.push({ tx: Number(spk[0]), ty: Number(spk[1]), bld: rec.bld, door: rec.door });
       }
@@ -787,7 +787,7 @@
     }
     var houses = [];
     tmap.forEach(function (rec, k) {
-      if (rec.bld !== BLD_NONE) {
+      if (rec.bld !== BLD_NONE && !labels.has(k)) {
         var spk = k.split(',');
         houses.push({ tx: Number(spk[0]), ty: Number(spk[1]), bld: rec.bld, door: rec.door });
       }
@@ -853,6 +853,9 @@
         if (rvs) for (var b = 0; b < rvs.length; b++) riverSegs.push(rvs[b]);
       }
     }
+    var chunkProps = shared.propBuckets.size > 0
+      ? queryPropsInRect(baseTx - 6, baseTy - 6, baseTx + CHUNK_SIZE + 6, baseTy + CHUNK_SIZE + 6)
+      : [];
 
     for (var ly = 0; ly < CHUNK_SIZE; ly++) {
       var ty = baseTy + ly;
@@ -897,6 +900,18 @@
               // Natural fertile riparian grass verge nourished along coastal riverbanks
               var bankR = rw + 2.2 + (smoothNoise(tx, ty, 6.5, 513) - 0.5) * 2.6;
               if (rDistSq <= bankR * bankR) g = G_GRASS;
+            }
+          }
+        }
+        if ((g === G_CLIFF || g === G_MOUNTAIN) && chunkProps.length > 0) {
+          for (var cpi = 0; cpi < chunkProps.length; cpi++) {
+            var cp = chunkProps[cpi];
+            var pdx = (tx + 0.5) - cp.tx, pdy = (ty + 0.5) - cp.ty;
+            var pDistSq = pdx * pdx + pdy * pdy;
+            // Carve organic walkable pass clearing around persistent mountain landmarks (stone pillars, milestones, steles)
+            if (pDistSq <= 8.5 + smoothNoise(tx, ty, 4.2, 811) * 3.2) {
+              g = G_GRASS;
+              break;
             }
           }
         }
@@ -1295,6 +1310,31 @@
     var cx1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTx / CHUNK_SIZE));
     var cy0 = Math.max(0, Math.floor(minTy / CHUNK_SIZE));
     var cy1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTy / CHUNK_SIZE));
+
+    var nearProps = shared.propBuckets.size > 0
+      ? queryPropsInRect(minTx - 5.5, minTy - 5.5, maxTx + 5.5, maxTy + 5.5)
+      : [];
+    var activeTreads = [];
+    if (shared.treadBuckets && shared.treadBuckets.size > 0) {
+      var TB = 128;
+      var tgx0 = Math.floor((minTx - 4.0) / TB), tgx1 = Math.floor((maxTx + 4.0) / TB);
+      var tgy0 = Math.floor((minTy - 4.0) / TB), tgy1 = Math.floor((maxTy + 4.0) / TB);
+      var seenTr = new Set();
+      for (var tgy = tgy0; tgy <= tgy1; tgy++) {
+        for (var tgx = tgx0; tgx <= tgx1; tgx++) {
+          var tArr = shared.treadBuckets.get(tgx + ',' + tgy);
+          if (!tArr) continue;
+          for (var ti = 0; ti < tArr.length; ti++) {
+            var tr = tArr[ti];
+            if (seenTr.has(tr)) continue;
+            seenTr.add(tr);
+            if (tr.heat < 14 || tr.maxX < minTx - 4.0 || tr.minX > maxTx + 4.0 || tr.maxY < minTy - 4.0 || tr.minY > maxTy + 4.0) continue;
+            activeTreads.push({ pts: tr.pts, minX: tr.minX - 4.0, maxX: tr.maxX + 4.0, minY: tr.minY - 4.0, maxY: tr.maxY + 4.0 });
+          }
+        }
+      }
+    }
+
     var out = [];
     for (var cy = cy0; cy <= cy1; cy++) {
       for (var cx = cx0; cx <= cx1; cx++) {
@@ -1303,7 +1343,32 @@
         if (!arr || !arr.length) continue;
         for (var i = 0; i < arr.length; i++) {
           var r = arr[i];
-          if (r.tx >= minTx && r.tx <= maxTx && r.ty >= minTy && r.ty <= maxTy) out.push(r);
+          if (r.tx < minTx || r.tx > maxTx || r.ty < minTy || r.ty > maxTy) continue;
+          var blocked = false;
+          if (nearProps.length > 0) {
+            var pClearSq = r.isPeak ? 20.25 : 2.25; // Keep 4.5-tile peak halo & 1.5-tile boulder halo around mountain pillars/steles
+            for (var npi = 0; npi < nearProps.length; npi++) {
+              var np = nearProps[npi];
+              var pdx = r.tx - np.tx, pdy = r.ty - np.ty;
+              if (pdx * pdx + pdy * pdy < pClearSq) { blocked = true; break; }
+            }
+          }
+          if (!blocked && activeTreads.length > 0) {
+            var tClearSq = r.isPeak ? 12.25 : 1.44;
+            for (var ai = 0; ai < activeTreads.length && !blocked; ai++) {
+              var at = activeTreads[ai];
+              if (r.tx < at.minX || r.tx > at.maxX || r.ty < at.minY || r.ty > at.maxY) continue;
+              var pts = at.pts;
+              for (var pi = 0; pi < pts.length - 1; pi++) {
+                if (distSegSq(r.tx, r.ty, pts[pi][0], pts[pi][1], pts[pi + 1][0], pts[pi + 1][1]) < tClearSq) {
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (blocked) continue;
+          out.push(r);
         }
       }
     }
@@ -1575,12 +1640,24 @@
       ctx.save();
       buildRibbonPath(ctx, sx, sy, s, rm, 0.74);
       ctx.clip();
+      var seaNatR = shared.tiles.sea.naturalWidth || 160;
+      var oxR = sx - tx * s, oyR = sy - ty * s;
       var rvPat = ctx.createPattern(shared.tiles.sea, 'repeat');
       if (rvPat && rvPat.setTransform && typeof DOMMatrix !== 'undefined') {
-        var scRv = (s * 2.1) / (shared.tiles.sea.naturalWidth || 160);
-        rvPat.setTransform(new DOMMatrix().translate(sx - tx * s, sy - ty * s).scale(scRv, scRv));
+        var scRv = (s * 2.15) / seaNatR;
+        rvPat.setTransform(new DOMMatrix().translate(oxR, oyR).scale(scRv, scRv));
         ctx.fillStyle = rvPat;
         ctx.fillRect(sx - 1, sy - 1, s + 2, s + 2);
+        var rvPat2 = ctx.createPattern(shared.tiles.sea, 'repeat');
+        if (rvPat2 && rvPat2.setTransform) {
+          var scRv2 = (s * 3.07) / seaNatR;
+          rvPat2.setTransform(new DOMMatrix().translate(oxR, oyR).rotate(31).scale(scRv2, scRv2));
+          ctx.save();
+          ctx.globalAlpha *= 0.45;
+          ctx.fillStyle = rvPat2;
+          ctx.fillRect(sx - 1, sy - 1, s + 2, s + 2);
+          ctx.restore();
+        }
       } else {
         ctx.drawImage(shared.tiles.sea, sx, sy, s + 0.6, s + 0.6);
       }
@@ -1598,20 +1675,26 @@
     }
     if (ov & OV_BRIDGE) {
       var bm = neighborMask(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE);
-      var horiz = (bm & 2) || (bm & 8);
+      var horiz = ((bm & 2) || (bm & 8)) && !((bm & 1) || (bm & 4));
       ctx.save();
-      ctx.fillStyle = 'rgba(20, 32, 42, 0.35)';
-      ctx.fillRect(sx + s * 0.06, sy + s * 0.08, s * 0.92, s * 0.92);
-      ctx.drawImage(shared.tiles.cobble, sx + s * 0.04, sy + s * 0.04, s * 0.92, s * 0.92);
+      if (horiz) {
+        ctx.fillStyle = 'rgba(20, 32, 42, 0.35)';
+        ctx.fillRect(sx - 0.5, sy + s * 0.08, s + 1.0, s * 0.92);
+        ctx.drawImage(shared.tiles.cobble, sx - 0.5, sy + s * 0.04, s + 1.0, s * 0.92);
+      } else {
+        ctx.fillStyle = 'rgba(20, 32, 42, 0.35)';
+        ctx.fillRect(sx + s * 0.06, sy - 0.5, s * 0.92, s + 1.0);
+        ctx.drawImage(shared.tiles.cobble, sx + s * 0.04, sy - 0.5, s * 0.92, s + 1.0);
+      }
       ctx.strokeStyle = '#3f352b';
       ctx.lineWidth = Math.max(1.5, s * 0.035);
       ctx.beginPath();
       if (horiz) {
-        ctx.moveTo(sx, sy + s * 0.08); ctx.lineTo(sx + s, sy + s * 0.08);
-        ctx.moveTo(sx, sy + s * 0.92); ctx.lineTo(sx + s, sy + s * 0.92);
+        ctx.moveTo(sx - 0.5, sy + s * 0.08); ctx.lineTo(sx + s + 0.5, sy + s * 0.08);
+        ctx.moveTo(sx - 0.5, sy + s * 0.92); ctx.lineTo(sx + s + 0.5, sy + s * 0.92);
       } else {
-        ctx.moveTo(sx + s * 0.08, sy); ctx.lineTo(sx + s * 0.08, sy + s);
-        ctx.moveTo(sx + s * 0.92, sy); ctx.lineTo(sx + s * 0.92, sy + s);
+        ctx.moveTo(sx + s * 0.08, sy - 0.5); ctx.lineTo(sx + s * 0.08, sy + s + 0.5);
+        ctx.moveTo(sx + s * 0.92, sy - 0.5); ctx.lineTo(sx + s * 0.92, sy + s + 0.5);
       }
       ctx.stroke();
       ctx.restore();
@@ -1678,11 +1761,22 @@
       drawContinuousRibbon(ctx, sx, sy, s, wm, 0.44, null, '#2b2723', Math.max(1.2, s * 0.022));
       if (s >= 32 && (wm & 15) !== 5 && (wm & 15) !== 10) {
         var bw = s * 0.56;
-        ctx.fillStyle = '#8b877f';
+        var bx0 = cx - bw * 0.5, by0 = cy - bw * 0.5;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(bx0, by0, bw, bw);
+        ctx.clip();
+        ctx.drawImage(shared.tiles.cobble, sx, sy, s + 0.6, s + 0.6);
+        ctx.fillStyle = 'rgba(78, 82, 88, 0.44)';
+        ctx.fillRect(bx0, by0, bw, bw);
+        ctx.restore();
         ctx.strokeStyle = '#2b2723';
         ctx.lineWidth = Math.max(1.2, s * 0.02);
-        ctx.fillRect(cx - bw * 0.5, cy - bw * 0.5, bw, bw);
-        ctx.strokeRect(cx - bw * 0.5, cy - bw * 0.5, bw, bw);
+        ctx.strokeRect(bx0, by0, bw, bw);
+        var innerPad = bw * 0.16;
+        ctx.strokeStyle = 'rgba(232, 224, 210, 0.42)';
+        ctx.lineWidth = Math.max(0.8, s * 0.012);
+        ctx.strokeRect(bx0 + innerPad, by0 + innerPad, bw - innerPad * 2, bw - innerPad * 2);
       }
     }
     if (ov & OV_FENCE) {

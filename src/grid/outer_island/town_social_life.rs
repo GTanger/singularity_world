@@ -97,7 +97,7 @@ pub fn collect_local_town_pulse_facts(
         let btitle = doc
             .cells
             .get(&bcid.to_string())
-            .map_or("官道河谷", |c| c.title.as_str());
+            .map_or("山野河谷", |c| c.title.as_str());
         facts.push(format!(
             "{}一帶的河橋被春汛沖斷了，重篷車過不去，鎮上遠路貨價正跟著浮動",
             btitle
@@ -426,7 +426,7 @@ pub fn build_town_crisis_or_rashomon_vignette(
         let stok = speaker.public_actor_token();
         let ltok = listener.public_actor_token();
         let text = format!(
-            "{}與{}聊起港上舊年往事，{}正色說道：「我從小聽家裡長輩說的——{}。」{}半信半疑搖搖頭：「各家老輩說法向來不一樣，我那邊聽來的可沒這麼體面。」",
+            "{}與{}聊起島上舊年往事，{}正色說道：「我從小聽家裡長輩說的——{}。」{}半信半疑搖搖頭：「各家老輩說法向來不一樣，我那邊聽來的可沒這麼體面。」",
             speaker.display_name,
             listener.display_name,
             speaker.display_name,

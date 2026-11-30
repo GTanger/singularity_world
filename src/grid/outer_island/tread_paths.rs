@@ -44,7 +44,7 @@ pub fn is_wild_tread_segment(doc: &WorldStaticDoc, from_id: &str, to_id: &str) -
     let (Some(a), Some(b)) = (doc.nodes.get(from_id), doc.nodes.get(to_id)) else {
         return false;
     };
-    if a.dungeon || b.dungeon || a.indoor || b.indoor {
+    if a.dungeon || b.dungeon || a.indoor || b.indoor || a.kind == "dock" || b.kind == "dock" {
         return false;
     }
     // 兩端皆在主鎮石板城內則不留泥土踏痕

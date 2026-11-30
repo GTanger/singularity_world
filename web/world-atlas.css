@@ -611,13 +611,16 @@ button.active, .wa-cell-select.active {
     overflow: hidden;
   }
   .wa-map-legend {
-    font-size: 10.5px;
-    padding: 4px 8px;
-    gap: 5px;
-    max-width: calc(100% - 20px);
+    display: none;
   }
   .wa-mobile-pick-bar {
-    bottom: 54px;
+    bottom: 10px;
+  }
+  .wa-map-canvas .m5-scale {
+    top: 10px;
+    left: 10px;
+    right: auto;
+    bottom: auto;
   }
   .wa-header {
     padding: 7px 10px;

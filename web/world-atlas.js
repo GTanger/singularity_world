@@ -441,21 +441,27 @@
           : isHouse ? '#b85335'
           : '#584b3c';
 
+        var drawX = s[0], drawY = s[1];
+        // Offset shop occupant badge cleanly to upper-right roof corner so dark shop signboards stay 100% unobstructed
+        if (info.kind === 'shop' && !isSel) {
+          drawX += 18;
+          drawY -= 15;
+        }
         ctx.fillStyle = fill;
         ctx.strokeStyle = isSel ? '#ffffff' : (isNight ? '#10151f' : '#fdf8ee');
         ctx.lineWidth = isSel ? 2.4 : 1.4;
         ctx.beginPath();
-        ctx.arc(s[0], s[1], r, 0, Math.PI * 2);
+        ctx.arc(drawX, drawY, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
         if (info.occupant_count > 0) {
           ctx.font = '700 9.5px sans-serif';
           ctx.fillStyle = '#fffaf2';
-          ctx.fillText(String(info.occupant_count), s[0], s[1] + 0.5);
+          ctx.fillText(String(info.occupant_count), drawX, drawY + 0.5);
         }
         var hitR = Math.max(12, r + 4);
-        hits.push({ x0: s[0] - hitR, y0: s[1] - hitR, x1: s[0] + hitR, y1: s[1] + hitR, nodeId: nid, cellId: info.cell_id || 0 });
+        hits.push({ x0: drawX - hitR, y0: drawY - hitR, x1: drawX + hitR, y1: drawY + hitR, nodeId: nid, cellId: info.cell_id || 0 });
       });
     } else if (!isClose && !isMidZoom && sub.cell_grid_centers) {
       // 3. 鳥瞰／中景視角：地塊聚落、營寨、封村與即時人數徽記
@@ -625,6 +631,8 @@
           }
           if (!hit) { bx = cx0; by = cy0; break; }
         }
+        bx = Math.max(6, Math.min(viewW - bw - 6, bx));
+        by = Math.max(6, Math.min(viewH - bh - 6, by));
         ctx.fillStyle = bg;
         ctx.strokeStyle = fg;
         ctx.lineWidth = 1.1;
