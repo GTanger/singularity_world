@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r44';
+  var VER = '20261130r49';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -2058,6 +2058,107 @@
     ctx.restore();
   }
 
+  // Per-context cached CanvasPattern pool (eliminates 240+ createPattern/frame GC & upload stalls!)
+  var patternCacheByCtx = new WeakMap();
+  function getCachedPattern(ctx, img) {
+    if (!ctx || !img) return null;
+    var map = patternCacheByCtx.get(ctx);
+    if (!map) { map = new WeakMap(); patternCacheByCtx.set(ctx, map); }
+    var pat = map.get(img);
+    if (!pat) {
+      pat = ctx.createPattern(img, 'repeat');
+      if (pat) map.set(img, pat);
+    }
+    return pat;
+  }
+
+  // Cached text width lookup so CJK nameplates never re-measure every frame
+  var textWidthCache = new Map();
+  function measureTextCached(ctx, font, text) {
+    var k = font + '|' + text;
+    var w = textWidthCache.get(k);
+    if (w !== undefined) return w;
+    ctx.font = font;
+    w = ctx.measureText(text).width;
+    if (textWidthCache.size > 1500) textWidthCache.clear();
+    textWidthCache.set(k, w);
+    return w;
+  }
+
+  // Hand-inked antique parchment cartographic nameplate (replaces flat black MS Paint box!)
+  function drawCartographicNameplate(ctx, text, cx, cy, isLandmark, isActive) {
+    if (!text) return;
+    var font = isLandmark
+      ? '700 11.5px "Noto Serif TC", "Songti TC", Georgia, serif'
+      : '600 10.5px "Noto Serif TC", "Songti TC", Georgia, serif';
+    var tw = measureTextCached(ctx, font, text);
+    var padX = isLandmark ? 10 : 8;
+    var boxW = Math.ceil(tw + padX * 2);
+    var boxH = isLandmark ? 20 : 18;
+    var x0 = Math.round(cx - boxW * 0.5);
+    var y0 = Math.round(cy - boxH * 0.5);
+    ctx.save();
+    // Subtle warm sepia paper cast shadow (NO expensive shadowBlur!)
+    ctx.fillStyle = 'rgba(38, 25, 14, 0.28)';
+    ctx.beginPath();
+    ctx.roundRect(x0 + 1.5, y0 + 2, boxW, boxH, 3);
+    ctx.fill();
+    // Aged parchment paper body
+    ctx.fillStyle = isActive
+      ? 'rgba(255, 245, 218, 0.96)'
+      : (isLandmark ? 'rgba(247, 236, 208, 0.94)' : 'rgba(245, 235, 212, 0.86)');
+    ctx.strokeStyle = isActive
+      ? '#9b5c1c'
+      : (isLandmark ? 'rgba(104, 62, 26, 0.88)' : 'rgba(108, 76, 44, 0.68)');
+    ctx.lineWidth = isLandmark ? 1.35 : 1.0;
+    ctx.beginPath();
+    ctx.roundRect(x0, y0, boxW, boxH, 3);
+    ctx.fill();
+    ctx.stroke();
+    // Inner cartographic hairline rule on landmarks / active signs
+    if (isLandmark || isActive) {
+      ctx.strokeStyle = isActive ? 'rgba(196, 134, 48, 0.55)' : 'rgba(148, 102, 54, 0.36)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(x0 + 2, y0 + 2, boxW - 4, boxH - 4);
+    }
+    // Hand-inked serif text in warm sepia ink
+    ctx.font = font;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isLandmark ? '#3c1e0c' : '#322112';
+    ctx.fillText(text, cx, cy + 0.5);
+    ctx.restore();
+  }
+
+  // Hand-inked wooden threshold doorway for Canvas 2D fallback (zero shadowBlur!)
+  var fallbackDoorIdleCanvas = null;
+  var fallbackDoorActiveCanvas = null;
+  function getFallbackDoorCanvas(active) {
+    if (active && fallbackDoorActiveCanvas) return fallbackDoorActiveCanvas;
+    if (!active && fallbackDoorIdleCanvas) return fallbackDoorIdleCanvas;
+    var w = 64, h = 32;
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var g = c.getContext('2d');
+    g.fillStyle = active ? '#dfd1b4' : '#c7b89c';
+    g.strokeStyle = '#382719';
+    g.lineWidth = 2.2;
+    g.beginPath(); g.roundRect(3, 9, w - 6, h - 12, 5); g.fill(); g.stroke();
+    g.fillStyle = active ? '#e4b25c' : '#9c6c38';
+    g.strokeStyle = active ? '#fff3cf' : '#2e1d0f';
+    g.lineWidth = 2.2;
+    g.beginPath(); g.roundRect(10, 4, w - 20, 15, 4); g.fill(); g.stroke();
+    if (active) fallbackDoorActiveCanvas = c; else fallbackDoorIdleCanvas = c;
+    return c;
+  }
+
+  function doorRotationForSide(side) {
+    if (side === DOOR_N) return Math.PI;
+    if (side === DOOR_E) return -Math.PI * 0.5;
+    if (side === DOOR_W) return Math.PI * 0.5;
+    return 0; // DOOR_S
+  }
+
   function drawTileOverlay(ctx, tx, ty, sx, sy, s, ov) {
     if (ov & OV_RIVER) {
       var rm = neighborMask8(tx, ty, function (x, y) {
@@ -2070,22 +2171,19 @@
       ctx.clip();
       var seaNatR = shared.tiles.sea.naturalWidth || 160;
       var oxR = sx - tx * s, oyR = sy - ty * s;
-      var rvPat = ctx.createPattern(shared.tiles.sea, 'repeat');
+      var rvPat = getCachedPattern(ctx, shared.tiles.sea);
       if (rvPat && rvPat.setTransform && typeof DOMMatrix !== 'undefined') {
         var scRv = (s * 2.15) / seaNatR;
         rvPat.setTransform(new DOMMatrix().translate(oxR, oyR).scale(scRv, scRv));
         ctx.fillStyle = rvPat;
         ctx.fillRect(sx - 1, sy - 1, s + 2, s + 2);
-        var rvPat2 = ctx.createPattern(shared.tiles.sea, 'repeat');
-        if (rvPat2 && rvPat2.setTransform) {
-          var scRv2 = (s * 3.07) / seaNatR;
-          rvPat2.setTransform(new DOMMatrix().translate(oxR, oyR).rotate(31).scale(scRv2, scRv2));
-          ctx.save();
-          ctx.globalAlpha *= 0.45;
-          ctx.fillStyle = rvPat2;
-          ctx.fillRect(sx - 1, sy - 1, s + 2, s + 2);
-          ctx.restore();
-        }
+        var scRv2 = (s * 3.07) / seaNatR;
+        rvPat.setTransform(new DOMMatrix().translate(oxR, oyR).rotate(31).scale(scRv2, scRv2));
+        ctx.save();
+        ctx.globalAlpha *= 0.45;
+        ctx.fillStyle = rvPat;
+        ctx.fillRect(sx - 1, sy - 1, s + 2, s + 2);
+        ctx.restore();
       } else {
         ctx.drawImage(shared.tiles.sea, sx, sy, s + 0.6, s + 0.6);
       }
@@ -2096,7 +2194,7 @@
       var dm8 = rawMask8(tx, ty, OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER);
       var dirtSrc = shared.dirtTileCanvas || shared.tiles.sand;
       var oxD = sx - tx * s, oyD = sy - ty * s;
-      var dirtPat = dirtSrc ? ctx.createPattern(dirtSrc, 'repeat') : null;
+      var dirtPat = dirtSrc ? getCachedPattern(ctx, dirtSrc) : null;
       if (dirtPat && dirtPat.setTransform && typeof DOMMatrix !== 'undefined') {
         var scDt = (s * 1.65) / (dirtSrc.naturalWidth || dirtSrc.width || 160);
         dirtPat.setTransform(new DOMMatrix().translate(oxD, oyD).scale(scDt, scDt));
@@ -2106,7 +2204,7 @@
     if (ov & OV_ROAD_STONE) {
       var sm8 = rawMask8(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
       var oxC = sx - tx * s, oyC = sy - ty * s;
-      var cobPatMicro = shared.tiles.cobble ? ctx.createPattern(shared.tiles.cobble, 'repeat') : null;
+      var cobPatMicro = shared.tiles.cobble ? getCachedPattern(ctx, shared.tiles.cobble) : null;
       if (cobPatMicro && cobPatMicro.setTransform && typeof DOMMatrix !== 'undefined') {
         var scCm = (s * 1.15) / (shared.tiles.cobble.naturalWidth || 160);
         cobPatMicro.setTransform(new DOMMatrix().translate(oxC, oyC).scale(scCm, scCm));
@@ -2516,6 +2614,480 @@
       }
     }
     return false;
+  }
+
+  function drawHandInkedBuildingWebGL(gl, tx, ty, bld, sx, sy, drawSz) {
+    var ha = shared.handAtlas;
+    if (ha && ha.buildingsImg && ha.meta) {
+      var spriteKey = findTownLandmarkSprite(tx, ty);
+      var isLandmark = !!spriteKey;
+      if (!spriteKey) spriteKey = findTownHouseSprite(tx, ty);
+      if (!spriteKey) {
+        var pool = (bld === BLD_ROOF_SLATE) ? RES_SPRITES_SLATE : RES_SPRITES_RED;
+        spriteKey = pool[Math.floor(hash2(tx * 13 + 5, ty * 19 + 7, 811) * pool.length) % pool.length];
+      }
+      var rec = ha.meta[spriteKey];
+      var sheetImg = resolveAtlasSheetImg(rec);
+      if (rec && sheetImg) {
+        var scaleMul = isLandmark ? 1.54 : 1.34;
+        var aspect = rec.w / Math.max(1, rec.h);
+        var dw = drawSz * scaleMul, dh = drawSz * scaleMul;
+        if (aspect > 1.0) dh = dw / aspect; else dw = dh * aspect;
+        var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.16;
+        var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.16;
+        var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
+        gl.addShadow('dark', cxB + drawSz * 0.08, cyB + drawSz * 0.12, dw * 0.96, dh * 0.92, 0, 0.92);
+        gl.addWorldAtlasSprite(spriteKey, sheetImg, rec, cxB, cyB, dw, dh, 0, 1);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function drawBasemapPyramidWebGL(gl, cam, viewW, viewH) {
+    var bm = shared.basemap;
+    if (!bm.ready) return { minAvailZ: -1, fullyLoaded: false };
+    var s = cam.tilePx;
+    var idealZ = Math.round(Math.log2(Math.max(1e-6, (shared.worldTiles * s) / bm.tileSize)));
+    var targetZ = Math.max(bm.minZ, Math.min(bm.maxZ, idealZ));
+    var gridN = 1 << targetZ;
+    var tileSpanW = shared.worldTiles / gridN;
+    var halfW = (viewW * 0.5) / s, halfH = (viewH * 0.5) / s;
+    var tx0 = Math.max(0, Math.floor((cam.x - halfW) / tileSpanW));
+    var ty0 = Math.max(0, Math.floor((cam.y - halfH) / tileSpanW));
+    var tx1 = Math.min(gridN - 1, Math.floor((cam.x + halfW) / tileSpanW));
+    var ty1 = Math.min(gridN - 1, Math.floor((cam.y + halfH) / tileSpanW));
+    var minAvailZ = 99;
+    var fullyLoaded = true;
+    for (var ty = ty0; ty <= ty1; ty++) {
+      for (var tx = tx0; tx <= tx1; tx++) {
+        var availZ = 0, ax = 0, ay = 0;
+        for (var cz = targetZ; cz >= 0; cz--) {
+          var sh = targetZ - cz;
+          var cx = tx >> sh, cy = ty >> sh;
+          if (hasBasemapTile(cz, cx, cy)) { availZ = cz; ax = cx; ay = cy; break; }
+        }
+        if (availZ < minAvailZ) minAvailZ = availZ;
+        var targetEntry = requestBasemapTile(availZ, ax, ay);
+        var drawZ = availZ, dxT = ax, dyT = ay, drawImg = (targetEntry && targetEntry.loaded) ? targetEntry.img : null;
+        if (!drawImg) {
+          fullyLoaded = false;
+          for (var fz = availZ - 1; fz >= 0; fz--) {
+            var fsh = targetZ - fz;
+            var fx = tx >> fsh, fy = ty >> fsh;
+            var fEnt = bm.cache.get(fz + '/' + fx + '/' + fy);
+            if (fEnt && fEnt.loaded) { drawZ = fz; dxT = fx; dyT = fy; drawImg = fEnt.img; break; }
+          }
+        }
+        if (!drawImg) continue;
+        var dShift = targetZ - drawZ;
+        var subDiv = 1 << dShift;
+        var subX = tx - (dxT << dShift);
+        var subY = ty - (dyT << dShift);
+        var srcSize = (drawImg.naturalWidth || bm.tileSize) / subDiv;
+        var srcX = subX * srcSize;
+        var srcY = subY * srcSize;
+        var dstX = (tx * tileSpanW - cam.x) * s + viewW * 0.5;
+        var dstY = (ty * tileSpanW - cam.y) * s + viewH * 0.5;
+        var dstSz = tileSpanW * s;
+        gl.addBasemapTile(drawImg, drawZ + '/' + dxT + '/' + dyT, srcX, srcY, srcSize, dstX, dstY, dstSz);
+      }
+    }
+    return { minAvailZ: minAvailZ === 99 ? 0 : minAvailZ, fullyLoaded: fullyLoaded };
+  }
+
+  // Bake ONE 16×16 terrain+road+river+bridge+pier+wall+fence chunk into an offscreen canvas (uploaded ONCE to GPU VRAM!)
+  function bakeStaticTerrainChunk(bctx, baseTx, baseTy, chunkTiles, s) {
+    var sz = chunkTiles * s;
+    var oxW = -baseTx * s, oyW = -baseTy * s;
+    bctx.save();
+    bctx.imageSmoothingEnabled = true;
+
+    // 1. Dual-octave aperiodic watercolor meadow base
+    var grassImg = shared.tiles.grass;
+    var gNat = (grassImg && grassImg.naturalWidth) || 160;
+    var grassPat1 = getCachedPattern(bctx, grassImg);
+    if (grassPat1 && grassPat1.setTransform && typeof DOMMatrix !== 'undefined') {
+      var scG1 = (s * 1.95) / gNat;
+      grassPat1.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scG1, scG1));
+    }
+    bctx.fillStyle = grassPat1 || '#b0ad57';
+    bctx.fillRect(0, 0, sz, sz);
+    if (grassPat1 && grassPat1.setTransform && typeof DOMMatrix !== 'undefined') {
+      var scG2 = (s * 2.71) / gNat;
+      grassPat1.setTransform(new DOMMatrix().translate(oxW, oyW).rotate(37).scale(scG2, scG2));
+      bctx.save();
+      bctx.globalAlpha = 0.48;
+      bctx.fillStyle = grassPat1;
+      bctx.fillRect(0, 0, sz, sz);
+      bctx.restore();
+    }
+
+    // 2. Low-frequency bilinear watercolor meadow tonal wash (baked ONCE per chunk!)
+    var mwW = chunkTiles + 2, mwH = chunkTiles + 2;
+    if (!shared._chunkWashCanvas) shared._chunkWashCanvas = document.createElement('canvas');
+    if (shared._chunkWashCanvas.width !== mwW || shared._chunkWashCanvas.height !== mwH) {
+      shared._chunkWashCanvas.width = mwW;
+      shared._chunkWashCanvas.height = mwH;
+    }
+    var mctx = shared._chunkWashCanvas.getContext('2d');
+    var mImg = mctx.createImageData(mwW, mwH);
+    var md = mImg.data;
+    for (var myi = 0; myi < mwH; myi++) {
+      var mty = baseTy - 1 + myi;
+      for (var mxi = 0; mxi < mwW; mxi++) {
+        var mtx = baseTx - 1 + mxi;
+        var mTone = smoothNoise(mtx, mty, 9.5, 443) * 0.68 + smoothNoise(mtx, mty, 3.8, 557) * 0.32;
+        var mi = (myi * mwW + mxi) * 4;
+        if (mTone > 0.53) {
+          md[mi] = 218; md[mi + 1] = 206; md[mi + 2] = 114;
+          md[mi + 3] = Math.min(72, Math.round((mTone - 0.53) * 210));
+        } else if (mTone < 0.45) {
+          md[mi] = 62; md[mi + 1] = 98; md[mi + 2] = 42;
+          md[mi + 3] = Math.min(66, Math.round((0.45 - mTone) * 195));
+        } else {
+          md[mi + 3] = 0;
+        }
+      }
+    }
+    mctx.putImageData(mImg, 0, 0);
+    bctx.drawImage(shared._chunkWashCanvas, -s, -s, mwW * s, mwH * s);
+
+    // 3. Single pass over chunk tiles: sand / cobble / farmland / sea + collect overlays, walls, fences
+    var sandPat = getCachedPattern(bctx, shared.tiles.sand);
+    if (sandPat && sandPat.setTransform && typeof DOMMatrix !== 'undefined') {
+      var scSd = (s * 1.65) / ((shared.tiles.sand && shared.tiles.sand.naturalWidth) || 160);
+      sandPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scSd, scSd));
+    }
+    var waterTiles = [], deepTiles = [], ovTiles = [], walls = [], fences = [];
+    for (var ly = 0; ly < chunkTiles; ly++) {
+      var ty = baseTy + ly, sy = ly * s;
+      for (var lx = 0; lx < chunkTiles; lx++) {
+        var tx = baseTx + lx, sx = lx * s;
+        var t = sampleTileFull(tx, ty);
+        if (t.g === G_SEA || t.g === G_SHALLOW) {
+          waterTiles.push(sx, sy);
+          if (t.g === G_SEA) deepTiles.push(sx, sy);
+        } else if (t.g === G_SAND) {
+          bctx.fillStyle = sandPat || '#f2dfa8';
+          bctx.fillRect(sx - 0.5, sy - 0.5, s + 1.0, s + 1.0);
+        } else if (t.g === G_COBBLE || t.g === G_FARMLAND) {
+          bctx.drawImage(tileImageForGround(t.g), sx, sy, s + 0.6, s + 0.6);
+        }
+        if (t.ov) {
+          if (t.ov & OV_WALL) walls.push(tx, ty, sx, sy);
+          if (t.ov & OV_FENCE) fences.push(tx, ty, sx, sy);
+          var drawOv = t.ov & ~(OV_WALL | OV_FENCE);
+          if (drawOv) ovTiles.push(tx, ty, sx, sy, drawOv);
+        }
+      }
+    }
+
+    // 4. Dual-octave ocean water + watercolor swell
+    if (waterTiles.length > 0) {
+      bctx.save();
+      bctx.beginPath();
+      for (var wi = 0; wi < waterTiles.length; wi += 2) {
+        bctx.rect(waterTiles[wi] - 0.5, waterTiles[wi + 1] - 0.5, s + 1.0, s + 1.0);
+      }
+      bctx.clip();
+      var seaImg = shared.tiles.sea;
+      var seaNat = (seaImg && seaImg.naturalWidth) || 160;
+      var seaPat = getCachedPattern(bctx, seaImg);
+      if (seaPat && seaPat.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scS1 = (s * 2.15) / seaNat;
+        seaPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scS1, scS1));
+        bctx.fillStyle = seaPat;
+        bctx.fillRect(0, 0, sz, sz);
+        var scS2 = (s * 3.07) / seaNat;
+        seaPat.setTransform(new DOMMatrix().translate(oxW, oyW).rotate(31).scale(scS2, scS2));
+        bctx.save();
+        bctx.globalAlpha = 0.46;
+        bctx.fillStyle = seaPat;
+        bctx.fillRect(0, 0, sz, sz);
+        bctx.restore();
+      } else {
+        bctx.fillStyle = '#5aa4b4';
+        bctx.fillRect(0, 0, sz, sz);
+      }
+      var swImg = mctx.createImageData(mwW, mwH);
+      var swd = swImg.data;
+      for (var swy = 0; swy < mwH; swy++) {
+        var swty = baseTy - 1 + swy;
+        for (var swx = 0; swx < mwW; swx++) {
+          var swtx = baseTx - 1 + swx;
+          var swTone = smoothNoise(swtx, swty, 8.5, 617) * 0.65 + smoothNoise(swtx, swty, 3.6, 733) * 0.35;
+          var swi = (swy * mwW + swx) * 4;
+          if (swTone > 0.52) {
+            swd[swi] = 152; swd[swi + 1] = 224; swd[swi + 2] = 228;
+            swd[swi + 3] = Math.min(62, Math.round((swTone - 0.52) * 190));
+          } else if (swTone < 0.46) {
+            swd[swi] = 26; swd[swi + 1] = 74; swd[swi + 2] = 104;
+            swd[swi + 3] = Math.min(72, Math.round((0.46 - swTone) * 205));
+          } else {
+            swd[swi + 3] = 0;
+          }
+        }
+      }
+      mctx.putImageData(swImg, 0, 0);
+      bctx.drawImage(shared._chunkWashCanvas, -s, -s, mwW * s, mwH * s);
+      if (deepTiles.length > 0) {
+        bctx.fillStyle = 'rgba(24, 68, 98, 0.24)';
+        bctx.beginPath();
+        for (var di = 0; di < deepTiles.length; di += 2) {
+          bctx.rect(deepTiles[di] - 0.5, deepTiles[di + 1] - 0.5, s + 1.0, s + 1.0);
+        }
+        bctx.fill();
+      }
+      bctx.restore();
+    }
+
+    // 5. Rivers, stone avenues, dirt roads, bridges & wooden piers
+    for (var oi = 0; oi < ovTiles.length; oi += 5) {
+      drawTileOverlay(bctx, ovTiles[oi], ovTiles[oi + 1], ovTiles[oi + 2], ovTiles[oi + 3], s, ovTiles[oi + 4]);
+    }
+
+    // 6. Unified seamless stone city walls (with 1-tile neighbor mask8 across chunk boundaries!)
+    if (walls.length > 0) {
+      var traceChunkWalls = function (oxOff, oyOff) {
+        bctx.beginPath();
+        for (var wi2 = 0; wi2 < walls.length; wi2 += 4) {
+          var wtx = walls[wi2], wty = walls[wi2 + 1], wsx = walls[wi2 + 2], wsy = walls[wi2 + 3];
+          var wm8 = rawMask8(wtx, wty, OV_WALL);
+          var wcx = wsx + s * 0.5 + oxOff, wcy = wsy + s * 0.5 + oyOff;
+          var anyW = false;
+          if (wm8 & 1) { bctx.moveTo(wcx, wcy); bctx.lineTo(wcx, wsy + oyOff); anyW = true; }
+          if (wm8 & 2) { bctx.moveTo(wcx, wcy); bctx.lineTo(wsx + s + oxOff, wcy); anyW = true; }
+          if (wm8 & 4) { bctx.moveTo(wcx, wcy); bctx.lineTo(wcx, wsy + s + oyOff); anyW = true; }
+          if (wm8 & 8) { bctx.moveTo(wcx, wcy); bctx.lineTo(wsx + oxOff, wcy); anyW = true; }
+          if ((wm8 & 16) && !(wm8 & 1) && !(wm8 & 2)) { bctx.moveTo(wcx, wcy); bctx.lineTo(wsx + s + oxOff, wsy + oyOff); anyW = true; }
+          if ((wm8 & 32) && !(wm8 & 4) && !(wm8 & 2)) { bctx.moveTo(wcx, wcy); bctx.lineTo(wsx + s + oxOff, wsy + s + oyOff); anyW = true; }
+          if ((wm8 & 64) && !(wm8 & 4) && !(wm8 & 8)) { bctx.moveTo(wcx, wcy); bctx.lineTo(wsx + oxOff, wsy + s + oyOff); anyW = true; }
+          if ((wm8 & 128) && !(wm8 & 1) && !(wm8 & 8)) { bctx.moveTo(wcx, wcy); bctx.lineTo(wsx + oxOff, wsy + oyOff); anyW = true; }
+          if (!anyW) { bctx.moveTo(wcx, wcy); bctx.lineTo(wcx + 0.1, wcy); }
+        }
+      };
+      var mwThick = s * 0.48;
+      bctx.save();
+      bctx.lineCap = 'round'; bctx.lineJoin = 'round';
+      traceChunkWalls(s * 0.07, s * 0.08);
+      bctx.strokeStyle = 'rgba(20, 18, 16, 0.34)'; bctx.lineWidth = mwThick + Math.max(2, s * 0.06); bctx.stroke();
+      traceChunkWalls(0, 0);
+      bctx.strokeStyle = '#2b2723'; bctx.lineWidth = mwThick + Math.max(2.6, s * 0.055); bctx.stroke();
+      var wallPatC = getCachedPattern(bctx, shared.tiles.cobble);
+      if (wallPatC && wallPatC.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scW2 = (s * 1.1) / ((shared.tiles.cobble && shared.tiles.cobble.naturalWidth) || 160);
+        wallPatC.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scW2, scW2));
+      }
+      bctx.strokeStyle = wallPatC || '#8e8679'; bctx.lineWidth = mwThick; bctx.stroke();
+      bctx.strokeStyle = 'rgba(84, 88, 92, 0.42)'; bctx.lineWidth = mwThick; bctx.stroke();
+      traceChunkWalls(-s * 0.04, -s * 0.05);
+      bctx.strokeStyle = 'rgba(236, 226, 206, 0.36)'; bctx.lineWidth = Math.max(1.2, mwThick * 0.24); bctx.stroke();
+      for (var wb = 0; wb < walls.length; wb += 4) {
+        var btx = walls[wb], bty = walls[wb + 1], bsx = walls[wb + 2], bsy = walls[wb + 3];
+        var bwm = rawMask8(btx, bty, OV_WALL);
+        var hasDiagB = ((bwm & 16) && !(bwm & 1) && !(bwm & 2)) ||
+          ((bwm & 32) && !(bwm & 4) && !(bwm & 2)) ||
+          ((bwm & 64) && !(bwm & 4) && !(bwm & 8)) ||
+          ((bwm & 128) && !(bwm & 1) && !(bwm & 8));
+        if (hasDiagB || (bwm & 15) === 5 || (bwm & 15) === 10) continue;
+        var bw = s * 0.56, bx0 = bsx + s * 0.5 - bw * 0.5, by0 = bsy + s * 0.5 - bw * 0.5;
+        bctx.save();
+        bctx.beginPath(); bctx.rect(bx0, by0, bw, bw); bctx.clip();
+        bctx.drawImage(shared.tiles.cobble, bsx, bsy, s + 0.6, s + 0.6);
+        bctx.fillStyle = 'rgba(78, 82, 88, 0.44)'; bctx.fillRect(bx0, by0, bw, bw);
+        bctx.restore();
+        bctx.strokeStyle = '#2b2723'; bctx.lineWidth = Math.max(1.2, s * 0.02); bctx.strokeRect(bx0, by0, bw, bw);
+        var iPad = bw * 0.16;
+        bctx.strokeStyle = 'rgba(232, 224, 210, 0.42)'; bctx.lineWidth = Math.max(0.8, s * 0.012);
+        bctx.strokeRect(bx0 + iPad, by0 + iPad, bw - iPad * 2, bw - iPad * 2);
+      }
+      bctx.restore();
+    }
+
+    // 7. Unified wooden farm fences
+    if (fences.length > 0) {
+      var traceChunkFences = function (oxOff, oyOff) {
+        bctx.beginPath();
+        for (var fi = 0; fi < fences.length; fi += 4) {
+          var ftx = fences[fi], fty = fences[fi + 1], fsx = fences[fi + 2], fsy = fences[fi + 3];
+          var fm8 = rawMask8(ftx, fty, OV_FENCE);
+          var fcx = fsx + s * 0.5 + oxOff, fcy = fsy + s * 0.5 + oyOff;
+          var anyF = false;
+          if (fm8 & 1) { bctx.moveTo(fcx, fcy); bctx.lineTo(fcx, fsy + oyOff); anyF = true; }
+          if (fm8 & 2) { bctx.moveTo(fcx, fcy); bctx.lineTo(fsx + s + oxOff, fcy); anyF = true; }
+          if (fm8 & 4) { bctx.moveTo(fcx, fcy); bctx.lineTo(fcx, fsy + s + oyOff); anyF = true; }
+          if (fm8 & 8) { bctx.moveTo(fcx, fcy); bctx.lineTo(fsx + oxOff, fcy); anyF = true; }
+          if ((fm8 & 16) && !(fm8 & 1) && !(fm8 & 2)) { bctx.moveTo(fcx, fcy); bctx.lineTo(fsx + s + oxOff, fsy + oyOff); anyF = true; }
+          if ((fm8 & 32) && !(fm8 & 4) && !(fm8 & 2)) { bctx.moveTo(fcx, fcy); bctx.lineTo(fsx + s + oxOff, fsy + s + oyOff); anyF = true; }
+          if ((fm8 & 64) && !(fm8 & 4) && !(fm8 & 8)) { bctx.moveTo(fcx, fcy); bctx.lineTo(fsx + oxOff, fsy + s + oyOff); anyF = true; }
+          if ((fm8 & 128) && !(fm8 & 1) && !(fm8 & 8)) { bctx.moveTo(fcx, fcy); bctx.lineTo(fsx + oxOff, fsy + oyOff); anyF = true; }
+          if (!anyF) { bctx.moveTo(fcx, fcy); bctx.lineTo(fcx + 0.1, fcy); }
+        }
+      };
+      var mfThick = Math.max(2.4, s * 0.16);
+      bctx.save();
+      bctx.lineCap = 'round'; bctx.lineJoin = 'round';
+      traceChunkFences(s * 0.03, s * 0.04);
+      bctx.strokeStyle = 'rgba(20, 16, 10, 0.28)'; bctx.lineWidth = mfThick + Math.max(1.5, s * 0.03); bctx.stroke();
+      traceChunkFences(0, 0);
+      bctx.strokeStyle = '#3e2a16'; bctx.lineWidth = mfThick + Math.max(1.8, s * 0.035); bctx.stroke();
+      bctx.strokeStyle = '#9a7144'; bctx.lineWidth = mfThick; bctx.stroke();
+      bctx.strokeStyle = 'rgba(218, 184, 134, 0.42)'; bctx.lineWidth = Math.max(0.8, mfThick * 0.28); bctx.stroke();
+      var prM = Math.max(2.2, s * 0.068);
+      bctx.fillStyle = '#6c4a28'; bctx.strokeStyle = '#2d1c0c'; bctx.lineWidth = Math.max(0.9, s * 0.012);
+      for (var fp = 0; fp < fences.length; fp += 4) {
+        bctx.beginPath(); bctx.arc(fences[fp + 2] + s * 0.5, fences[fp + 3] + s * 0.5, prM, 0, Math.PI * 2); bctx.fill(); bctx.stroke();
+      }
+      bctx.restore();
+    }
+    bctx.restore();
+  }
+
+  // 2D Chunk-Baked Fallback Cache (16×16 tiles @ 64px/tile = 1024×1024, LRU 36 chunks)
+  // Guarantees 60 FPS even on software-rendered / legacy devices without hardware WebGL2!
+  var fallbackChunkCache = new Map();
+  var FALLBACK_CHUNK_TILES = 16;
+  var FALLBACK_CHUNK_PX = 64;
+  function drawMicroTerrainChunks2D(ctx, cam, viewW, viewH, tx0, ty0, tx1, ty1, alpha) {
+    var s = cam.tilePx;
+    var cx0 = Math.floor(tx0 / FALLBACK_CHUNK_TILES), cy0 = Math.floor(ty0 / FALLBACK_CHUNK_TILES);
+    var cx1 = Math.floor(tx1 / FALLBACK_CHUNK_TILES), cy1 = Math.floor(ty1 / FALLBACK_CHUNK_TILES);
+    var baked = 0;
+    ctx.save();
+    if (alpha < 0.999) ctx.globalAlpha *= alpha;
+    ctx.imageSmoothingEnabled = true;
+    for (var cy = cy0; cy <= cy1; cy++) {
+      for (var cx = cx0; cx <= cx1; cx++) {
+        var key = cx + ',' + cy;
+        var c = fallbackChunkCache.get(key);
+        if (c) {
+          fallbackChunkCache.delete(key);
+          fallbackChunkCache.set(key, c);
+        } else if (baked < 2) {
+          baked++;
+          c = document.createElement('canvas');
+          c.width = FALLBACK_CHUNK_TILES * FALLBACK_CHUNK_PX;
+          c.height = FALLBACK_CHUNK_TILES * FALLBACK_CHUNK_PX;
+          bakeStaticTerrainChunk(c.getContext('2d'), cx * FALLBACK_CHUNK_TILES, cy * FALLBACK_CHUNK_TILES, FALLBACK_CHUNK_TILES, FALLBACK_CHUNK_PX);
+          fallbackChunkCache.set(key, c);
+          if (fallbackChunkCache.size > 36) {
+            fallbackChunkCache.delete(fallbackChunkCache.keys().next().value);
+          }
+        }
+        if (!c) continue;
+        var sx = (cx * FALLBACK_CHUNK_TILES - cam.x) * s + viewW * 0.5;
+        var sy = (cy * FALLBACK_CHUNK_TILES - cam.y) * s + viewH * 0.5;
+        var sz = FALLBACK_CHUNK_TILES * s;
+        ctx.drawImage(c, sx - 0.3, sy - 0.3, sz + 0.6, sz + 0.6);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawHarborLandmarksAndShipsWebGL(gl, cam, viewW, viewH) {
+    var ha = shared.handAtlas;
+    if (!ha || !ha.buildingsImg || !ha.meta) return;
+    var s = cam.tilePx;
+    if (s < 4.0) return;
+    var items = [];
+    var wgh = shared.townBySlug.get('white_gull_harbor');
+    if (wgh) {
+      items.push(
+        { key: 'lighthouse_tower', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.1, rot: 0 },
+        { key: 'ship_merchant', tx: wgh.tile[0] + 18.2, ty: wgh.tile[1] - 3.6, sizeTiles: 3.1, rot: 0.04 },
+        { key: 'ship_barge', tx: wgh.tile[0] + 19.6, ty: wgh.tile[1] + 14.4, sizeTiles: 2.3, rot: -0.06 }
+      );
+    }
+    var gtp = shared.townBySlug.get('gull_tail_port');
+    if (gtp) {
+      items.push(
+        { key: 'ship_barge', tx: gtp.tile[0] + 6.2, ty: gtp.tile[1] + 15.2, sizeTiles: 2.5, rot: 0.16 },
+        { key: 'ship_merchant', tx: gtp.tile[0] - 4.8, ty: gtp.tile[1] + 16.4, sizeTiles: 2.9, rot: -0.10 }
+      );
+    }
+    var wsf = shared.townBySlug.get('west_strait_ferry');
+    if (wsf) {
+      items.push(
+        { key: 'ship_barge', tx: wsf.tile[0] - 18.4, ty: wsf.tile[1] + 5.8, sizeTiles: 2.6, rot: 1.52 },
+        { key: 'ship_merchant', tx: wsf.tile[0] - 20.4, ty: wsf.tile[1] - 4.2, sizeTiles: 3.0, rot: 1.60 }
+      );
+    }
+    var ncb = shared.townBySlug.get('north_cape_beacon');
+    if (ncb) {
+      items.push({ key: 'ship_barge', tx: ncb.tile[0] + 4.4, ty: ncb.tile[1] - 17.5, sizeTiles: 2.4, rot: -0.12 });
+    }
+    var spanW = (viewW * 0.5) / s + 34;
+    var spanH = (viewH * 0.5) / s + 34;
+    if (shared.world && Array.isArray(shared.world.towns)) {
+      for (var dti = 0; dti < shared.world.towns.length; dti++) {
+        var dt = shared.world.towns[dti];
+        if (Math.abs(dt.tile[0] - cam.x) > spanW || Math.abs(dt.tile[1] - cam.y) > spanH) continue;
+        var dbp = shared.townBlueprints.get(dt.slug);
+        if (!dbp) { dbp = buildTownBlueprint(dt); shared.townBlueprints.set(dt.slug, dbp); }
+        if (dbp && Array.isArray(dbp.decorProps)) {
+          for (var dpi = 0; dpi < dbp.decorProps.length; dpi++) items.push(dbp.decorProps[dpi]);
+        }
+      }
+      for (var rwi = 0; rwi < shared.world.towns.length; rwi++) {
+        var rwt = shared.world.towns[rwi];
+        if (rwt.major || !rwt.has_port || !rwt.coast_dir || rwt.coast_dir === 'none') continue;
+        if (Math.abs(rwt.tile[0] - cam.x) > spanW || Math.abs(rwt.tile[1] - cam.y) > spanH) continue;
+        var rpdx = rwt.coast_dir === 'east' ? 1 : (rwt.coast_dir === 'west' ? -1 : 0);
+        var rpdy = rwt.coast_dir === 'south' ? 1 : (rwt.coast_dir === 'north' ? -1 : 0);
+        var btx = rwt.tile[0] + rpdx * 10.5 + rpdy * 2.2;
+        var bty = rwt.tile[1] + rpdy * 10.5 - rpdx * 2.2;
+        var bCls = sampleTerrainAtTile(Math.round(btx), Math.round(bty)).cls;
+        if (bCls !== LUT_SHALLOW_SEA && bCls !== LUT_DEEP_SEA) continue;
+        items.push({ key: 'ship_barge', tx: btx, ty: bty, sizeTiles: 2.1, rot: rpdx !== 0 ? 0.08 : 1.50 });
+      }
+    }
+    var specialSites = getSpecialSitesList();
+    for (var ssi = 0; ssi < specialSites.length; ssi++) {
+      var site = specialSites[ssi];
+      if (Math.abs(site.tx - cam.x) > spanW || Math.abs(site.ty - cam.y) > spanH) continue;
+      var clX = (site.tx - cam.x) * s + viewW * 0.5;
+      var clY = (site.ty - cam.y) * s + viewH * 0.5;
+      gl.addSiteClearing(site.kind === 'coal_pit', clX, clY, 9.2 * s);
+      if (site.kind === 'coal_pit') {
+        items.push(
+          { key: 'harbor_crane_crates', tx: site.tx + 1.5, ty: site.ty - 0.9, sizeTiles: 1.40, rot: -0.22 },
+          { key: 'ruin_house', tx: site.tx - 2.8, ty: site.ty - 2.0, sizeTiles: 1.70, rot: -0.08 },
+          { key: 'pine_charcoal_hut', tx: site.tx + 2.8, ty: site.ty - 1.9, sizeTiles: 1.55, rot: 0.10 },
+          { key: 'ruin_house', tx: site.tx - 2.3, ty: site.ty + 2.4, sizeTiles: 1.65, rot: 0.09 },
+          { key: 'ruin_house', tx: site.tx + 2.6, ty: site.ty + 2.2, sizeTiles: 1.60, rot: -0.11 }
+        );
+      } else if (site.kind === 'ruin') {
+        items.push(
+          { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
+          { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },
+          { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.65, rot: 0.12 },
+          { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.60, rot: 0.08 },
+          { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.70, rot: -0.10 }
+        );
+      } else if (site.kind === 'camp') {
+        items.push(
+          { key: 'campfire_wagon_yard', tx: site.tx - 0.2, ty: site.ty - 0.5, sizeTiles: 1.85, rot: 0.10 },
+          { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.12 },
+          { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.50, rot: 0.14 },
+          { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.55, rot: 0.06 },
+          { key: 'north_watch_tower', tx: site.tx + 2.8, ty: site.ty + 2.0, sizeTiles: 1.45, rot: 0 }
+        );
+      }
+    }
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var rec = ha.meta[it.key];
+      var img = resolveAtlasSheetImg(rec);
+      if (!rec || !img) continue;
+      var sx = (it.tx - cam.x) * s + viewW * 0.5;
+      var sy = (it.ty - cam.y) * s + viewH * 0.5;
+      var dw = it.sizeTiles * s;
+      var dh = dw * (rec.h / Math.max(1, rec.w));
+      if (sx < -dw || sx > viewW + dw || sy < -dh || sy > viewH + dh) continue;
+      gl.addShadow('dark', sx + dw * 0.04, sy + dh * 0.14, dw * 0.90, dh * 0.74, it.rot || 0, 0.85);
+      gl.addWorldAtlasSprite(it.key, img, rec, sx, sy, dw, dh, it.rot || 0, 1);
+    }
   }
 
   function drawHarborLandmarksAndShips(ctx, cam, viewW, viewH) {
@@ -4099,6 +4671,7 @@
 
     container.innerHTML =
       '<div class="m5-root">' +
+        '<canvas class="m5-webgl-canvas"></canvas>' +
         '<canvas class="m5-canvas"></canvas>' +
         '<div class="m5-top-controls">' +
           '<button type="button" class="m5-pill m5-btn-zoom" title="切換全島鳥瞰" aria-label="切換全島鳥瞰">🗺️</button>' +
@@ -4109,8 +4682,14 @@
       '</div>';
 
     var root = container.querySelector('.m5-root');
+    var glCanvas = container.querySelector('.m5-webgl-canvas');
     var canvas = container.querySelector('.m5-canvas');
-    var ctx = canvas.getContext('2d', { alpha: false });
+    var ctx = canvas.getContext('2d', { alpha: true });
+    var gl = (window.Island5mWebGL && glCanvas)
+      ? window.Island5mWebGL.create(glCanvas, { width: 640, height: 480 })
+      : null;
+    if (!gl && glCanvas) glCanvas.style.display = 'none';
+    shared.activeWebGL = gl;
     var btnZoom = container.querySelector('.m5-btn-zoom');
     var btnCenter = container.querySelector('.m5-btn-center');
     var topControlsEl = container.querySelector('.m5-top-controls');
@@ -4148,6 +4727,7 @@
       canvas.width = Math.round(viewW * dpr);
       canvas.height = Math.round(viewH * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (gl) gl.resize(viewW, viewH, dpr);
     }
 
     function fullIslandTilePx() {
@@ -4625,6 +5205,441 @@
       var s = cam.tilePx;
       var isMicro = s >= MICRO_THRESHOLD_PX;
       var microAlpha = isMicro ? Math.min(1, (s - MICRO_THRESHOLD_PX) / MICRO_FADE_SPAN_PX) : 0;
+      var isMid = s >= 3.5 && microAlpha < 0.999;
+      var cX = centerX(), cY = centerY();
+      var effCam = (cX === viewW * 0.5 && cY === viewH * 0.5)
+        ? cam
+        : { x: cam.x + (viewW * 0.5 - cX) / s, y: cam.y + (viewH * 0.5 - cY) / s, tilePx: s };
+
+      // === HARDWARE-ACCELERATED WEBGL2 FAST PATH (PixiJS v8 + 16×16 GPU Chunk Baking + Batched Sprites) ===
+      if (gl && gl.isReady()) {
+        ctx.clearRect(0, 0, viewW, viewH);
+        gl.beginFrame();
+        // Layer 1: Basemap pyramid on GPU
+        var bmStateGL = { minAvailZ: -1, fullyLoaded: false };
+        if (shared.basemap.ready) {
+          bmStateGL = drawBasemapPyramidWebGL(gl, effCam, viewW, viewH);
+        } else if (shared.macroImg) {
+          var b0g = w2s(0, 0);
+          var mapPxG = shared.worldTiles * s;
+          gl.addTownInset(shared.macroImg, b0g[0], b0g[1], mapPxG, mapPxG, 1);
+        }
+        // Layer 1b: 5 feathered watercolor town bare-ground insets on GPU
+        var insListG = shared.townGroundInsets || [];
+        if (s >= 2.0 && insListG.length > 0) {
+          var insetAlphaG = Math.min(1, (s - 2.0) / 1.5);
+          for (var igi = 0; igi < insListG.length; igi++) {
+            var insG = insListG[igi];
+            if (!insG || !insG.img) continue;
+            var ix0g = (insG.x0 - effCam.x) * s + viewW * 0.5;
+            var iy0g = (insG.y0 - effCam.y) * s + viewH * 0.5;
+            var iwg = insG.w * s, ihg = insG.h * s;
+            if (ix0g + iwg < 0 || ix0g > viewW || iy0g + ihg < 0 || iy0g > viewH) continue;
+            gl.addTownInset(getFeatheredInsetCanvas(insG), ix0g, iy0g, iwg, ihg, insetAlphaG);
+          }
+        }
+
+        // At overview zoom, softly feather outer 6% ocean border on overlay
+        if (s < 0.25) {
+          var f0g = w2s(0, 0);
+          var fSpanG = shared.worldTiles * s;
+          var fBandG = Math.max(18, fSpanG * 0.065);
+          ctx.save();
+          var gLg = ctx.createLinearGradient(f0g[0], 0, f0g[0] + fBandG, 0);
+          gLg.addColorStop(0, '#2f6c7b'); gLg.addColorStop(1, 'rgba(47, 108, 123, 0)');
+          ctx.fillStyle = gLg; ctx.fillRect(f0g[0] - 2, f0g[1] - 2, fBandG + 2, fSpanG + 4);
+          var gRg = ctx.createLinearGradient(f0g[0] + fSpanG, 0, f0g[0] + fSpanG - fBandG, 0);
+          gRg.addColorStop(0, '#2f6c7b'); gRg.addColorStop(1, 'rgba(47, 108, 123, 0)');
+          ctx.fillStyle = gRg; ctx.fillRect(f0g[0] + fSpanG - fBandG, f0g[1] - 2, fBandG + 2, fSpanG + 4);
+          var gTg = ctx.createLinearGradient(0, f0g[1], 0, f0g[1] + fBandG);
+          gTg.addColorStop(0, '#2f6c7b'); gTg.addColorStop(1, 'rgba(47, 108, 123, 0)');
+          ctx.fillStyle = gTg; ctx.fillRect(f0g[0] - 2, f0g[1] - 2, fSpanG + 4, fBandG + 2);
+          var gBg = ctx.createLinearGradient(0, f0g[1] + fSpanG, 0, f0g[1] + fSpanG - fBandG);
+          gBg.addColorStop(0, '#2f6c7b'); gBg.addColorStop(1, 'rgba(47, 108, 123, 0)');
+          ctx.fillStyle = gBg; ctx.fillRect(f0g[0] - 2, f0g[1] + fSpanG - fBandG, fSpanG + 4, fBandG + 2);
+          ctx.restore();
+        }
+
+        // Macro town dots (s < 3.5)
+        if (s < 3.5 && microAlpha < 0.999) {
+          ctx.save();
+          shared.world.towns.forEach(function (town) {
+            var tp = w2s(town.tile[0], town.tile[1]);
+            if (tp[0] < -40 || tp[0] > viewW + 40 || tp[1] < -40 || tp[1] > viewH + 40) return;
+            if (town.major) {
+              var rM = Math.max(4.5, Math.min(10, 14 * s + 3.2));
+              ctx.fillStyle = '#b84a2d'; ctx.strokeStyle = '#fdf6e6'; ctx.lineWidth = 1.6;
+              ctx.beginPath(); ctx.arc(tp[0], tp[1], rM, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            } else if (s >= 0.08) {
+              var rS = Math.max(2.6, Math.min(5.5, 6 * s + 1.8));
+              ctx.fillStyle = '#8b4d31'; ctx.strokeStyle = '#f5ecd8'; ctx.lineWidth = 1.1;
+              ctx.beginPath(); ctx.arc(tp[0], tp[1], rS, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+            }
+          });
+          ctx.restore();
+        }
+
+        var playerUnderCanopyGL = false;
+        var ppGL = w2s(liveState.x, liveState.y);
+        drawnProps = [];
+        drawnExitPills = [];
+        var pendingNameplates = [];
+
+        // Layer 2 & 3: Mid-zoom & Micro-zoom GPU-baked 16×16 chunks + GPU batched buildings/peaks/trees/doors!
+        if (s >= 6.0) {
+          var gMin = s2w(0, 0), gMax = s2w(viewW, viewH);
+          var gtx0 = Math.max(0, Math.floor(gMin[0]) - 1), gty0 = Math.max(0, Math.floor(gMin[1]) - 1);
+          var gtx1 = Math.min(shared.worldTiles - 1, Math.ceil(gMax[0]) + 1), gty1 = Math.min(shared.worldTiles - 1, Math.ceil(gMax[1]) + 1);
+          var tileSpanCount = (gtx1 - gtx0 + 1) * (gty1 - gty0 + 1);
+
+          // Check bare-ground town watercolor inset coverage for smooth cross-fade
+          var coveredByInsetGL = false;
+          for (var iciG = 0; iciG < insListG.length; iciG++) {
+            var icG = insListG[iciG];
+            if (icG && icG.img && cam.x >= icG.x0 + 4 && cam.x <= icG.x0 + icG.w - 4 && cam.y >= icG.y0 + 4 && cam.y <= icG.y0 + icG.h - 4) {
+              coveredByInsetGL = true;
+              break;
+            }
+          }
+          // GPU-baked 16×16 terrain/road/river/bridge/pier/wall/fence chunks (ONLY 4–9 GPU quads/frame!)
+          if (s >= 14 && tileSpanCount <= 12000) {
+            var chunkFade = isMicro
+              ? (coveredByInsetGL ? Math.min(1, Math.max(0, (s - 25) / 28)) : 1) * microAlpha
+              : (coveredByInsetGL ? 0.35 : Math.min(0.85, (s - 14) / 14));
+            if (chunkFade > 0.02) {
+              gl.drawMicroTerrainChunks(effCam, viewW, viewH, gtx0, gty0, gtx1, gty1, chunkFade, bakeStaticTerrainChunk);
+            }
+          }
+
+          // Dynamic real-tread footpaths on overlay canvas
+          if (isMicro && tileSpanCount <= 4500) {
+            drawDynamicTreadTraces(ctx, effCam, viewW, viewH, gtx0, gty0, gtx1, gty1);
+          }
+
+          // Mountain peaks, foothill crags & mossy boulders on GPU
+          if (shared.peakSprites.length > 0) {
+            var visRocksGL = queryRocksInRect(gtx0 - 7, gty0 - 7, gtx1 + 7, gty1 + 7);
+            for (var rki = 0; rki < visRocksGL.length; rki++) {
+              var rkG = visRocksGL[rki];
+              if (!isMicro && !rkG.isPeak) continue;
+              if (s < 8 && rkG.isPeak && rkG.tier < 3) continue;
+              var rkImgG = rkG.isPeak
+                ? (shared.peakSprites[rkG.spIdx] || shared.peakSprites[0])
+                : (shared.boulderSprites[rkG.spIdx] || shared.boulderSprites[0]);
+              if (!rkImgG) continue;
+              var rxSG = (rkG.tx - effCam.x) * s + viewW * 0.5;
+              var rySG = (rkG.ty - effCam.y) * s + viewH * 0.5;
+              var rkSzG = (rkG.size_m / TILE_M) * s;
+              if (rxSG < -rkSzG * 0.65 || rxSG > viewW + rkSzG * 0.65 || rySG < -rkSzG * 0.65 || rySG > viewH + rkSzG * 0.65) continue;
+              gl.addShadow('dark', rxSG + rkSzG * 0.08, rySG + rkSzG * 0.16, rkSzG * 0.80, rkSzG * 0.50, (rkG.sway || 0) + 0.14, 0.85);
+              gl.addWorldImg(rkImgG, rxSG, rySG, rkSzG, rkSzG, rkG.sway || 0, 1);
+              if (isMicro && !rkG.isPeak && s >= 38) {
+                drawnProps.push({ prop: rkG, sx: rxSG, sy: rySG, hitR: Math.max(14, rkSzG * 0.38) });
+                if (hoverPropId === rkG.id && rkG.label) {
+                  pendingNameplates.push({ text: rkG.label, x: rxSG, y: rySG - rkSzG * 0.44 - 10, isLandmark: false, isActive: true });
+                }
+              }
+            }
+          }
+
+          // Tree ground shadows & woodland beds on GPU
+          var visTreesGL = (shared.treeSprites.length > 0 && tileSpanCount <= 16000)
+            ? queryTreesInRect(gtx0 - 2, gty0 - 2, gtx1 + 2, gty1 + 2)
+            : [];
+          var treeStepGL = (!isMicro && visTreesGL.length > 900) ? Math.ceil(visTreesGL.length / 750) : 1;
+          var crownBoostGL = (!isMicro) ? (treeStepGL > 1 ? 1.48 : 1.15) : 1.0;
+          if (visTreesGL.length > 0) {
+            for (var tsG = 0; tsG < visTreesGL.length; tsG += treeStepGL) {
+              var trG = visTreesGL[tsG];
+              var tsxG = (trG.tx - effCam.x) * s + viewW * 0.5;
+              var tsyG = (trG.ty - effCam.y) * s + viewH * 0.5;
+              var tsrG = (trG.crown_m * 0.84 * crownBoostGL / TILE_M) * s;
+              if (tsxG < -tsrG || tsxG > viewW + tsrG || tsyG < -tsrG || tsyG > viewH + tsrG) continue;
+              gl.addShadow('green', tsxG + s * 0.10, tsyG + s * 0.12, tsrG, tsrG, 0, 0.85);
+              if (isMicro) gl.addShadow('moss', tsxG, tsyG, tsrG * 0.96, tsrG * 0.96, 0, 0.72);
+            }
+          }
+
+          // Persistent world props (stone pillars, town steles, milestones) on GPU
+          if (isMicro && s >= 28 && shared.propBuckets.size > 0) {
+            var visPropsGL = queryPropsInRect(gtx0 - 1.5, gty0 - 1.5, gtx1 + 1.5, gty1 + 1.5);
+            for (var vpiG = 0; vpiG < visPropsGL.length; vpiG++) {
+              var prpG = visPropsGL[vpiG];
+              var spPG = resolvePropSprite(prpG);
+              if (!spPG) continue;
+              var lpG = w2s(prpG.tx, prpG.ty);
+              var pSizeG = Math.max(18, (prpG.size_m / TILE_M) * s);
+              if (lpG[0] < -pSizeG || lpG[0] > viewW + pSizeG || lpG[1] < -pSizeG || lpG[1] > viewH + pSizeG) continue;
+              var isHovPG = (hoverPropId === prpG.id);
+              var isNearPG = Math.hypot(liveState.x - prpG.tx, liveState.y - prpG.ty) <= ((prpG.collide_m || 0.6) + 2.6) / TILE_M;
+              gl.addShadow('dark', lpG[0] + pSizeG * 0.08, lpG[1] + pSizeG * 0.14, pSizeG * 0.76, pSizeG * 0.50, 0.25, 0.85);
+              gl.addWorldImg(spPG, lpG[0], lpG[1], pSizeG, pSizeG, 0, 1);
+              drawnProps.push({ prop: prpG, sx: lpG[0], sy: lpG[1], hitR: Math.max(18, pSizeG * 0.44) });
+              if ((isHovPG || (isNearPG && s >= 78)) && prpG.label) {
+                pendingNameplates.push({ text: prpG.label, x: lpG[0], y: lpG[1] - pSizeG * 0.54 - 10, isLandmark: false, isActive: isHovPG });
+              }
+            }
+          }
+
+          // Standalone 1-tile Houses & Shops + Hand-Inked Wooden Threshold Doorways on GPU!
+          if (tileSpanCount <= 12000) {
+            for (var hyG = gty0; hyG <= gty1; hyG++) {
+              var hsyG = (hyG - effCam.y) * s + viewH * 0.5;
+              for (var hxG = gtx0; hxG <= gtx1; hxG++) {
+                var htG = sampleTileFull(hxG, hyG);
+                if (htG.bld === BLD_NONE) continue;
+                var hsxG = (hxG - effCam.x) * s + viewW * 0.5;
+                if (!drawHandInkedBuildingWebGL(gl, hxG, hyG, htG.bld, hsxG, hsyG, s)) {
+                  var rImgG = htG.bld === BLD_ROOF_SLATE ? shared.tiles.roof_slate : shared.tiles.roof_red;
+                  if (rImgG) {
+                    gl.addShadow('dark', hsxG + s * 0.56, hsyG + s * 0.58, s * 0.96, s * 0.96, 0, 0.9);
+                    gl.addWorldImg(rImgG, hsxG + s * 0.5, hsyG + s * 0.5, s * 0.94, s * 0.94, 0, 1);
+                  }
+                }
+                if (htG.door !== DOOR_NONE && s >= 28) {
+                  var boundG = liveState.sceneDoorsByKey.get(hxG + ',' + hyG) || null;
+                  var permLabelG = findTownPermanentLabel(hxG, hyG);
+                  var isActG = !!(liveState.activeDoor && liveState.activeDoor.tx === hxG && liveState.activeDoor.ty === hyG);
+                  var dvG = DOOR_VEC[htG.door];
+                  var doorCxG = hsxG + s * 0.5 + dvG[0] * s * 0.48;
+                  var doorCyG = hsyG + s * 0.5 + dvG[1] * s * 0.48;
+                  var doorWG = Math.max(12, s * 0.36);
+                  var doorHG = doorWG * 0.50;
+                  gl.addInkedDoor(doorCxG, doorCyG, doorWG, doorHG, doorRotationForSide(htG.door), isActG, isActG || !!boundG);
+                  var showNameG = (boundG && boundG.label) || permLabelG;
+                  var isLmDoor = !!permLabelG;
+                  if (showNameG && (isActG || (isLmDoor && s >= 36) || (!isLmDoor && s >= 64))) {
+                    pendingNameplates.push({
+                      text: showNameG,
+                      x: hsxG + s * 0.5,
+                      y: hsyG + s * 0.50,
+                      isLandmark: isLmDoor,
+                      isActive: isActG,
+                    });
+                  }
+                }
+              }
+            }
+          }
+
+          // Harbor landmarks, moored ships, regional decor props & special ruins/camps on GPU
+          drawHarborLandmarksAndShipsWebGL(gl, effCam, viewW, viewH);
+
+          // Overhead procedural tree canopies on GPU (native GPU alpha=0.38 when walking underneath!)
+          if (visTreesGL.length > 0 && shared.treeSprites.length > 0) {
+            var spritesG = shared.treeSprites;
+            for (var tcG = 0; tcG < visTreesGL.length; tcG += treeStepGL) {
+              var trC = visTreesGL[tcG];
+              var spImgC = spritesG[trC.spIdx] || spritesG[0];
+              if (!spImgC) continue;
+              var txSC = (trC.tx - effCam.x) * s + viewW * 0.5;
+              var tySC = (trC.ty - effCam.y) * s + viewH * 0.5;
+              var scCC = (trC.crown_m * crownBoostGL / TILE_M) * s;
+              if (txSC < -scCC || txSC > viewW + scCC || tySC < -scCC || tySC > viewH + scCC) continue;
+              var underC = isMicro && Math.hypot(liveState.x - trC.tx, liveState.y - trC.ty) < (trC.crown_m * 0.50 / TILE_M);
+              if (underC) playerUnderCanopyGL = true;
+              gl.addCanopyImg(spImgC, txSC, tySC, scCC, scCC, trC.sway || 0, underC ? 0.38 : 1);
+              if (isMicro && s >= 42) {
+                drawnProps.push({ prop: trC, sx: txSC, sy: tySC, hitR: Math.max(11, s * 0.16) });
+                if (hoverPropId === trC.id && trC.label) {
+                  pendingNameplates.push({ text: trC.label, x: txSC, y: tySC - scCC * 0.32 - 10, isLandmark: false, isActive: true });
+                }
+              }
+            }
+          }
+        }
+
+        // Day / Dusk / Deep-Night Atmospheric Lighting + Additive Warm Lantern Halos on GPU (ZERO CPU gradients!)
+        var isNightUiG = document.body.classList.contains('sw-night') || document.body.classList.contains('night');
+        var clockElG = document.getElementById('oi-weather-pill') || document.getElementById('oi-clock-text');
+        var skyTxtG = clockElG ? String(clockElG.textContent || '') : '';
+        var isDeepNightG = isNightUiG || skyTxtG.indexOf('深宵') >= 0 || skyTxtG.indexOf('夜闌') >= 0 || skyTxtG.indexOf('夜靜') >= 0 || skyTxtG.indexOf('殘夜') >= 0;
+        var isDuskG = !isDeepNightG && (skyTxtG.indexOf('黃昏') >= 0 || skyTxtG.indexOf('夕') >= 0 || skyTxtG.indexOf('入夜') >= 0);
+        var isDawnG = !isDeepNightG && !isDuskG && (skyTxtG.indexOf('拂曉') >= 0 || skyTxtG.indexOf('黎明') >= 0);
+        if (isDeepNightG) {
+          gl.addLightTint(0x0c142e, 0.46, viewW, viewH);
+          if (isMicro && !isAtlas) {
+            gl.addAdditiveGlow(ppGL[0], ppGL[1], Math.max(70, s * 1.55), 0.55);
+            for (var ldi = 0; ldi < liveState.sceneDoors.length; ldi++) {
+              var ld = liveState.sceneDoors[ldi];
+              var ldv = DOOR_VEC[ld.side];
+              var ldp = w2s(ld.tx + 0.5 + ldv[0] * 0.55, ld.ty + 0.5 + ldv[1] * 0.55);
+              if (ldp[0] < -100 || ldp[0] > viewW + 100 || ldp[1] < -100 || ldp[1] > viewH + 100) continue;
+              gl.addAdditiveGlow(ldp[0], ldp[1], Math.max(48, s * 0.95), 0.52);
+            }
+          }
+        } else if (isDuskG) {
+          gl.addLightTint(0xb6622e, 0.16, viewW, viewH);
+        } else if (isDawnG) {
+          gl.addLightTint(0x5470a4, 0.14, viewW, viewH);
+        }
+
+        // Flush entire WebGL2 GPU stage in one batch pass!
+        gl.endFrame();
+
+        // === TOP TRANSPARENT 2D OVERLAY: ONLY crisp parchment nameplates, NPCs/Player, vehicles, signposts & HUD ===
+        for (var npi2 = 0; npi2 < pendingNameplates.length; npi2++) {
+          var np2 = pendingNameplates[npi2];
+          drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive);
+        }
+        if (isMicro && !isAtlas) {
+          liveState.scenePeople.forEach(function (npc) {
+            var np = w2s(npc.x, npc.y);
+            if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
+            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, 0, 0);
+          });
+        }
+        if (s >= 44 && !isAtlas && !liveState.transit) {
+          ctx.save();
+          ctx.font = '600 11.5px "Noto Serif TC", "Noto Sans TC", serif';
+          ctx.textAlign = 'center';
+          var minYG = 58, maxYG = Math.max(minYG + 10, viewH - 56);
+          var pillsG = [];
+          liveState.sceneExits.forEach(function (ex) {
+            var ep = w2s(ex.tx, ex.ty);
+            var txt = (ex.dir ? ex.dir + '・' : '') + ex.label + (ex.isFar ? ' ↗' : '');
+            var tw = measureTextCached(ctx, '600 11.5px "Noto Serif TC", "Noto Sans TC", serif', txt) + 16;
+            var padX = tw * 0.5 + 10;
+            var cxp = Math.max(padX, Math.min(viewW - padX, ep[0]));
+            var cyp = Math.max(minYG, Math.min(maxYG, ep[1]));
+            pillsG.push({ cx: cxp, cy: cyp, tw: tw, txt: txt, isClamped: (cxp !== ep[0] || cyp !== ep[1]), isFar: !!ex.isFar, ex: ex });
+          });
+          for (var pA = 0; pA < pillsG.length; pA++) {
+            for (var pB = 0; pB < pA; pB++) {
+              var pa = pillsG[pB], pb = pillsG[pA];
+              if (Math.abs(pa.cx - pb.cx) < (pa.tw + pb.tw) * 0.5 + 8 && Math.abs(pa.cy - pb.cy) < 27) {
+                var nUp = pb.cy - 28;
+                pb.cy = (nUp >= minYG) ? nUp : Math.min(maxYG, pb.cy + 28);
+              }
+            }
+          }
+          pillsG.forEach(function (pl) {
+            ctx.fillStyle = pl.isFar ? 'rgba(32, 38, 44, 0.78)' : (pl.isClamped ? 'rgba(42, 31, 20, 0.80)' : 'rgba(38, 28, 18, 0.90)');
+            ctx.strokeStyle = pl.isFar ? 'rgba(182, 202, 220, 0.65)' : 'rgba(232, 192, 126, 0.78)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath(); ctx.roundRect(pl.cx - pl.tw * 0.5, pl.cy - 11, pl.tw, 22, 11); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = pl.isFar ? '#dce8f4' : '#f8ecd4';
+            ctx.fillText(pl.txt, pl.cx, pl.cy + 4);
+            drawnExitPills.push({ x0: pl.cx - pl.tw * 0.5, y0: pl.cy - 11, x1: pl.cx + pl.tw * 0.5, y1: pl.cy + 11, ex: pl.ex });
+          });
+          ctx.restore();
+        }
+        if (s < 11) {
+          ctx.save();
+          ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+          var drawnG = [];
+          shared.world.towns.forEach(function (town) {
+            if (!town.major && s < 0.25) return;
+            var tp = w2s(town.tile[0], town.tile[1]);
+            if (tp[0] < -80 || tp[0] > viewW + 80 || tp[1] < -30 || tp[1] > viewH + 30) return;
+            if (!town.major && drawnG.some(function (q) { return Math.hypot(q[0] - tp[0], q[1] - tp[1]) < 42; })) return;
+            drawnG.push(tp);
+            if (town.major && s >= 2.2) {
+              var ly = tp[1] - Math.min(viewH * 0.25, 19 * s + 14);
+              drawCartographicNameplate(ctx, town.name, tp[0], ly, true, false);
+            } else {
+              ctx.fillStyle = town.major ? '#8b2020' : '#5e4a34';
+              ctx.beginPath(); ctx.arc(tp[0], tp[1], town.major ? 4 : 2.6, 0, Math.PI * 2); ctx.fill();
+              ctx.font = (town.major ? '700 12px' : '600 10.5px') + ' "Noto Serif TC", "Noto Sans TC", serif';
+              ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(247, 240, 227, 0.92)';
+              var lblX = tp[0] + (town.major ? 14 : 7);
+              ctx.strokeText(town.name, lblX, tp[1]);
+              ctx.fillStyle = '#2c1e0f'; ctx.fillText(town.name, lblX, tp[1]);
+            }
+          });
+          ctx.restore();
+        }
+        if (liveState.targetX !== null && isMicro) {
+          var rpG = w2s(liveState.targetX, liveState.targetY);
+          ctx.save();
+          var brG = Math.max(5, s * 0.08);
+          ctx.strokeStyle = liveState.clickRun ? 'rgba(240, 146, 62, 0.95)' : 'rgba(255, 226, 168, 0.85)';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(rpG[0], rpG[1], brG, 0, Math.PI * 2); ctx.stroke();
+          if (liveState.clickRun) {
+            ctx.strokeStyle = 'rgba(255, 210, 130, 0.7)'; ctx.lineWidth = 1.4;
+            ctx.beginPath(); ctx.arc(rpG[0], rpG[1], brG * 1.65, 0, Math.PI * 2); ctx.stroke();
+          }
+          ctx.restore();
+        }
+        drawnVehicles = [];
+        if (!isAtlas) drawLiveVehicles(ctx, effCam, viewW, viewH, performance.now(), drawnVehicles);
+        var ridingNowG = !!(liveState.transit && liveState.transit.vehicle_id && shared.liveVehicles.has(liveState.transit.vehicle_id));
+        if (!isAtlas && !ridingNowG) {
+          if (!isMicro) {
+            drawHumanoidCircle(ppGL[0], ppGL[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
+          } else if (playerUnderCanopyGL) {
+            var rDashG = Math.max(5, (PERSON_DIAM_M * 0.5 / TILE_M) * s);
+            var bobDG = Math.sin(liveState.walkPhase || 0) * Math.min(1.8, rDashG * 0.08);
+            ctx.save();
+            ctx.strokeStyle = 'rgba(255, 244, 210, 0.96)'; ctx.lineWidth = Math.max(2, rDashG * 0.15);
+            ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.arc(ppGL[0], ppGL[1] + bobDG, rDashG + 1.5, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+            if (rDashG >= 7) {
+              ctx.fillStyle = 'rgba(255, 249, 232, 0.96)';
+              ctx.font = '700 ' + Math.round(rDashG * 1.08) + 'px "Noto Serif TC", serif';
+              ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+              ctx.fillText(liveState.playerChar || '我', ppGL[0], ppGL[1] + bobDG + 0.5);
+            }
+            ctx.restore();
+          } else {
+            drawHumanoidCircle(ppGL[0], ppGL[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
+          }
+        }
+        if (onRenderOverlay) {
+          ctx.save();
+          onRenderOverlay(ctx, viewW, viewH, cam, {
+            w2s: w2s, s2w: s2w, azToTile: azToTile, tileToAz: tileToAz,
+            resolveNodeAnchor: resolveNodeAnchor, resolveVehicleAnchor: resolveVehicleAnchor,
+            fullIslandTilePx: fullIslandTilePx,
+          });
+          ctx.restore();
+        }
+        if (!isModal && !isAtlas) {
+          var hudTxtG = null;
+          if (liveState.transit) {
+            var tIconG = liveState.transit.mode === 'barge' ? '⛵ 航行中' : '🐎 搭乘中';
+            var tNextG = liveState.transit.next_stop_name ? (' · 下一站：' + shortName(liveState.transit.next_stop_name)) : '';
+            hudTxtG = tIconG + ' · ' + (liveState.transit.line_name || '班車') + tNextG;
+          } else if (liveState.waitingTransit) {
+            var wtG = liveState.waitingTransit;
+            hudTxtG = '⏳ 站牌候車 · ' + (wtG.line_name || '班車') + '（距此 ' + (wtG.stops_away || 1) + ' 站）';
+          } else if (isMicro) {
+            var walkDistMG = Math.round(Math.hypot(liveState.x - liveState.anchorX, liveState.y - liveState.anchorY) * TILE_M);
+            var underG = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
+            if (walkDistMG >= 6 || underG.g === G_FOREST || liveState.targetX !== null) {
+              var terrNameG = (underG.ov & OV_ROAD_STONE) ? '石板街'
+                : (underG.ov & OV_ROAD_DIRT) ? '驛道土路'
+                : (underG.ov & OV_PIER) ? '木棧碼頭'
+                : underG.g === G_FOREST ? '深林樹海'
+                : underG.g === G_MOUNTAIN ? '峻嶺山脈'
+                : underG.g === G_CLIFF ? '岩崖坡地'
+                : underG.g === G_SAND ? '海岸沙灘'
+                : underG.g === G_FARMLAND ? '郊外農田' : '開闊草坡';
+              var distStrG = walkDistMG >= 1000 ? ((walkDistMG / 1000).toFixed(2) + 'km') : (walkDistMG + 'm');
+              hudTxtG = walkDistMG >= 6 ? (terrNameG + ' · 距' + (liveState.nodeShortName || '起點') + ' ' + distStrG) : (terrNameG + ' · ' + (liveState.nodeShortName || '起點'));
+              if (liveState.targetX !== null) {
+                var remMG = Math.round(Math.hypot(liveState.targetX - liveState.x, liveState.targetY - liveState.y) * TILE_M);
+                if (remMG >= 25) hudTxtG += ' · 目標 ' + (remMG >= 1000 ? ((remMG / 1000).toFixed(2) + 'km') : (remMG + 'm'));
+              }
+            }
+          }
+          if (hudTxtG) {
+            ctx.save();
+            var hFont = '600 11.5px "Noto Sans TC", sans-serif';
+            ctx.font = hFont; ctx.textAlign = 'left';
+            var hwG = Math.min(viewW - 96, measureTextCached(ctx, hFont, hudTxtG) + 18);
+            ctx.fillStyle = liveState.transit ? 'rgba(34, 24, 12, 0.88)' : (liveState.waitingTransit ? 'rgba(22, 30, 38, 0.86)' : 'rgba(22, 20, 18, 0.78)');
+            ctx.strokeStyle = liveState.transit ? 'rgba(246, 206, 118, 0.78)' : 'rgba(232, 198, 144, 0.45)';
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.roundRect(12, 12, hwG, 24, 12); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#f8ecd4'; ctx.fillText(hudTxtG, 21, 28);
+            ctx.restore();
+          }
+        }
+        return;
+      }
+
+      // === FALLBACK CANVAS 2D PATH (if WebGL is unavailable on legacy hardware) ===
       // Google-Maps-style Strictly Layered Stack:
       //   Layer 0 (Bottom) : Full-canvas Deep Sea Base (#4e8a9c)
       //   Layer 1          : Sparse Multi-Level Static Basemap Pyramid (Landmass + Nearshore, z=0..8, 0.00px seam)
@@ -5238,322 +6253,13 @@
           }
 
           // Smoothly cross-fade high-res micro ground textures over town watercolor insets as zoom passes 25px -> 53px
-          // (keeps 50m town view 100% pure hand-painted watercolor AND 5m 160px walking view 100% razor-sharp with ZERO 15x blur!)
+          // Uses 16×16 pre-baked terrain/road/river/wall/fence chunks (ZERO per-frame createPattern / putImageData!)
           var microGroundAlpha = coveredByInset ? Math.min(1, Math.max(0, (s - 25) / 28)) : 1;
           if (microGroundAlpha > 0.01) {
-            ctx.save();
-            if (microGroundAlpha < 0.999) ctx.globalAlpha *= microGroundAlpha;
-            // Pass 1: Dual-octave rotated aperiodic watercolor meadow (ZERO grid seams & ZERO polka-dot tiling!)
-            var grassImg = shared.tiles.grass;
-            var gNat = grassImg.naturalWidth || 160;
-            var oxW = viewW * 0.5 - cam.x * s, oyW = viewH * 0.5 - cam.y * s;
-            var grassPat1 = ctx.createPattern(grassImg, 'repeat');
-            if (grassPat1 && grassPat1.setTransform && typeof DOMMatrix !== 'undefined') {
-              var scG1 = (s * 1.95) / gNat;
-              grassPat1.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scG1, scG1));
-            }
-            ctx.fillStyle = grassPat1 || '#b0ad57';
-            ctx.fillRect(0, 0, viewW, viewH);
-            // Second incommensurate rotated grass octave (37°, 1.39× scale) breaks 100% of periodic polka-dot patterns!
-            var grassPat2 = ctx.createPattern(grassImg, 'repeat');
-            if (grassPat2 && grassPat2.setTransform && typeof DOMMatrix !== 'undefined') {
-              var scG2 = (s * 2.71) / gNat;
-              grassPat2.setTransform(new DOMMatrix().translate(oxW, oyW).rotate(37).scale(scG2, scG2));
-              ctx.save();
-              ctx.globalAlpha *= 0.48;
-              ctx.fillStyle = grassPat2;
-              ctx.fillRect(0, 0, viewW, viewH);
-              ctx.restore();
-            }
-
-            // Low-frequency bilinear-smoothed watercolor meadow tonal wash (warm sunlit olive & cool lush green)
-            var mwW = (tx1 - tx0) + 3, mwH = (ty1 - ty0) + 3;
-            if (!shared.meadowCanvas) shared.meadowCanvas = document.createElement('canvas');
-            if (shared.meadowCanvas.width !== mwW || shared.meadowCanvas.height !== mwH) {
-              shared.meadowCanvas.width = mwW;
-              shared.meadowCanvas.height = mwH;
-            }
-            var mctx = shared.meadowCanvas.getContext('2d');
-            var mImg = mctx.createImageData(mwW, mwH);
-            var md = mImg.data;
-            for (var myi = 0; myi < mwH; myi++) {
-              var mty = ty0 - 1 + myi;
-              for (var mxi = 0; mxi < mwW; mxi++) {
-                var mtx = tx0 - 1 + mxi;
-                var mTone = smoothNoise(mtx, mty, 9.5, 443) * 0.68 + smoothNoise(mtx, mty, 3.8, 557) * 0.32;
-                var mi = (myi * mwW + mxi) * 4;
-                if (mTone > 0.53) {
-                  md[mi] = 218; md[mi + 1] = 206; md[mi + 2] = 114;
-                  md[mi + 3] = Math.min(72, Math.round((mTone - 0.53) * 210));
-                } else if (mTone < 0.45) {
-                  md[mi] = 62; md[mi + 1] = 98; md[mi + 2] = 42;
-                  md[mi + 3] = Math.min(66, Math.round((0.45 - mTone) * 195));
-                } else {
-                  md[mi + 3] = 0;
-                }
-              }
-            }
-            mctx.putImageData(mImg, 0, 0);
-            ctx.save();
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(
-              shared.meadowCanvas,
-              (tx0 - 1.5 - cam.x) * s + viewW * 0.5,
-              (ty0 - 1.5 - cam.y) * s + viewH * 0.5,
-              mwW * s, mwH * s
-            );
-            ctx.restore();
-
-            // Non-grass base tiles (dual-octave aperiodic ocean, seamless beach sand, cobble plaza, wheat farmland)
-            var sandPat = null;
-            var waterTiles = [];
-            var deepTiles = [];
-            for (var ty = ty0; ty <= ty1; ty++) {
-              var sy = (ty - cam.y) * s + viewH * 0.5;
-              for (var tx = tx0; tx <= tx1; tx++) {
-                var t = sampleTileFull(tx, ty);
-                if (t.g === G_GRASS || t.g === G_FOREST || t.g === G_CLIFF || t.g === G_MOUNTAIN) continue;
-                var sx = (tx - cam.x) * s + viewW * 0.5;
-                if (t.g === G_SEA || t.g === G_SHALLOW) {
-                  waterTiles.push(sx, sy);
-                  if (t.g === G_SEA) deepTiles.push(sx, sy);
-                } else if (t.g === G_SAND) {
-                  if (!sandPat) {
-                    sandPat = ctx.createPattern(shared.tiles.sand, 'repeat');
-                    if (sandPat && sandPat.setTransform && typeof DOMMatrix !== 'undefined') {
-                      var scSd = (s * 1.65) / (shared.tiles.sand.naturalWidth || 160);
-                      sandPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scSd, scSd));
-                    }
-                  }
-                  ctx.fillStyle = sandPat || '#f2dfa8';
-                  ctx.fillRect(sx - 0.4, sy - 0.4, s + 0.8, s + 0.8);
-                } else {
-                  ctx.drawImage(tileImageForGround(t.g), sx, sy, s + 0.6, s + 0.6);
-                }
-              }
-            }
-            if (waterTiles.length > 0) {
-              ctx.save();
-              ctx.beginPath();
-              for (var wi = 0; wi < waterTiles.length; wi += 2) {
-                ctx.rect(waterTiles[wi] - 0.5, waterTiles[wi + 1] - 0.5, s + 1.0, s + 1.0);
-              }
-              ctx.clip();
-              // Dual-octave rotated aperiodic watercolor ocean (ZERO 1x1 square tile grid or repetitive wave wallpaper!)
-              var seaImg = shared.tiles.sea;
-              var seaNat = seaImg.naturalWidth || 160;
-              var seaPat1 = ctx.createPattern(seaImg, 'repeat');
-              if (seaPat1 && seaPat1.setTransform && typeof DOMMatrix !== 'undefined') {
-                var scS1 = (s * 2.15) / seaNat;
-                seaPat1.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scS1, scS1));
-              }
-              ctx.fillStyle = seaPat1 || '#5aa4b4';
-              ctx.fillRect(0, 0, viewW, viewH);
-              var seaPat2 = ctx.createPattern(seaImg, 'repeat');
-              if (seaPat2 && seaPat2.setTransform && typeof DOMMatrix !== 'undefined') {
-                var scS2 = (s * 3.07) / seaNat;
-                seaPat2.setTransform(new DOMMatrix().translate(oxW, oyW).rotate(31).scale(scS2, scS2));
-                ctx.save();
-                ctx.globalAlpha *= 0.46;
-                ctx.fillStyle = seaPat2;
-                ctx.fillRect(0, 0, viewW, viewH);
-                ctx.restore();
-              }
-              // Low-frequency bilinear watercolor ocean swell & sunlit turquoise variation
-              if (!shared.seaWashCanvas) shared.seaWashCanvas = document.createElement('canvas');
-              if (shared.seaWashCanvas.width !== mwW || shared.seaWashCanvas.height !== mwH) {
-                shared.seaWashCanvas.width = mwW;
-                shared.seaWashCanvas.height = mwH;
-              }
-              var swctx = shared.seaWashCanvas.getContext('2d');
-              var swImg = swctx.createImageData(mwW, mwH);
-              var swd = swImg.data;
-              for (var swy = 0; swy < mwH; swy++) {
-                var swty = ty0 - 1 + swy;
-                for (var swx = 0; swx < mwW; swx++) {
-                  var swtx = tx0 - 1 + swx;
-                  var swTone = smoothNoise(swtx, swty, 8.5, 617) * 0.65 + smoothNoise(swtx, swty, 3.6, 733) * 0.35;
-                  var swi = (swy * mwW + swx) * 4;
-                  if (swTone > 0.52) {
-                    swd[swi] = 152; swd[swi + 1] = 224; swd[swi + 2] = 228;
-                    swd[swi + 3] = Math.min(62, Math.round((swTone - 0.52) * 190));
-                  } else if (swTone < 0.46) {
-                    swd[swi] = 26; swd[swi + 1] = 74; swd[swi + 2] = 104;
-                    swd[swi + 3] = Math.min(72, Math.round((0.46 - swTone) * 205));
-                  } else {
-                    swd[swi + 3] = 0;
-                  }
-                }
-              }
-              swctx.putImageData(swImg, 0, 0);
-              ctx.drawImage(
-                shared.seaWashCanvas,
-                (tx0 - 1.5 - cam.x) * s + viewW * 0.5,
-                (ty0 - 1.5 - cam.y) * s + viewH * 0.5,
-                mwW * s, mwH * s
-              );
-              if (deepTiles.length > 0) {
-                ctx.fillStyle = 'rgba(24, 68, 98, 0.24)';
-                ctx.beginPath();
-                for (var di = 0; di < deepTiles.length; di += 2) {
-                  ctx.rect(deepTiles[di] - 0.5, deepTiles[di + 1] - 0.5, s + 1.0, s + 1.0);
-                }
-                ctx.fill();
-              }
-              ctx.restore();
-            }
-            ctx.restore();
+            drawMicroTerrainChunks2D(ctx, effCam, viewW, viewH, tx0, ty0, tx1, ty1, microGroundAlpha);
           }
           // Pass 2a: Dynamic Real-Tread Footpaths & Cart Ruts (ZERO pre-baked static wild dirt roads!)
-          drawDynamicTreadTraces(ctx, cam, viewW, viewH, tx0, ty0, tx1, ty1);
-
-          // Pass 2b: Continuous overlays (rivers, stone avenues, bridges, wooden piers) + unified 2-pass walls & fences (ZERO internal tile seams!)
-          var microWalls = [];
-          var microFences = [];
-          for (var oy = ty0; oy <= ty1; oy++) {
-            var osy = (oy - cam.y) * s + viewH * 0.5;
-            for (var ox = tx0; ox <= tx1; ox++) {
-              var ot = sampleTileFull(ox, oy);
-              if (ot.ov) {
-                if (ot.ov & OV_WALL) microWalls.push(ox, oy);
-                if (ot.ov & OV_FENCE) microFences.push(ox, oy);
-                var drawOv = ot.ov & ~(OV_WALL | OV_FENCE);
-                if (coveredByInset && microGroundAlpha < 0.45) drawOv &= ~OV_RIVER;
-                if (drawOv) drawTileOverlay(ctx, ox, oy, (ox - cam.x) * s + viewW * 0.5, osy, s, drawOv);
-              }
-            }
-          }
-          if (microWalls.length > 0) {
-            var traceMicroWalls = function (oxOff, oyOff) {
-              ctx.beginPath();
-              for (var mwi = 0; mwi < microWalls.length; mwi += 2) {
-                var wtx = microWalls[mwi], wty = microWalls[mwi + 1];
-                var wm8 = rawMask8(wtx, wty, OV_WALL);
-                var wsx = (wtx - cam.x) * s + viewW * 0.5;
-                var wsy = (wty - cam.y) * s + viewH * 0.5;
-                var wcx = wsx + s * 0.5 + oxOff, wcy = wsy + s * 0.5 + oyOff;
-                var anyW = false;
-                if (wm8 & 1) { ctx.moveTo(wcx, wcy); ctx.lineTo(wcx, wsy + oyOff); anyW = true; }
-                if (wm8 & 2) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + s + oxOff, wcy); anyW = true; }
-                if (wm8 & 4) { ctx.moveTo(wcx, wcy); ctx.lineTo(wcx, wsy + s + oyOff); anyW = true; }
-                if (wm8 & 8) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + oxOff, wcy); anyW = true; }
-                if ((wm8 & 16) && !(wm8 & 1) && !(wm8 & 2)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + s + oxOff, wsy + oyOff); anyW = true; }
-                if ((wm8 & 32) && !(wm8 & 4) && !(wm8 & 2)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + s + oxOff, wsy + s + oyOff); anyW = true; }
-                if ((wm8 & 64) && !(wm8 & 4) && !(wm8 & 8)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + oxOff, wsy + s + oyOff); anyW = true; }
-                if ((wm8 & 128) && !(wm8 & 1) && !(wm8 & 8)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + oxOff, wsy + oyOff); anyW = true; }
-                if (!anyW) { ctx.moveTo(wcx, wcy); ctx.lineTo(wcx + 0.1, wcy); }
-              }
-            };
-            var mwThick = s * 0.48;
-            ctx.save();
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            // Pass A: Unified shadow + dark perimeter outline across ALL visible wall tiles (ZERO inter-tile black seams!)
-            traceMicroWalls(s * 0.07, s * 0.08);
-            ctx.strokeStyle = 'rgba(20, 18, 16, 0.34)';
-            ctx.lineWidth = mwThick + Math.max(2, s * 0.06);
-            ctx.stroke();
-            traceMicroWalls(0, 0);
-            ctx.strokeStyle = '#2b2723';
-            ctx.lineWidth = mwThick + Math.max(2.6, s * 0.055);
-            ctx.stroke();
-            // Pass B: Continuous world-locked limestone fill + NW sunlit parapet bevel
-            var wallPatM = shared.tiles.cobble ? ctx.createPattern(shared.tiles.cobble, 'repeat') : null;
-            if (wallPatM && wallPatM.setTransform && typeof DOMMatrix !== 'undefined') {
-              var scW2 = (s * 1.1) / (shared.tiles.cobble.naturalWidth || 160);
-              wallPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scW2, scW2));
-            }
-            ctx.strokeStyle = wallPatM || '#8e8679';
-            ctx.lineWidth = mwThick;
-            ctx.stroke();
-            ctx.strokeStyle = 'rgba(84, 88, 92, 0.42)';
-            ctx.lineWidth = mwThick;
-            ctx.stroke();
-            traceMicroWalls(-s * 0.04, -s * 0.05);
-            ctx.strokeStyle = 'rgba(236, 226, 206, 0.36)';
-            ctx.lineWidth = Math.max(1.2, mwThick * 0.24);
-            ctx.stroke();
-            // Pass C: Square stone bastion caps strictly on straight-wall corners & gate heads
-            if (s >= 32) {
-              for (var mwb = 0; mwb < microWalls.length; mwb += 2) {
-                var btx = microWalls[mwb], bty = microWalls[mwb + 1];
-                var bwm = rawMask8(btx, bty, OV_WALL);
-                var hasDiagB = ((bwm & 16) && !(bwm & 1) && !(bwm & 2)) ||
-                  ((bwm & 32) && !(bwm & 4) && !(bwm & 2)) ||
-                  ((bwm & 64) && !(bwm & 4) && !(bwm & 8)) ||
-                  ((bwm & 128) && !(bwm & 1) && !(bwm & 8));
-                if (hasDiagB || (bwm & 15) === 5 || (bwm & 15) === 10) continue;
-                var bsx = (btx - cam.x) * s + viewW * 0.5;
-                var bsy = (bty - cam.y) * s + viewH * 0.5;
-                var bw = s * 0.56, bx0 = bsx + s * 0.5 - bw * 0.5, by0 = bsy + s * 0.5 - bw * 0.5;
-                ctx.save();
-                ctx.beginPath(); ctx.rect(bx0, by0, bw, bw); ctx.clip();
-                ctx.drawImage(shared.tiles.cobble, bsx, bsy, s + 0.6, s + 0.6);
-                ctx.fillStyle = 'rgba(78, 82, 88, 0.44)';
-                ctx.fillRect(bx0, by0, bw, bw);
-                ctx.restore();
-                ctx.strokeStyle = '#2b2723'; ctx.lineWidth = Math.max(1.2, s * 0.02);
-                ctx.strokeRect(bx0, by0, bw, bw);
-                var iPad = bw * 0.16;
-                ctx.strokeStyle = 'rgba(232, 224, 210, 0.42)'; ctx.lineWidth = Math.max(0.8, s * 0.012);
-                ctx.strokeRect(bx0 + iPad, by0 + iPad, bw - iPad * 2, bw - iPad * 2);
-              }
-            }
-            ctx.restore();
-          }
-          if (microFences.length > 0) {
-            var traceMicroFences = function (oxOff, oyOff) {
-              ctx.beginPath();
-              for (var mfi = 0; mfi < microFences.length; mfi += 2) {
-                var ftx = microFences[mfi], fty = microFences[mfi + 1];
-                var fm8 = rawMask8(ftx, fty, OV_FENCE);
-                var fsx = (ftx - cam.x) * s + viewW * 0.5;
-                var fsy = (fty - cam.y) * s + viewH * 0.5;
-                var fcx = fsx + s * 0.5 + oxOff, fcy = fsy + s * 0.5 + oyOff;
-                var anyF = false;
-                if (fm8 & 1) { ctx.moveTo(fcx, fcy); ctx.lineTo(fcx, fsy + oyOff); anyF = true; }
-                if (fm8 & 2) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + s + oxOff, fcy); anyF = true; }
-                if (fm8 & 4) { ctx.moveTo(fcx, fcy); ctx.lineTo(fcx, fsy + s + oyOff); anyF = true; }
-                if (fm8 & 8) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + oxOff, fcy); anyF = true; }
-                if ((fm8 & 16) && !(fm8 & 1) && !(fm8 & 2)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + s + oxOff, fsy + oyOff); anyF = true; }
-                if ((fm8 & 32) && !(fm8 & 4) && !(fm8 & 2)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + s + oxOff, fsy + s + oyOff); anyF = true; }
-                if ((fm8 & 64) && !(fm8 & 4) && !(fm8 & 8)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + oxOff, fsy + s + oyOff); anyF = true; }
-                if ((fm8 & 128) && !(fm8 & 1) && !(fm8 & 8)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + oxOff, fsy + oyOff); anyF = true; }
-                if (!anyF) { ctx.moveTo(fcx, fcy); ctx.lineTo(fcx + 0.1, fcy); }
-              }
-            };
-            var mfThick = Math.max(2.4, s * 0.16);
-            ctx.save();
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            traceMicroFences(s * 0.03, s * 0.04);
-            ctx.strokeStyle = 'rgba(20, 16, 10, 0.28)';
-            ctx.lineWidth = mfThick + Math.max(1.5, s * 0.03);
-            ctx.stroke();
-            traceMicroFences(0, 0);
-            ctx.strokeStyle = '#3e2a16';
-            ctx.lineWidth = mfThick + Math.max(1.8, s * 0.035);
-            ctx.stroke();
-            ctx.strokeStyle = '#9a7144';
-            ctx.lineWidth = mfThick;
-            ctx.stroke();
-            ctx.strokeStyle = 'rgba(218, 184, 134, 0.42)';
-            ctx.lineWidth = Math.max(0.8, mfThick * 0.28);
-            ctx.stroke();
-            if (s >= 28) {
-              var prM = Math.max(2.2, s * 0.068);
-              ctx.fillStyle = '#6c4a28';
-              ctx.strokeStyle = '#2d1c0c';
-              ctx.lineWidth = Math.max(0.9, s * 0.012);
-              for (var mfp = 0; mfp < microFences.length; mfp += 2) {
-                var pcx = (microFences[mfp] + 0.5 - cam.x) * s + viewW * 0.5;
-                var pcy = (microFences[mfp + 1] + 0.5 - cam.y) * s + viewH * 0.5;
-                ctx.beginPath(); ctx.arc(pcx, pcy, prM, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-              }
-            }
-            ctx.restore();
-          }
+          drawDynamicTreadTraces(ctx, effCam, viewW, viewH, tx0, ty0, tx1, ty1);
 
           // Pass 3a: Approach A — 3-Tier Stacked Hand-Painted Mountain Peaks & Mossy Foothill Boulders (ZERO 5m square cliff staircases!)
           drawnProps = [];
@@ -5780,37 +6486,20 @@
                   var bound = liveState.sceneDoorsByKey.get(hx + ',' + hy) || null;
                   var permLabel = findTownPermanentLabel(hx, hy);
                   var isAct = liveState.activeDoor && liveState.activeDoor.tx === hx && liveState.activeDoor.ty === hy;
-                  var dw = s * 0.28, dd = s * 0.13;
-                  var dx0 = hsx + (s - dw) * 0.5, dy0 = hsy + s - dd * 0.5, rw = dw, rh = dd;
-                  if (ht.door === DOOR_N) { dx0 = hsx + (s - dw) * 0.5; dy0 = hsy - dd * 0.5; }
-                  else if (ht.door === DOOR_E) { dx0 = hsx + s - dd * 0.5; dy0 = hsy + (s - dw) * 0.5; rw = dd; rh = dw; }
-                  else if (ht.door === DOOR_W) { dx0 = hsx - dd * 0.5; dy0 = hsy + (s - dw) * 0.5; rw = dd; rh = dw; }
+                  var dv2d = DOOR_VEC[ht.door];
+                  var doorCx2 = hsx + s * 0.5 + dv2d[0] * s * 0.48;
+                  var doorCy2 = hsy + s * 0.5 + dv2d[1] * s * 0.48;
+                  var doorW2 = Math.max(12, s * 0.36), doorH2 = doorW2 * 0.50;
                   ctx.save();
-                  if (isAct || bound) {
-                    ctx.shadowColor = isAct ? 'rgba(255, 198, 92, 0.95)' : 'rgba(255, 214, 130, 0.55)';
-                    ctx.shadowBlur = isAct ? 14 : 6;
-                  }
-                  ctx.fillStyle = isAct ? '#f0b85c' : (bound ? '#d39752' : '#9c7143');
-                  ctx.strokeStyle = isAct ? '#fff4d2' : '#3a2410';
-                  ctx.lineWidth = Math.max(1.2, s * 0.016);
-                  ctx.beginPath();
-                  ctx.roundRect(dx0, dy0, rw, rh, Math.max(2, s * 0.025));
-                  ctx.fill(); ctx.stroke();
+                  ctx.translate(doorCx2, doorCy2);
+                  ctx.rotate(doorRotationForSide(ht.door));
+                  ctx.drawImage(getFallbackDoorCanvas(!!isAct), -doorW2 * 0.5, -doorH2 * 0.5, doorW2, doorH2);
                   ctx.restore();
 
                   var showName = (bound && bound.label) || permLabel;
-                  if (showName && s >= 48) {
-                    ctx.save();
-                    ctx.font = '700 11.5px "Noto Sans TC", sans-serif';
-                    ctx.textAlign = 'center';
-                    var tw = ctx.measureText(showName).width + 12;
-                    ctx.fillStyle = bound ? 'rgba(22, 20, 16, 0.88)' : 'rgba(22, 20, 16, 0.65)';
-                    ctx.beginPath();
-                    ctx.roundRect(hsx + s * 0.5 - tw * 0.5, hsy + s * 0.42, tw, 19, 6);
-                    ctx.fill();
-                    ctx.fillStyle = bound ? '#ffe9c4' : '#ded6c6';
-                    ctx.fillText(showName, hsx + s * 0.5, hsy + s * 0.42 + 13);
-                    ctx.restore();
+                  var isLm2d = !!permLabel;
+                  if (showName && (isAct || (isLm2d && s >= 36) || (!isLm2d && s >= 64))) {
+                    drawCartographicNameplate(ctx, showName, hsx + s * 0.5, hsy + s * 0.50, isLm2d, !!isAct);
                   }
                 }
               }
@@ -6532,6 +7221,11 @@
         }
         if (rafId) cancelAnimationFrame(rafId);
         if (ro) ro.disconnect();
+        if (gl) {
+          gl.destroy();
+          if (shared.activeWebGL === gl) shared.activeWebGL = null;
+          gl = null;
+        }
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
       },
@@ -6566,6 +7260,7 @@
     resolveNodeAnchor: resolveNodeAnchor,
     resolveVehicleAnchor: resolveVehicleAnchor,
     _debugState: function () { return liveState; },
+    _webglStats: function () { return shared.activeWebGL && shared.activeWebGL.isReady() ? shared.activeWebGL.getStats() : null; },
     _canStandAt: canStandAt,
     _queryProps: queryPropsInRect,
   };

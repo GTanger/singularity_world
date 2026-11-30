@@ -1,0 +1,555 @@
+// 銀鷗島 5m×5m 硬體加速 WebGL2 渲染層（PixiJS v8 + 16×16 GPU 圖塊烘焙 + 零 GC 精靈物件池）
+(function () {
+  'use strict';
+
+  var CHUNK_TILES = 16;
+  var CHUNK_TILE_PX = 64; // 16 × 64 = 1024×1024 px per GPU terrain chunk (sharp up to 160px/tile, compact VRAM)
+  var MAX_GPU_CHUNKS = 44;
+  var MAX_BAKES_PER_FRAME = 2;
+
+  function createSpritePool(container) {
+    var items = [];
+    var used = 0;
+    return {
+      begin: function () {
+        used = 0;
+      },
+      next: function (tex) {
+        var sp;
+        if (used < items.length) {
+          sp = items[used];
+          if (sp.texture !== tex) sp.texture = tex;
+        } else {
+          sp = new window.PIXI.Sprite(tex);
+          items.push(sp);
+          container.addChild(sp);
+        }
+        sp.visible = true;
+        sp.alpha = 1;
+        sp.tint = 0xffffff;
+        sp.rotation = 0;
+        sp.blendMode = 'normal';
+        sp.anchor.set(0, 0);
+        used++;
+        return sp;
+      },
+      end: function () {
+        for (var i = used; i < items.length; i++) {
+          if (items[i].visible) items[i].visible = false;
+        }
+      },
+      count: function () {
+        return used;
+      },
+      destroy: function () {
+        items.length = 0;
+        used = 0;
+      },
+    };
+  }
+
+  function makeRadialGlowCanvas(size, innerRgba, midRgba, outerRgba) {
+    var c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    var g = c.getContext('2d');
+    var r = size * 0.5;
+    var gr = g.createRadialGradient(r, r, r * 0.04, r, r, r);
+    gr.addColorStop(0, innerRgba);
+    gr.addColorStop(0.48, midRgba);
+    gr.addColorStop(1, outerRgba);
+    g.fillStyle = gr;
+    g.fillRect(0, 0, size, size);
+    return c;
+  }
+
+  function makeSoftEllipseCanvas(w, h, rgba) {
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var g = c.getContext('2d');
+    var rx = w * 0.48, ry = h * 0.46;
+    var gr = g.createRadialGradient(w * 0.5, h * 0.5, rx * 0.15, w * 0.5, h * 0.5, rx);
+    gr.addColorStop(0, rgba);
+    gr.addColorStop(0.72, rgba);
+    gr.addColorStop(1, 'rgba(20, 18, 14, 0)');
+    g.save();
+    g.translate(w * 0.5, h * 0.5);
+    g.scale(1, ry / rx);
+    g.fillStyle = gr;
+    g.beginPath();
+    g.arc(0, 0, rx, 0, Math.PI * 2);
+    g.fill();
+    g.restore();
+    return c;
+  }
+
+  // Hand-inked wooden threshold doorway + weathered stone stoop (replaces flat MS Paint orange rectangle!)
+  function makeInkedDoorCanvas(active) {
+    var w = 96, h = 48;
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var g = c.getContext('2d');
+    // Outer stone threshold stoop
+    g.fillStyle = active ? '#dfd1b4' : '#c7b89c';
+    g.strokeStyle = '#382719';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.roundRect(4, 14, w - 8, h - 18, 7);
+    g.fill();
+    g.stroke();
+    // Subtle stone joint lines
+    g.strokeStyle = 'rgba(56, 39, 25, 0.35)';
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.moveTo(w * 0.33, 16); g.lineTo(w * 0.33, h - 6);
+    g.moveTo(w * 0.67, 16); g.lineTo(w * 0.67, h - 6);
+    g.stroke();
+    // Recessed hand-inked oak door lintel / sill bar
+    var grad = g.createLinearGradient(0, 6, 0, 28);
+    if (active) {
+      grad.addColorStop(0, '#f4cb7c');
+      grad.addColorStop(1, '#c88b3d');
+    } else {
+      grad.addColorStop(0, '#b9854a');
+      grad.addColorStop(1, '#7a522a');
+    }
+    g.fillStyle = grad;
+    g.strokeStyle = active ? '#fff3cf' : '#2e1d0f';
+    g.lineWidth = 3.2;
+    g.beginPath();
+    g.roundRect(14, 6, w - 28, 22, 5);
+    g.fill();
+    g.stroke();
+    // Timber plank seams + iron latch stud
+    g.strokeStyle = 'rgba(42, 24, 10, 0.55)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(w * 0.5, 8); g.lineTo(w * 0.5, 26);
+    g.stroke();
+    g.fillStyle = active ? '#fff8df' : '#3a2a1d';
+    g.beginPath();
+    g.arc(w * 0.5 + 11, 17, 2.8, 0, Math.PI * 2);
+    g.fill();
+    return c;
+  }
+
+  function hasHardwareWebGL() {
+    try {
+      var probe = document.createElement('canvas');
+      var ctx = probe.getContext('webgl2', { failIfMajorPerformanceCaveat: true })
+        || probe.getContext('webgl', { failIfMajorPerformanceCaveat: true });
+      if (!ctx) return false;
+      var dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+      var ren = dbg ? String(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+      if (/SwiftShader|llvmpipe|Software Rasterizer|Microsoft Basic Render/i.test(ren)) return false;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function createWebGLRenderer(glCanvas, opts) {
+    if (!window.PIXI || !glCanvas) return null;
+    if (!hasHardwareWebGL()) return null;
+    opts = opts || {};
+    var state = {
+      ready: false,
+      failed: false,
+      destroyed: false,
+      contextLost: false,
+      app: null,
+      width: Math.max(1, opts.width || 640),
+      height: Math.max(1, opts.height || 480),
+      resolution: Math.min(window.devicePixelRatio || 1, 2),
+      imgTexCache: new WeakMap(),
+      atlasFrameCache: new Map(),
+      basemapFrameCache: new Map(),
+      chunkCache: new Map(), // "cx,cy" -> { key, tex, canvas }
+      chunkVersion: 0,
+      pools: null,
+      textures: null,
+      stats: {
+        backend: 'webgl2',
+        chunksCached: 0,
+        chunksDrawn: 0,
+        spritesDrawn: 0,
+        bakesThisFrame: 0,
+      },
+    };
+
+    glCanvas.addEventListener('webglcontextlost', function (e) {
+      e.preventDefault();
+      state.contextLost = true;
+    }, false);
+    glCanvas.addEventListener('webglcontextrestored', function () {
+      state.contextLost = false;
+      state.chunkCache.forEach(function (ent) {
+        try { ent.tex.destroy(true); } catch (_) {}
+      });
+      state.chunkCache.clear();
+    }, false);
+
+    function getImgTexture(img) {
+      if (!img) return null;
+      var cached = state.imgTexCache.get(img);
+      if (cached) return cached;
+      var tex = window.PIXI.Texture.from(img);
+      state.imgTexCache.set(img, tex);
+      return tex;
+    }
+
+    function getAtlasFrameTexture(cacheKey, sheetImg, rx, ry, rw, rh) {
+      var cached = state.atlasFrameCache.get(cacheKey);
+      if (cached) return cached;
+      var baseTex = getImgTexture(sheetImg);
+      if (!baseTex || !baseTex.source) return null;
+      var maxW = sheetImg.naturalWidth || sheetImg.width || baseTex.width || 1024;
+      var maxH = sheetImg.naturalHeight || sheetImg.height || baseTex.height || 1024;
+      var fx = Math.max(0, Math.min(maxW - 1, rx));
+      var fy = Math.max(0, Math.min(maxH - 1, ry));
+      var fw = Math.max(1, Math.min(maxW - fx, rw));
+      var fh = Math.max(1, Math.min(maxH - fy, rh));
+      var sub = new window.PIXI.Texture({
+        source: baseTex.source,
+        frame: new window.PIXI.Rectangle(fx, fy, fw, fh),
+      });
+      state.atlasFrameCache.set(cacheKey, sub);
+      return sub;
+    }
+
+    function getBasemapSubTexture(drawImg, imgKey, srcX, srcY, srcSize) {
+      var k = imgKey + ':' + Math.round(srcX) + ',' + Math.round(srcY) + ',' + Math.round(srcSize);
+      var cached = state.basemapFrameCache.get(k);
+      if (cached) return cached;
+      var baseTex = getImgTexture(drawImg);
+      if (!baseTex || !baseTex.source) return null;
+      var natW = drawImg.naturalWidth || drawImg.width || 512;
+      var natH = drawImg.naturalHeight || drawImg.height || 512;
+      var fx = Math.max(0, Math.min(natW - 1, srcX));
+      var fy = Math.max(0, Math.min(natH - 1, srcY));
+      var fw = Math.max(1, Math.min(natW - fx, srcSize));
+      var fh = Math.max(1, Math.min(natH - fy, srcSize));
+      var sub = new window.PIXI.Texture({
+        source: baseTex.source,
+        frame: new window.PIXI.Rectangle(fx, fy, fw, fh),
+      });
+      if (state.basemapFrameCache.size > 320) {
+        var firstKey = state.basemapFrameCache.keys().next().value;
+        var old = state.basemapFrameCache.get(firstKey);
+        state.basemapFrameCache.delete(firstKey);
+        if (old) { try { old.destroy(false); } catch (_) {} }
+      }
+      state.basemapFrameCache.set(k, sub);
+      return sub;
+    }
+
+    function getOrBakeTerrainChunk(cx, cy, bakeFn, budgetState) {
+      var key = cx + ',' + cy;
+      var hit = state.chunkCache.get(key);
+      if (hit) {
+        // LRU touch
+        state.chunkCache.delete(key);
+        state.chunkCache.set(key, hit);
+        return hit.tex;
+      }
+      if (budgetState.baked >= MAX_BAKES_PER_FRAME) return null;
+      budgetState.baked++;
+      var sz = CHUNK_TILES * CHUNK_TILE_PX;
+      var c = document.createElement('canvas');
+      c.width = sz;
+      c.height = sz;
+      var g = c.getContext('2d');
+      bakeFn(g, cx * CHUNK_TILES, cy * CHUNK_TILES, CHUNK_TILES, CHUNK_TILE_PX);
+      var tex = window.PIXI.Texture.from(c);
+      state.chunkCache.set(key, { key: key, tex: tex, canvas: c });
+      if (state.chunkCache.size > MAX_GPU_CHUNKS) {
+        var oldestKey = state.chunkCache.keys().next().value;
+        var oldest = state.chunkCache.get(oldestKey);
+        state.chunkCache.delete(oldestKey);
+        if (oldest && oldest.tex) {
+          try { oldest.tex.destroy(true); } catch (_) {}
+        }
+      }
+      return tex;
+    }
+
+    var app = new window.PIXI.Application();
+    var initPromise = app.init({
+      canvas: glCanvas,
+      width: state.width,
+      height: state.height,
+      resolution: state.resolution,
+      autoDensity: true,
+      antialias: true,
+      backgroundAlpha: 1,
+      backgroundColor: 0x2f6c7b,
+      preference: 'webgl',
+      autoStart: false,
+      powerPreference: 'high-performance',
+    }).then(function () {
+      if (state.destroyed) {
+        try { app.destroy(false); } catch (_) {}
+        return;
+      }
+      state.app = app;
+      var stage = app.stage;
+      var basemapLayer = new window.PIXI.Container();
+      var insetLayer = new window.PIXI.Container();
+      var chunkLayer = new window.PIXI.Container();
+      var shadowLayer = new window.PIXI.Container();
+      var worldLayer = new window.PIXI.Container();
+      var canopyLayer = new window.PIXI.Container();
+      var lightLayer = new window.PIXI.Container();
+      stage.addChild(basemapLayer, insetLayer, chunkLayer, shadowLayer, worldLayer, canopyLayer, lightLayer);
+
+      state.pools = {
+        basemap: createSpritePool(basemapLayer),
+        inset: createSpritePool(insetLayer),
+        chunk: createSpritePool(chunkLayer),
+        shadow: createSpritePool(shadowLayer),
+        world: createSpritePool(worldLayer),
+        canopy: createSpritePool(canopyLayer),
+        light: createSpritePool(lightLayer),
+      };
+      state.textures = {
+        shadowDark: window.PIXI.Texture.from(makeSoftEllipseCanvas(64, 64, 'rgba(20, 18, 14, 0.30)')),
+        shadowGreen: window.PIXI.Texture.from(makeSoftEllipseCanvas(64, 64, 'rgba(18, 32, 16, 0.24)')),
+        mossBed: window.PIXI.Texture.from(makeSoftEllipseCanvas(64, 64, 'rgba(34, 56, 22, 0.34)')),
+        doorIdle: window.PIXI.Texture.from(makeInkedDoorCanvas(false)),
+        doorActive: window.PIXI.Texture.from(makeInkedDoorCanvas(true)),
+        warmGlow: window.PIXI.Texture.from(makeRadialGlowCanvas(
+          128,
+          'rgba(255, 212, 128, 0.55)',
+          'rgba(255, 188, 92, 0.18)',
+          'rgba(255, 168, 72, 0)'
+        )),
+        coalClearing: window.PIXI.Texture.from(makeRadialGlowCanvas(
+          128,
+          'rgba(62, 56, 52, 0.72)',
+          'rgba(132, 122, 104, 0.42)',
+          'rgba(132, 122, 104, 0)'
+        )),
+        earthClearing: window.PIXI.Texture.from(makeRadialGlowCanvas(
+          128,
+          'rgba(176, 152, 114, 0.64)',
+          'rgba(168, 154, 124, 0.28)',
+          'rgba(168, 154, 124, 0)'
+        )),
+        white: window.PIXI.Texture.WHITE,
+      };
+      state.ready = true;
+    }).catch(function (err) {
+      state.failed = true;
+      if (window.console && console.warn) {
+        console.warn('[Island5mWebGL] WebGL init failed, falling back to Canvas 2D:', err);
+      }
+    });
+
+    return {
+      isReady: function () { return state.ready && !state.failed && !state.destroyed && !state.contextLost; },
+      initPromise: initPromise,
+      resize: function (w, h, dpr) {
+        state.width = Math.max(1, Math.round(w));
+        state.height = Math.max(1, Math.round(h));
+        state.resolution = Math.min(dpr || window.devicePixelRatio || 1, 2);
+        if (state.app && state.app.renderer && !state.destroyed) {
+          state.app.renderer.resolution = state.resolution;
+          state.app.renderer.resize(state.width, state.height);
+        }
+      },
+      invalidateChunks: function () {
+        state.chunkCache.forEach(function (ent) {
+          try { ent.tex.destroy(true); } catch (_) {}
+        });
+        state.chunkCache.clear();
+      },
+      getStats: function () { return state.stats; },
+      beginFrame: function () {
+        if (!state.pools) return;
+        state.pools.basemap.begin();
+        state.pools.inset.begin();
+        state.pools.chunk.begin();
+        state.pools.shadow.begin();
+        state.pools.world.begin();
+        state.pools.canopy.begin();
+        state.pools.light.begin();
+        state.stats.chunksDrawn = 0;
+        state.stats.bakesThisFrame = 0;
+      },
+      addBasemapTile: function (drawImg, imgKey, srcX, srcY, srcSize, dstX, dstY, dstSz) {
+        var tex = getBasemapSubTexture(drawImg, imgKey, srcX, srcY, srcSize);
+        if (!tex) return;
+        var sp = state.pools.basemap.next(tex);
+        sp.position.set(dstX - 0.35, dstY - 0.35);
+        sp.width = dstSz + 0.75;
+        sp.height = dstSz + 0.75;
+      },
+      addTownInset: function (featheredCanvas, x, y, w, h, alpha) {
+        var tex = getImgTexture(featheredCanvas);
+        if (!tex) return;
+        var sp = state.pools.inset.next(tex);
+        sp.position.set(x, y);
+        sp.width = w;
+        sp.height = h;
+        sp.alpha = alpha;
+      },
+      drawMicroTerrainChunks: function (cam, viewW, viewH, tx0, ty0, tx1, ty1, alpha, bakeFn) {
+        var s = cam.tilePx;
+        var cx0 = Math.floor(tx0 / CHUNK_TILES), cy0 = Math.floor(ty0 / CHUNK_TILES);
+        var cx1 = Math.floor(tx1 / CHUNK_TILES), cy1 = Math.floor(ty1 / CHUNK_TILES);
+        var budget = { baked: 0 };
+        var drawn = 0;
+        for (var cy = cy0; cy <= cy1; cy++) {
+          for (var cx = cx0; cx <= cx1; cx++) {
+            var tex = getOrBakeTerrainChunk(cx, cy, bakeFn, budget);
+            if (!tex) continue;
+            var sp = state.pools.chunk.next(tex);
+            var sx = (cx * CHUNK_TILES - cam.x) * s + viewW * 0.5;
+            var sy = (cy * CHUNK_TILES - cam.y) * s + viewH * 0.5;
+            var sz = CHUNK_TILES * s;
+            sp.position.set(sx - 0.3, sy - 0.3);
+            sp.width = sz + 0.6;
+            sp.height = sz + 0.6;
+            sp.alpha = alpha;
+            drawn++;
+          }
+        }
+        state.stats.chunksDrawn = drawn;
+        state.stats.chunksCached = state.chunkCache.size;
+        state.stats.bakesThisFrame = budget.baked;
+      },
+      addShadow: function (kind, cx, cy, w, h, rot, alpha) {
+        var tex = kind === 'moss' ? state.textures.mossBed : (kind === 'green' ? state.textures.shadowGreen : state.textures.shadowDark);
+        var sp = state.pools.shadow.next(tex);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = w;
+        sp.height = h;
+        sp.rotation = rot || 0;
+        sp.alpha = alpha !== undefined ? alpha : 1;
+      },
+      addSiteClearing: function (isCoal, cx, cy, diam) {
+        var tex = isCoal ? state.textures.coalClearing : state.textures.earthClearing;
+        var sp = state.pools.shadow.next(tex);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = diam;
+        sp.height = diam;
+      },
+      addWorldImg: function (img, cx, cy, w, h, rot, alpha) {
+        var tex = getImgTexture(img);
+        if (!tex) return;
+        var sp = state.pools.world.next(tex);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = w;
+        sp.height = h;
+        sp.rotation = rot || 0;
+        sp.alpha = alpha !== undefined ? alpha : 1;
+      },
+      addWorldAtlasSprite: function (cacheKey, sheetImg, rec, cx, cy, w, h, rot, alpha) {
+        var tex = getAtlasFrameTexture(cacheKey, sheetImg, rec.x, rec.y, rec.w, rec.h);
+        if (!tex) return;
+        var sp = state.pools.world.next(tex);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = w;
+        sp.height = h;
+        sp.rotation = rot || 0;
+        sp.alpha = alpha !== undefined ? alpha : 1;
+      },
+      addInkedDoor: function (cx, cy, doorW, doorH, rot, isActive, hasWarmGlow) {
+        if (hasWarmGlow) {
+          var glow = state.pools.world.next(state.textures.warmGlow);
+          glow.anchor.set(0.5, 0.5);
+          glow.position.set(cx, cy);
+          glow.width = doorW * (isActive ? 2.5 : 1.75);
+          glow.height = doorW * (isActive ? 2.5 : 1.75);
+          glow.alpha = isActive ? 0.72 : 0.34;
+          glow.blendMode = 'add';
+        }
+        var sp = state.pools.world.next(isActive ? state.textures.doorActive : state.textures.doorIdle);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = doorW;
+        sp.height = doorH;
+        sp.rotation = rot || 0;
+      },
+      addCanopyImg: function (img, cx, cy, w, h, rot, alpha) {
+        var tex = getImgTexture(img);
+        if (!tex) return;
+        var sp = state.pools.canopy.next(tex);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = w;
+        sp.height = h;
+        sp.rotation = rot || 0;
+        sp.alpha = alpha !== undefined ? alpha : 1;
+      },
+      addLightTint: function (tintHex, alpha, viewW, viewH) {
+        var sp = state.pools.light.next(state.textures.white);
+        sp.position.set(0, 0);
+        sp.width = viewW;
+        sp.height = viewH;
+        sp.tint = tintHex;
+        sp.alpha = alpha;
+      },
+      addAdditiveGlow: function (cx, cy, radius, alpha) {
+        var sp = state.pools.light.next(state.textures.warmGlow);
+        sp.anchor.set(0.5, 0.5);
+        sp.position.set(cx, cy);
+        sp.width = radius * 2;
+        sp.height = radius * 2;
+        sp.alpha = alpha !== undefined ? alpha : 0.6;
+        sp.blendMode = 'add';
+      },
+      endFrame: function () {
+        if (!state.pools || !state.app || !state.app.renderer) return;
+        state.pools.basemap.end();
+        state.pools.inset.end();
+        state.pools.chunk.end();
+        state.pools.shadow.end();
+        state.pools.world.end();
+        state.pools.canopy.end();
+        state.pools.light.end();
+        state.stats.spritesDrawn =
+          state.pools.basemap.count() +
+          state.pools.inset.count() +
+          state.pools.chunk.count() +
+          state.pools.shadow.count() +
+          state.pools.world.count() +
+          state.pools.canopy.count() +
+          state.pools.light.count();
+        state.app.renderer.render(state.app.stage);
+      },
+      destroy: function () {
+        state.destroyed = true;
+        state.ready = false;
+        state.chunkCache.forEach(function (ent) {
+          try { ent.tex.destroy(true); } catch (_) {}
+        });
+        state.chunkCache.clear();
+        state.atlasFrameCache.forEach(function (t) {
+          try { t.destroy(false); } catch (_) {}
+        });
+        state.atlasFrameCache.clear();
+        state.basemapFrameCache.forEach(function (t) {
+          try { t.destroy(false); } catch (_) {}
+        });
+        state.basemapFrameCache.clear();
+        if (state.app) {
+          try { state.app.destroy(false); } catch (_) {}
+          state.app = null;
+        }
+      },
+    };
+  }
+
+  window.Island5mWebGL = {
+    CHUNK_TILES: CHUNK_TILES,
+    CHUNK_TILE_PX: CHUNK_TILE_PX,
+    create: createWebGLRenderer,
+  };
+})();
