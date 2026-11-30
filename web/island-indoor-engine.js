@@ -60,11 +60,41 @@
   }
 
   var sharedCobbleImg = null;
+  var PROP_SPRITES = {};
   (function loadSharedTextures() {
     var img = new Image();
     img.onload = function () { sharedCobbleImg = img; };
     img.src = '/maps/tiles5m/cobble.webp';
+
+    var names = [
+      'bed', 'cabinet', 'chest', 'rug_red', 'table', 'hearth',
+      'stool', 'barrel', 'crate', 'stairs', 'forge', 'anvil',
+      'trough', 'pillar', 'altar'
+    ];
+    names.forEach(function (nm) {
+      var sp = new Image();
+      sp.onload = function () { PROP_SPRITES[nm] = sp; };
+      sp.src = '/maps/indoor_props/' + nm + '.webp?v=20261130r47';
+    });
   })();
+
+  function drawSpriteBox(ctx, img, px, py, pw, ph, rotRad, padPx, withShadow) {
+    var cx = px + pw * 0.5, cy = py + ph * 0.5;
+    var rotated90 = Math.abs(Math.abs(rotRad) - Math.PI * 0.5) < 0.05;
+    var dw = Math.max(4, (rotated90 ? ph : pw) - padPx * 2);
+    var dh = Math.max(4, (rotated90 ? pw : ph) - padPx * 2);
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (rotRad) ctx.rotate(rotRad);
+    if (withShadow) {
+      ctx.shadowColor = 'rgba(18, 11, 5, 0.36)';
+      ctx.shadowBlur = Math.max(4, Math.min(pw, ph) * 0.14);
+      ctx.shadowOffsetX = Math.max(2, Math.min(pw, ph) * 0.05);
+      ctx.shadowOffsetY = Math.max(3, Math.min(pw, ph) * 0.08);
+    }
+    ctx.drawImage(img, -dw * 0.5, -dh * 0.5, dw, dh);
+    ctx.restore();
+  }
 
   /* ═══ 1m×1m 室內空間建構器：地板格 ＋ 牆門結構 ＋ 地上物件列表（props） ═══ */
   function createRoom(w, h, baseFloor, wallKind) {
@@ -659,7 +689,7 @@
     ctx.restore();
   }
 
-  /* ═══ 3) 地上物件層（完整跨格手繪水彩物件：床 2 格、櫃子 2 格、長桌、吧台、織毯、壁爐等） ═══ */
+  /* ═══ 3) 地上物件層（手繪水彩 RGBA 地上物精靈，附方向旋轉與柔和落地陰影） ═══ */
   function drawFloorProp(ctx, prop, w2s, s, now) {
     var tl = w2s(prop.x, prop.y);
     var px = tl[0], py = tl[1];
@@ -668,11 +698,17 @@
     ctx.save();
 
     if (k === 'rug') {
+      var rugImg = PROP_SPRITES.rug_red;
+      if (rugImg && prop.color === 'red') {
+        var rRot = ph > pw * 1.15 ? (Math.PI * 0.5) : 0;
+        drawSpriteBox(ctx, rugImg, px, py, pw, ph, rRot, s * 0.02, false);
+        ctx.restore();
+        return;
+      }
       var pad = s * 0.08;
       var rx = px + pad, ry = py + pad, rw = pw - pad * 2, rh = ph - pad * 2;
       var col = prop.color === 'red' ? '#9c3e32' : (prop.color === 'sage' ? '#51735a' : '#b8823c');
       var trim = prop.color === 'red' ? '#e3b86b' : (prop.color === 'sage' ? '#d4ca96' : '#7a4b22');
-      // Subtle tassel fringe on short ends
       ctx.strokeStyle = '#d9ccb2';
       ctx.lineWidth = Math.max(1, s * 0.03);
       if (rw >= rh) {
@@ -699,127 +735,37 @@
       ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
     } else if (k === 'bed') {
-      // 完整 2 格（1m×2m）實木手繪床：外木框、床頭板、澎軟白枕、折邊棉被、接地陰影
+      var bedImg = PROP_SPRITES.bed;
+      if (bedImg) {
+        var bedRot = prop.dir === 'N' ? Math.PI : (prop.dir === 'E' ? -Math.PI * 0.5 : (prop.dir === 'W' ? Math.PI * 0.5 : 0));
+        drawSpriteBox(ctx, bedImg, px, py, pw, ph, bedRot, s * 0.03, true);
+        ctx.restore();
+        return;
+      }
       var padX = s * 0.09, padY = s * 0.06;
       var bx = px + padX, by = py + padY, bw = pw - padX * 2, bh = ph - padY * 2;
-      // 接地陰影
       ctx.fillStyle = 'rgba(18, 12, 6, 0.30)';
       ctx.beginPath(); ctx.roundRect(bx + s * 0.07, by + s * 0.08, bw, bh, Math.max(3, s * 0.08)); ctx.fill();
-      // 橡木床框
       ctx.fillStyle = '#6f4522';
       ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, Math.max(3, s * 0.07)); ctx.fill();
-      // 床墊內裡
-      var mIn = s * 0.08;
-      var mx = bx + mIn, my = by + mIn, mw = bw - mIn * 2, mh = bh - mIn * 2;
-      ctx.fillStyle = '#efe6d4';
-      ctx.fillRect(mx, my, mw, mh);
-
-      var headAtSouth = (prop.dir === 'N');
-      var hbH = s * 0.16;
-      if (!headAtSouth) {
-        // 床頭在北
-        ctx.fillStyle = '#533015';
-        ctx.fillRect(bx, by, bw, hbH);
-        // 枕頭
-        var pilX = mx + s * 0.07, pilY = my + s * 0.12, pilW = mw - s * 0.14, pilH = s * 0.34;
-        ctx.fillStyle = '#fcf8ef';
-        ctx.beginPath(); ctx.roundRect(pilX, pilY, pilW, pilH, Math.max(3, s * 0.09)); ctx.fill();
-        ctx.strokeStyle = '#8b7b66'; ctx.lineWidth = 1; ctx.stroke();
-        // 棉被（佔下 62% 跨兩格）＋ 翻領折邊
-        var qY = my + mh * 0.34;
-        ctx.fillStyle = '#c88a5b';
-        ctx.fillRect(mx, qY, mw, my + mh - qY);
-        ctx.fillStyle = '#e4c7a4';
-        ctx.fillRect(mx, qY, mw, s * 0.15);
-        ctx.strokeStyle = '#7e4e2a'; ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        ctx.moveTo(mx, qY); ctx.lineTo(mx + mw, qY);
-        ctx.moveTo(mx, qY + s * 0.15); ctx.lineTo(mx + mw, qY + s * 0.15);
-        ctx.stroke();
-        // 被面縫線
-        ctx.strokeStyle = 'rgba(90, 50, 24, 0.32)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(mx + mw * 0.33, qY + s * 0.18); ctx.lineTo(mx + mw * 0.33, my + mh - s * 0.06);
-        ctx.moveTo(mx + mw * 0.67, qY + s * 0.18); ctx.lineTo(mx + mw * 0.67, my + mh - s * 0.06);
-        ctx.stroke();
-      } else {
-        // 床頭在南（南側客房靠南牆）
-        ctx.fillStyle = '#533015';
-        ctx.fillRect(bx, by + bh - hbH, bw, hbH);
-        var pilX2 = mx + s * 0.07, pilW2 = mw - s * 0.14, pilH2 = s * 0.34;
-        var pilY2 = my + mh - s * 0.12 - pilH2;
-        ctx.fillStyle = '#fcf8ef';
-        ctx.beginPath(); ctx.roundRect(pilX2, pilY2, pilW2, pilH2, Math.max(3, s * 0.09)); ctx.fill();
-        ctx.strokeStyle = '#8b7b66'; ctx.lineWidth = 1; ctx.stroke();
-        var qH2 = mh * 0.64;
-        ctx.fillStyle = '#c88a5b';
-        ctx.fillRect(mx, my, mw, qH2);
-        ctx.fillStyle = '#e4c7a4';
-        ctx.fillRect(mx, my + qH2 - s * 0.15, mw, s * 0.15);
-        ctx.strokeStyle = '#7e4e2a'; ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        ctx.moveTo(mx, my + qH2); ctx.lineTo(mx + mw, my + qH2);
-        ctx.moveTo(mx, my + qH2 - s * 0.15); ctx.lineTo(mx + mw, my + qH2 - s * 0.15);
-        ctx.stroke();
-      }
-      // 手繪鋼筆外框
-      ctx.strokeStyle = '#2f1a0a'; ctx.lineWidth = Math.max(1.5, s * 0.042);
-      ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, Math.max(3, s * 0.07)); ctx.stroke();
     } else if (k === 'cabinet' || k === 'chest') {
-      // 完整 2 格（2m×1m 或 1m×2m）實木大櫃／銅鎖厚木箱（完整落地地上物）
-      var cPad = s * 0.10;
-      var cx = px + cPad, cy = py + cPad, cw = pw - cPad * 2, ch = ph - cPad * 2;
-      ctx.fillStyle = 'rgba(18, 12, 6, 0.30)';
-      ctx.beginPath(); ctx.roundRect(cx + s * 0.07, cy + s * 0.08, cw, ch, Math.max(2, s * 0.06)); ctx.fill();
-      ctx.fillStyle = k === 'chest' ? '#7b4b24' : '#6c4422';
-      ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, Math.max(2, s * 0.06)); ctx.fill();
-      // 頂面木板光澤與拼接木紋
-      var inP = s * 0.08;
-      ctx.fillStyle = k === 'chest' ? '#956032' : '#855830';
-      ctx.fillRect(cx + inP, cy + inP, cw - inP * 2, ch - inP * 2);
-      if (k === 'chest') {
-        // 雙鐵箍＋中央黃銅鎖扣
-        ctx.fillStyle = '#43484c';
-        if (cw >= ch) {
-          ctx.fillRect(cx + cw * 0.22, cy, s * 0.10, ch);
-          ctx.fillRect(cx + cw * 0.78 - s * 0.10, cy, s * 0.10, ch);
-          ctx.fillStyle = '#e3b44d';
-          ctx.fillRect(cx + cw * 0.5 - s * 0.09, cy + ch * 0.5 - s * 0.08, s * 0.18, s * 0.16);
-        } else {
-          ctx.fillRect(cx, cy + ch * 0.22, cw, s * 0.10);
-          ctx.fillRect(cx, cy + ch * 0.78 - s * 0.10, cw, s * 0.10);
-          ctx.fillStyle = '#e3b44d';
-          ctx.fillRect(cx + cw * 0.5 - s * 0.08, cy + ch * 0.5 - s * 0.09, s * 0.16, s * 0.18);
+      var cImg = k === 'chest' ? PROP_SPRITES.chest : PROP_SPRITES.cabinet;
+      if (cImg) {
+        var cRot = 0;
+        if (ph > pw * 1.1) {
+          cRot = prop.dir === 'E' ? -Math.PI * 0.5 : Math.PI * 0.5;
+        } else if (prop.dir === 'N') {
+          cRot = Math.PI;
         }
-      } else {
-        // 雙門實木衣櫥／陳列櫃頂面線條＋對開門縫與黃銅把
-        ctx.strokeStyle = '#3b220e'; ctx.lineWidth = Math.max(1.1, s * 0.032);
-        if (cw >= ch) {
-          ctx.beginPath(); ctx.moveTo(cx + cw * 0.5, cy + inP); ctx.lineTo(cx + cw * 0.5, cy + ch - inP); ctx.stroke();
-          // 頂端陳列器物微景（陶瓶／書卷）
-          ctx.fillStyle = '#a44835'; ctx.fillRect(cx + cw * 0.16, cy + ch * 0.28, cw * 0.14, ch * 0.42);
-          ctx.fillStyle = '#4f7a58'; ctx.fillRect(cx + cw * 0.62, cy + ch * 0.26, cw * 0.16, ch * 0.46);
-          ctx.fillStyle = '#dfb050';
-          ctx.beginPath();
-          ctx.arc(cx + cw * 0.45, cy + ch - s * 0.09, Math.max(2, s * 0.055), 0, Math.PI * 2);
-          ctx.arc(cx + cw * 0.55, cy + ch - s * 0.09, Math.max(2, s * 0.055), 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.beginPath(); ctx.moveTo(cx + inP, cy + ch * 0.5); ctx.lineTo(cx + cw - inP, cy + ch * 0.5); ctx.stroke();
-          ctx.fillStyle = '#a44835'; ctx.fillRect(cx + cw * 0.28, cy + ch * 0.16, cw * 0.44, ch * 0.14);
-          ctx.fillStyle = '#4f7a58'; ctx.fillRect(cx + cw * 0.26, cy + ch * 0.64, cw * 0.46, ch * 0.16);
-          ctx.fillStyle = '#dfb050';
-          ctx.beginPath();
-          ctx.arc(cx + s * 0.09, cy + ch * 0.45, Math.max(2, s * 0.055), 0, Math.PI * 2);
-          ctx.arc(cx + s * 0.09, cy + ch * 0.55, Math.max(2, s * 0.055), 0, Math.PI * 2);
-          ctx.fill();
-        }
+        drawSpriteBox(ctx, cImg, px, py, pw, ph, cRot, s * 0.04, true);
+        ctx.restore();
+        return;
       }
-      ctx.strokeStyle = '#2d1a0b'; ctx.lineWidth = Math.max(1.5, s * 0.042);
-      ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, Math.max(2, s * 0.06)); ctx.stroke();
+      var cPad = s * 0.10;
+      ctx.fillStyle = '#7b4b24';
+      ctx.fillRect(px + cPad, py + cPad, pw - cPad * 2, ph - cPad * 2);
     } else if (k === 'bar_l') {
-      // 完整一體成型 ㄇ 型橡木大吧台（零段差接縫、落地陰影與錫杯）
+      // 完整一體成型 ㄇ 型橡木大吧台（手繪木紋＋落地陰影＋錫杯）
       var bp = s * 0.06, barT = s - bp * 2;
       ctx.save();
       ctx.beginPath();
@@ -832,120 +778,145 @@
       ctx.lineTo(px + pw - bp - barT, py + bp + barT);
       ctx.lineTo(px + bp, py + bp + barT);
       ctx.closePath();
-      ctx.save(); ctx.translate(s * 0.06, s * 0.08); ctx.fillStyle = 'rgba(18, 12, 6, 0.28)'; ctx.fill(); ctx.restore();
-      ctx.fillStyle = '#7a4a24'; ctx.fill();
-      ctx.strokeStyle = '#331d0d'; ctx.lineWidth = Math.max(1.5, s * 0.042); ctx.stroke();
-      // 吧台錫杯點綴
+      ctx.save(); ctx.translate(s * 0.06, s * 0.08); ctx.fillStyle = 'rgba(18, 12, 6, 0.30)'; ctx.fill(); ctx.restore();
+      ctx.fillStyle = '#8b572d'; ctx.fill();
+      ctx.save();
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(54, 28, 12, 0.28)';
+      ctx.lineWidth = Math.max(0.9, s * 0.022);
+      for (var wy = py + bp + s * 0.22; wy < py + ph; wy += s * 0.28) {
+        ctx.beginPath(); ctx.moveTo(px, wy); ctx.lineTo(px + pw, wy); ctx.stroke();
+      }
+      ctx.restore();
+      ctx.strokeStyle = '#331d0d'; ctx.lineWidth = Math.max(1.6, s * 0.044); ctx.stroke();
       [[0.5, 0.5], [1.5, 0.5], [2.5, 1.5], [2.5, 2.5], [2.5, 3.5], [1.5, 4.5]].forEach(function (mp) {
-        ctx.fillStyle = '#c8cbcd';
-        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.10, 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#3c4044'; ctx.lineWidth = 0.9; ctx.stroke();
+        ctx.fillStyle = '#d4d8da';
+        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.11, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#3c4044'; ctx.lineWidth = 1.0; ctx.stroke();
+        ctx.fillStyle = '#9c5c26';
+        ctx.beginPath(); ctx.arc(px + mp[0] * s, py + mp[1] * s, s * 0.07, 0, Math.PI * 2); ctx.fill();
       });
       ctx.restore();
-    } else if (k === 'table' || k === 'counter') {
-      var tp = k === 'counter' ? s * 0.06 : s * 0.09;
-      var tx0 = px + tp, ty0 = py + tp, tw = pw - tp * 2, th = ph - tp * 2;
+    } else if (k === 'table') {
+      var tblImg = PROP_SPRITES.table;
+      if (tblImg) {
+        var tRot = ph > pw * 1.1 ? (Math.PI * 0.5) : 0;
+        drawSpriteBox(ctx, tblImg, px, py, pw, ph, tRot, s * 0.04, true);
+        ctx.restore();
+        return;
+      }
+      var tp = s * 0.09;
+      ctx.fillStyle = '#9c6738';
+      ctx.fillRect(px + tp, py + tp, pw - tp * 2, ph - tp * 2);
+    } else if (k === 'counter') {
+      var tp2 = s * 0.06;
+      var tx0 = px + tp2, ty0 = py + tp2, tw = pw - tp2 * 2, th = ph - tp2 * 2;
       ctx.fillStyle = 'rgba(18, 12, 6, 0.28)';
       ctx.fillRect(tx0 + s * 0.06, ty0 + s * 0.08, tw, th);
-      ctx.fillStyle = k === 'counter' ? '#7a4a24' : '#9c6738';
+      ctx.fillStyle = '#86532a';
       ctx.fillRect(tx0, ty0, tw, th);
-      ctx.strokeStyle = '#331d0d'; ctx.lineWidth = Math.max(1.4, s * 0.04);
-      ctx.strokeRect(tx0, ty0, tw, th);
-      if (k === 'table' && tw >= th) {
-        // 餐盤與酒杯
-        [0.30, 0.70].forEach(function (rx) {
-          ctx.fillStyle = '#ebe1cd';
-          ctx.beginPath(); ctx.arc(tx0 + tw * rx, ty0 + th * 0.5, Math.min(tw, th) * 0.17, 0, Math.PI * 2); ctx.fill();
-          ctx.strokeStyle = '#6f5d47'; ctx.lineWidth = 0.9; ctx.stroke();
-        });
-      } else if (k === 'counter') {
-        var mugs = Math.max(1, Math.floor(Math.max(prop.w, prop.h)));
-        for (var mi = 0; mi < mugs; mi++) {
-          var mxp = prop.w >= prop.h ? (tx0 + ((mi + 0.5) / mugs) * tw) : (tx0 + tw * 0.65);
-          var myp = prop.w >= prop.h ? (ty0 + th * 0.5) : (ty0 + ((mi + 0.5) / mugs) * th);
-          ctx.fillStyle = '#c8cbcd';
-          ctx.beginPath(); ctx.arc(mxp, myp, s * 0.10, 0, Math.PI * 2); ctx.fill();
-          ctx.strokeStyle = '#3c4044'; ctx.lineWidth = 0.9; ctx.stroke();
-        }
+      ctx.strokeStyle = 'rgba(54, 28, 12, 0.30)'; ctx.lineWidth = 1;
+      for (var cy2 = ty0 + th * 0.33; cy2 < ty0 + th - 2; cy2 += th * 0.33) {
+        ctx.beginPath(); ctx.moveTo(tx0, cy2); ctx.lineTo(tx0 + tw, cy2); ctx.stroke();
       }
+      ctx.strokeStyle = '#331d0d'; ctx.lineWidth = Math.max(1.5, s * 0.04);
+      ctx.strokeRect(tx0, ty0, tw, th);
     } else if (k === 'hearth' || k === 'hearth_cold' || k === 'forge') {
-      ctx.fillStyle = 'rgba(18, 12, 6, 0.30)';
-      ctx.fillRect(px + s * 0.06, py + s * 0.08, pw - s * 0.08, ph - s * 0.08);
-      ctx.fillStyle = '#5c554d';
-      ctx.fillRect(px + s * 0.04, py + s * 0.04, pw - s * 0.08, ph - s * 0.08);
-      ctx.strokeStyle = '#26201a'; ctx.lineWidth = Math.max(1.5, s * 0.045);
-      ctx.strokeRect(px + s * 0.04, py + s * 0.04, pw - s * 0.08, ph - s * 0.08);
+      var hImg = k === 'forge' ? PROP_SPRITES.forge : PROP_SPRITES.hearth;
+      if (hImg) {
+        drawSpriteBox(ctx, hImg, px, py, pw, ph, 0, s * 0.01, true);
+      } else {
+        ctx.fillStyle = '#5c554d';
+        ctx.fillRect(px + s * 0.04, py + s * 0.04, pw - s * 0.08, ph - s * 0.08);
+      }
       if (k !== 'hearth_cold') {
-        var pulse = 0.88 + 0.12 * Math.sin(now * 0.008 + prop.x * 2.1);
-        var fcx = px + pw * 0.5, fcy = py + ph * 0.58;
-        var grd = ctx.createRadialGradient(fcx, fcy, s * 0.08, fcx, fcy, Math.max(pw, ph) * 0.85);
-        grd.addColorStop(0, 'rgba(255, 228, 126, ' + (0.95 * pulse) + ')');
-        grd.addColorStop(0.42, 'rgba(232, 108, 36, ' + (0.72 * pulse) + ')');
+        var pulse = 0.85 + 0.15 * Math.sin(now * 0.008 + prop.x * 2.1);
+        var fcx = px + pw * 0.5, fcy = py + ph * 0.56;
+        var grd = ctx.createRadialGradient(fcx, fcy, s * 0.06, fcx, fcy, Math.max(pw, ph) * 0.88);
+        grd.addColorStop(0, 'rgba(255, 218, 108, ' + (0.42 * pulse) + ')');
+        grd.addColorStop(0.5, 'rgba(232, 108, 36, ' + (0.24 * pulse) + ')');
         grd.addColorStop(1, 'rgba(232, 108, 36, 0)');
         ctx.fillStyle = grd;
-        ctx.beginPath(); ctx.arc(fcx, fcy, Math.max(pw, ph) * 0.85, 0, Math.PI * 2); ctx.fill();
-      } else {
-        ctx.fillStyle = '#2b2621';
-        ctx.fillRect(px + pw * 0.2, py + ph * 0.25, pw * 0.6, ph * 0.5);
+        ctx.beginPath(); ctx.arc(fcx, fcy, Math.max(pw, ph) * 0.88, 0, Math.PI * 2); ctx.fill();
+      } else if (hImg) {
+        // Dim cold hearth
+        ctx.fillStyle = 'rgba(28, 25, 22, 0.58)';
+        ctx.fillRect(px + pw * 0.16, py + ph * 0.20, pw * 0.68, ph * 0.60);
       }
     } else if (k === 'stairs_up' || k === 'stairs_dn') {
+      var stImg = PROP_SPRITES.stairs;
+      if (stImg) {
+        drawSpriteBox(ctx, stImg, px, py, pw, ph, k === 'stairs_dn' ? Math.PI : 0, s * 0.02, false);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#8b623b';
       ctx.fillRect(px + s * 0.04, py + s * 0.04, pw - s * 0.08, ph - s * 0.08);
-      ctx.strokeStyle = '#332011'; ctx.lineWidth = Math.max(1.2, s * 0.036);
-      var steps = Math.max(5, Math.round(prop.h * 4));
-      for (var si = 1; si < steps; si++) {
-        var sy = py + (si / steps) * ph;
-        ctx.beginPath(); ctx.moveTo(px + s * 0.06, sy); ctx.lineTo(px + pw - s * 0.06, sy); ctx.stroke();
-      }
-      ctx.strokeRect(px + s * 0.04, py + s * 0.04, pw - s * 0.08, ph - s * 0.08);
     } else if (k === 'stool') {
-      ctx.fillStyle = 'rgba(20,14,8,0.24)';
-      ctx.beginPath(); ctx.arc(px + s * 0.54, py + s * 0.56, s * 0.22, 0, Math.PI * 2); ctx.fill();
+      var stoImg = PROP_SPRITES.stool;
+      if (stoImg) {
+        drawSpriteBox(ctx, stoImg, px, py, pw, ph, 0, s * 0.22, true);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#9c6838';
       ctx.beginPath(); ctx.arc(px + s * 0.5, py + s * 0.5, s * 0.22, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#38210f'; ctx.lineWidth = Math.max(1, s * 0.035); ctx.stroke();
     } else if (k === 'barrel') {
-      ctx.fillStyle = 'rgba(20,14,8,0.28)';
-      ctx.beginPath(); ctx.arc(px + s * 0.54, py + s * 0.56, s * 0.34, 0, Math.PI * 2); ctx.fill();
+      var barImg = PROP_SPRITES.barrel;
+      if (barImg) {
+        drawSpriteBox(ctx, barImg, px, py, pw, ph, 0, s * 0.12, true);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#8b582c';
       ctx.beginPath(); ctx.arc(px + s * 0.5, py + s * 0.5, s * 0.34, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#2f1c0d'; ctx.lineWidth = Math.max(1.3, s * 0.04); ctx.stroke();
-      ctx.strokeStyle = '#4c4f52'; ctx.lineWidth = Math.max(1, s * 0.03);
-      ctx.beginPath(); ctx.arc(px + s * 0.5, py + s * 0.5, s * 0.25, 0, Math.PI * 2); ctx.stroke();
     } else if (k === 'crate') {
-      ctx.fillStyle = 'rgba(20,14,8,0.26)';
-      ctx.fillRect(px + s * 0.18, py + s * 0.20, s * 0.72, s * 0.72);
+      var crImg = PROP_SPRITES.crate;
+      if (crImg) {
+        drawSpriteBox(ctx, crImg, px, py, pw, ph, 0, s * 0.10, true);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#a27242';
       ctx.fillRect(px + s * 0.14, py + s * 0.14, s * 0.72, s * 0.72);
-      ctx.strokeStyle = '#3b2410'; ctx.lineWidth = Math.max(1.2, s * 0.04);
-      ctx.strokeRect(px + s * 0.14, py + s * 0.14, s * 0.72, s * 0.72);
-      ctx.beginPath(); ctx.moveTo(px + s * 0.14, py + s * 0.14); ctx.lineTo(px + s * 0.86, py + s * 0.86); ctx.stroke();
     } else if (k === 'anvil') {
-      ctx.fillStyle = '#7e5531';
-      ctx.beginPath(); ctx.arc(px + s * 0.5, py + s * 0.52, s * 0.36, 0, Math.PI * 2); ctx.fill();
+      var anImg = PROP_SPRITES.anvil;
+      if (anImg) {
+        drawSpriteBox(ctx, anImg, px, py, pw, ph, 0, s * 0.06, true);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#494e54';
       ctx.fillRect(px + s * 0.22, py + s * 0.34, s * 0.56, s * 0.32);
-      ctx.strokeStyle = '#1b1d20'; ctx.lineWidth = Math.max(1.2, s * 0.04);
-      ctx.strokeRect(px + s * 0.22, py + s * 0.34, s * 0.56, s * 0.32);
     } else if (k === 'trough') {
-      ctx.fillStyle = '#5e452e';
-      ctx.fillRect(px + s * 0.12, py + s * 0.08, pw - s * 0.24, ph - s * 0.16);
+      var trImg = PROP_SPRITES.trough;
+      if (trImg) {
+        drawSpriteBox(ctx, trImg, px, py, pw, ph, 0, s * 0.05, true);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#6d98a8';
-      ctx.fillRect(px + s * 0.20, py + s * 0.16, pw - s * 0.40, ph - s * 0.32);
-      ctx.strokeStyle = '#281d12'; ctx.lineWidth = 1.2;
-      ctx.strokeRect(px + s * 0.12, py + s * 0.08, pw - s * 0.24, ph - s * 0.16);
+      ctx.fillRect(px + s * 0.16, py + s * 0.12, pw - s * 0.32, ph - s * 0.24);
     } else if (k === 'pillar') {
-      ctx.fillStyle = 'rgba(18,16,14,0.34)';
-      ctx.beginPath(); ctx.arc(px + s * 0.56, py + s * 0.58, s * 0.36, 0, Math.PI * 2); ctx.fill();
+      var pilImg = PROP_SPRITES.pillar;
+      if (pilImg) {
+        drawSpriteBox(ctx, pilImg, px, py, pw, ph, 0, s * 0.08, true);
+        ctx.restore();
+        return;
+      }
       ctx.fillStyle = '#a39b8e';
       ctx.beginPath(); ctx.arc(px + s * 0.5, py + s * 0.5, s * 0.35, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#332e28'; ctx.lineWidth = Math.max(1.4, s * 0.045); ctx.stroke();
     } else if (k === 'altar' || k === 'stele') {
-      var glow = 0.72 + 0.28 * Math.sin(now * 0.004);
-      ctx.fillStyle = '#546468';
-      ctx.fillRect(px + s * 0.10, py + s * 0.10, pw - s * 0.20, ph - s * 0.20);
-      ctx.strokeStyle = 'rgba(144, 232, 212, ' + glow + ')'; ctx.lineWidth = Math.max(1.6, s * 0.055);
-      ctx.strokeRect(px + s * 0.18, py + s * 0.18, pw - s * 0.36, ph - s * 0.36);
+      var alImg = PROP_SPRITES.altar;
+      if (alImg) {
+        drawSpriteBox(ctx, alImg, px, py, pw, ph, 0, s * 0.04, true);
+      }
+      var glow = 0.28 + 0.18 * Math.sin(now * 0.004);
+      var grdA = ctx.createRadialGradient(px + pw * 0.5, py + ph * 0.5, s * 0.08, px + pw * 0.5, py + ph * 0.5, pw * 0.6);
+      grdA.addColorStop(0, 'rgba(130, 236, 214, ' + glow + ')');
+      grdA.addColorStop(1, 'rgba(130, 236, 214, 0)');
+      ctx.fillStyle = grdA;
+      ctx.beginPath(); ctx.arc(px + pw * 0.5, py + ph * 0.5, pw * 0.6, 0, Math.PI * 2); ctx.fill();
     } else if (k === 'puddle') {
       ctx.fillStyle = 'rgba(84, 128, 146, 0.42)';
       ctx.beginPath(); ctx.ellipse(px + s * 0.5, py + s * 0.52, s * 0.34, s * 0.24, 0.3, 0, Math.PI * 2); ctx.fill();
@@ -1075,9 +1046,9 @@
       var nm = String(obName || '');
       var kinds = null;
       if (/床|臥|歇/.test(nm)) kinds = ['bed'];
+      else if (/砧/.test(nm)) kinds = ['anvil'];
       else if (/木箱|公櫃|櫃|櫥|架|藥|藏/.test(nm)) kinds = ['chest', 'cabinet'];
       else if (/灶|爐|火|鍛|鍋|浴/.test(nm)) kinds = ['hearth', 'forge', 'trough'];
-      else if (/砧/.test(nm)) kinds = ['anvil'];
       else if (/桌|案|帳|抄本|櫃台|牌|木欄/.test(nm)) kinds = ['counter', 'table', 'cabinet'];
       else if (/碑|壇|祭/.test(nm)) kinds = ['stele', 'altar'];
       if (!kinds) return null;
