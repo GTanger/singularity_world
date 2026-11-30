@@ -623,10 +623,18 @@ pub fn apply_rural_v5_pg_upgrade(
         let mut known_state = BTreeSet::new();
         known_state.insert(home_cell);
         let unique_seed = delta.pick_unique_soul_seed(Some(seed.soul_seed), &seed.id);
-        let is_inland = doc
+        let cell_title = doc
             .cells
             .get(&home_cell.to_string())
-            .is_some_and(|c| !c.is_coast);
+            .map(|c| c.title.as_str())
+            .unwrap_or("");
+        let is_inland = !cell_title.contains('灣')
+            && !cell_title.contains('塢')
+            && !cell_title.contains('濱')
+            && doc
+                .cells
+                .get(&home_cell.to_string())
+                .is_none_or(|c| !c.is_coast || !c.title.contains('港'));
         let birth_yr = 292 + i16::try_from(unique_seed % 18).unwrap_or(8);
         let hh_members = doc
             .households

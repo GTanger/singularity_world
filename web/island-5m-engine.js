@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r39';
+  var VER = '20261130r40';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1490,6 +1490,31 @@
     return out;
   }
 
+  function getSpecialSitesList() {
+    var out = [];
+    if (shared.world && Array.isArray(shared.world.cells)) {
+      if (!shared._staticSpecialSites) {
+        var stList = [];
+        for (var sci = 0; sci < shared.world.cells.length; sci++) {
+          var scCell = shared.world.cells[sci];
+          if (!scCell || !Array.isArray(scCell.center_tile)) continue;
+          var stt = scCell.title || '';
+          if (scCell.cell_id === 4529) {
+            stList.push({ kind: 'coal_pit', tx: scCell.center_tile[0], ty: scCell.center_tile[1], seed: 4529 });
+          } else if (stt.indexOf('封村') >= 0 || stt.indexOf('舊址') >= 0) {
+            stList.push({ kind: 'ruin', tx: scCell.center_tile[0], ty: scCell.center_tile[1], seed: scCell.cell_id });
+          }
+        }
+        shared._staticSpecialSites = stList;
+      }
+      for (var i = 0; i < shared._staticSpecialSites.length; i++) out.push(shared._staticSpecialSites[i]);
+    }
+    if (Array.isArray(shared.dynamicSites)) {
+      for (var j = 0; j < shared.dynamicSites.length; j++) out.push(shared.dynamicSites[j]);
+    }
+    return out;
+  }
+
   function queryTreesInRect(minTx, minTy, maxTx, maxTy) {
     if (!shared.ready) return [];
     var cx0 = Math.max(0, Math.floor(minTx / CHUNK_SIZE));
@@ -1520,6 +1545,15 @@
       }
     }
 
+    // Keep trees cleanly outside active sealed ruins & bandit camps (ZERO trees growing through raider hut roofs!)
+    var activeSites = [];
+    var allSitesT = getSpecialSitesList();
+    for (var sti = 0; sti < allSitesT.length; sti++) {
+      var stObj = allSitesT[sti];
+      if (stObj.tx < minTx - 5.5 || stObj.tx > maxTx + 5.5 || stObj.ty < minTy - 5.5 || stObj.ty > maxTy + 5.5) continue;
+      activeSites.push(stObj);
+    }
+
     var out = [];
     for (var cy = cy0; cy <= cy1; cy++) {
       for (var cx = cx0; cx <= cx1; cx++) {
@@ -1529,6 +1563,14 @@
         for (var i = 0; i < arr.length; i++) {
           var t = arr[i];
           if (t.tx < minTx || t.tx > maxTx || t.ty < minTy || t.ty > maxTy) continue;
+          if (activeSites.length > 0) {
+            var inSite = false;
+            for (var asi = 0; asi < activeSites.length; asi++) {
+              var sdx = t.tx - activeSites[asi].tx, sdy = t.ty - activeSites[asi].ty;
+              if (sdx * sdx + sdy * sdy < 23.04) { inSite = true; break; }
+            }
+            if (inSite) continue;
+          }
           if (activeTreads.length > 0) {
             var cleared = false;
             for (var ai = 0; ai < activeTreads.length && !cleared; ai++) {
@@ -2456,36 +2498,47 @@
         });
       }
     }
-    // Special wilderness landmarks: 6 sealed plague ruins / collapsed coal pit + live bandit camps (NEVER empty blank grass!)
-    var specialSites = [];
-    if (shared.world && Array.isArray(shared.world.cells)) {
-      for (var sci = 0; sci < shared.world.cells.length; sci++) {
-        var scCell = shared.world.cells[sci];
-        if (!scCell || !Array.isArray(scCell.center_tile)) continue;
-        var stt = scCell.title || '';
-        if (scCell.cell_id === 4529 || stt.indexOf('封村') >= 0 || stt.indexOf('舊址') >= 0) {
-          specialSites.push({ kind: 'ruin', tx: scCell.center_tile[0], ty: scCell.center_tile[1], seed: scCell.cell_id });
-        }
-      }
-    }
-    if (Array.isArray(shared.dynamicSites)) {
-      for (var dsi = 0; dsi < shared.dynamicSites.length; dsi++) specialSites.push(shared.dynamicSites[dsi]);
-    }
+    // Special wilderness landmarks: 5 sealed plague ruins + #4529 collapsed coal-mine sinkhole + live bandit camps (NEVER empty blank grass!)
+    var specialSites = getSpecialSitesList();
     for (var ssi = 0; ssi < specialSites.length; ssi++) {
       var site = specialSites[ssi];
       if (Math.abs(site.tx - cam.x) > spanW || Math.abs(site.ty - cam.y) > spanH) continue;
-      // Soft packed-earth clearing under ruins & bandit camps
+      // Soft packed-earth / coal-slag clearing under ruins, sinkhole & bandit camps
       var clX = (site.tx - cam.x) * s + viewW * 0.5;
       var clY = (site.ty - cam.y) * s + viewH * 0.5;
       var clR = 4.6 * s;
       ctx.save();
       var gClr = ctx.createRadialGradient(clX, clY, clR * 0.18, clX, clY, clR);
-      gClr.addColorStop(0, site.kind === 'camp' ? 'rgba(182, 152, 108, 0.68)' : 'rgba(168, 154, 124, 0.58)');
-      gClr.addColorStop(1, 'rgba(168, 154, 124, 0)');
+      if (site.kind === 'coal_pit') {
+        gClr.addColorStop(0, 'rgba(62, 56, 52, 0.72)');
+        gClr.addColorStop(0.6, 'rgba(132, 122, 104, 0.45)');
+        gClr.addColorStop(1, 'rgba(132, 122, 104, 0)');
+      } else {
+        gClr.addColorStop(0, site.kind === 'camp' ? 'rgba(182, 152, 108, 0.68)' : 'rgba(168, 154, 124, 0.58)');
+        gClr.addColorStop(1, 'rgba(168, 154, 124, 0)');
+      }
       ctx.fillStyle = gClr;
       ctx.beginPath(); ctx.arc(clX, clY, clR, 0, Math.PI * 2); ctx.fill();
+      if (site.kind === 'coal_pit') {
+        // Sunken rocky coal-mine collapse rim leading down to 試煉坑
+        ctx.fillStyle = 'rgba(26, 22, 20, 0.84)';
+        ctx.strokeStyle = '#5c5247';
+        ctx.lineWidth = Math.max(1.5, s * 0.08);
+        ctx.beginPath();
+        ctx.ellipse(clX, clY, s * 1.15, s * 0.88, -0.18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.restore();
-      if (site.kind === 'ruin') {
+      if (site.kind === 'coal_pit') {
+        items.push(
+          { key: 'harbor_crane_crates', tx: site.tx + 1.5, ty: site.ty - 0.9, sizeTiles: 1.40, rot: -0.22 },
+          { key: 'ruin_house', tx: site.tx - 2.8, ty: site.ty - 2.0, sizeTiles: 1.70, rot: -0.08 },
+          { key: 'pine_charcoal_hut', tx: site.tx + 2.8, ty: site.ty - 1.9, sizeTiles: 1.55, rot: 0.10 },
+          { key: 'ruin_house', tx: site.tx - 2.3, ty: site.ty + 2.4, sizeTiles: 1.65, rot: 0.09 },
+          { key: 'ruin_house', tx: site.tx + 2.6, ty: site.ty + 2.2, sizeTiles: 1.60, rot: -0.11 }
+        );
+      } else if (site.kind === 'ruin') {
         items.push(
           { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
           { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },

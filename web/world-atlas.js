@@ -201,6 +201,23 @@
       }
     }
 
+    // 3. 29 座鄉野聚落中心與民宅直接對齊 5m 引擎真實村心與屋頂（避免紅圈偏移至角落！）
+    var ruralMatch = /^oi:(burg_\d+):(.+)$/.exec(nid);
+    if (ruralMatch) {
+      var rSlug = ruralMatch[1];
+      var rSub = ruralMatch[2];
+      var rCenter = townTileFromEngine(rSlug);
+      if (rCenter) {
+        if (rSub === 'yard' || rSub === 'plaza' || rSub === 'center' || rSub === '0') return rCenter;
+        var rParts = nid.split(':');
+        if (rParts.length >= 4 && /^h\d+$/.test(rParts[3])) {
+          var rhMap = getTownHouseBinding(rSlug, sub);
+          if (rhMap[nid]) return rhMap[nid];
+        }
+        if (rSub === 'gate' || rSub === 'skirt_a' || rSub === 'skirt_b') return [rCenter[0], rCenter[1] + 5.5];
+      }
+    }
+
     if (az) return window.Island5mEngine.azToTile(az);
     return null;
   }

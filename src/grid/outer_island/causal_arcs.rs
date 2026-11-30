@@ -287,12 +287,26 @@ pub fn render_deterministic_shiji_bio(
         ValueAxis::SurvivalSafety => "在風浪與荒氣邊緣討生活，凡事講究先留退路、穩妥持家",
     };
 
-    let clean_app = a
+    let raw_app = a
         .appearance
         .split('（')
         .next()
         .unwrap_or(&a.appearance)
         .trim_end_matches('。');
+    let is_inland_town = !matches!(
+        town_slug,
+        "white_gull_harbor" | "gull_tail_port" | "west_strait_ferry" | "north_cape_beacon"
+    ) && !town_zh.contains('灣')
+        && !town_zh.contains('塢')
+        && !town_zh.contains('濱');
+    let clean_app = if is_inland_town && raw_app.contains("潮間鹽漬") {
+        format!(
+            "山林風霜鍛出的結實身板，衣角沾著松針與紅土細泥，常年操持{}營生",
+            a.role
+        )
+    } else {
+        raw_app.to_string()
+    };
     let clean_prov = a.bound_weapon.provenance.trim_end_matches('。');
     let lens = (splitmix64(a.soul_seed ^ 0x7719) % 4) as usize;
     let p1 = match lens {

@@ -161,7 +161,16 @@ fn build_actor_literary_paragraphs(
     } else {
         a.personal_bio_zh.as_str()
     };
-    let base_bio = if raw_core.trim().chars().count() >= 180 {
+    let my_town = settlement_name_zh(doc, a);
+    let is_rural = settlement_slug_of(&a.household_id).starts_with("burg_");
+    let is_inland_rural = is_rural
+        && !my_town.contains('灣')
+        && !my_town.contains('塢')
+        && !my_town.contains('濱');
+    let stale_rural_bio = is_rural
+        && ((!my_town.is_empty() && !raw_core.contains(my_town.as_str()))
+            || (is_inland_rural && raw_core.contains("潮間鹽漬")));
+    let base_bio = if !stale_rural_bio && raw_core.trim().chars().count() >= 180 {
         raw_core.to_string()
     } else {
         render_deterministic_shiji_bio(doc, a, &[])
