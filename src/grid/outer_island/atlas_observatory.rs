@@ -570,9 +570,9 @@ pub fn build_atlas_snapshot_json(doc: &WorldStaticDoc, delta: &IslandWorldDelta)
         },
         "audit_honesty": {
             "implemented_summary": [
-                format!("銀鷗島 93 地塊 100% 無縫水彩古卷活輿圖（860×930 連續底盤）與 40 聚落舊址全面上線：5 座核心城鎮＋29 座鄉野聚落＋5 處南岸封村遺址＋黑煤鎮塌陷坑舊址＋53 處山海資源走廊，共 {} 個空間節點", doc.nodes.len() + delta.built_houses.len()),
+                format!("銀鷗島 93 地塊 100% 無縫水彩古卷活輿圖（5m 實尺連續底盤）與 40 聚落舊址全面上線：5 座核心城鎮＋29 座鄉野聚落＋5 處南岸封村遺址＋黑煤鎮塌陷坑舊址＋53 處山海資源走廊，共 {} 個空間節點", doc.nodes.len() + delta.built_houses.len()),
                 format!("讓世界自己運轉第一～三刀全面運作：四季水文漲退／沖橋攔車／公庫購木修橋／墾田退化與解封疫區、鋪倉煤鐵草藥口糧真存量／冷爐停診與動態供需報價，以及居民自主斷料自採／救災與轉行（共 {} 名具名居民）", residents_out.len()),
-                format!("第四刀荒野風浪與生死更替已上線：5 座內陸灰耳部族營寨劫車屯贓（goblin_hoard {} 銅）、傾頹空屋流寇佔據、試煉坑異變頭目、太陽曆歲數老化與往生遺產／鋪位扶正／新丁成年（試煉坑：{}｜符文池餘 {} 枚・場上持有 {} 枚）", delta.goblin_hoard_copper, spider_status, delta.chaos_rune_pool, active_runes_held),
+                format!("第四刀荒野風浪與生死更替已上線：5 座內陸灰耳部族營寨劫車屯贓（部族營寨贓庫 {} 銅）、傾頹空屋流寇佔據、試煉坑異變頭目、太陽曆歲數老化與往生遺產／鋪位扶正／新丁成年（試煉坑：{}｜符文池餘 {} 枚・場上持有 {} 枚）", delta.goblin_hoard_copper, spider_status, delta.chaos_rune_pool, active_runes_held),
                 format!("海陸 4 條實體逐拍車船班線共 {} 具載具即時運行並雙向運載貨箱；碼頭記籌手實物扛箱入鋪、酒館客房、百工精鍛全面運作", delta.transit_vehicles.len()),
             ],
             "unimplemented_gaps": [

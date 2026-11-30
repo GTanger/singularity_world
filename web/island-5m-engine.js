@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r34';
+  var VER = '20261130r35';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -410,13 +410,16 @@
       }
     }
 
-    // 2. Zeon River flowing continuously West -> East: smooth funnel from 6-tile meandering outer river (w=3) into 2-tile city canal & out to harbor sea!
+    // 2. Zeon River flowing continuously West -> East: smooth funnel from outer river into 2-tile city canal & out to harbor sea (clears stray 6-tile outer river bulge right outside west wall!)
     for (var rx = -28; rx <= 14; rx++) {
       var rOff = Math.round(Math.sin(rx * 0.14) * 0.5);
       if (rx < -14) {
-        var tFun = Math.max(0, Math.min(1, (-14 - rx) / 14));
-        var halfR = 1 + Math.round(tFun * 1.4);
-        for (var ryf = 5 - halfR; ryf <= 5 + halfR; ryf++) {
+        // Claim bank margin dy=2..9 inside blueprint so outer 6-tile river cannot form a boxy bulge at the west wall
+        for (var ryClr = 2; ryClr <= 9; ryClr++) setRec(cx + rx, cy + ryClr, { g: G_GRASS });
+        var tFun = Math.max(0, Math.min(1, (-18 - rx) / 10));
+        var topR = rx >= -18 ? 5 : (5 - Math.round(tFun * 1.1));
+        var botR = rx >= -18 ? 6 : (6 + Math.round(tFun * 1.1));
+        for (var ryf = topR; ryf <= botR; ryf++) {
           setRec(cx + rx, cy + ryf, { g: G_GRASS, ov: OV_RIVER });
         }
       } else {
@@ -3856,14 +3859,26 @@
           ctx.restore();
         }
         if (townBridges.length > 0) {
+          var brSet = new Set();
+          for (var tbs = 0; tbs < townBridges.length; tbs += 2) brSet.add(townBridges[tbs] + ',' + townBridges[tbs + 1]);
           ctx.fillStyle = '#d0bf9c';
           ctx.strokeStyle = '#4c3e2c';
           ctx.lineWidth = Math.max(0.9, s * 0.09);
           for (var tbi = 0; tbi < townBridges.length; tbi += 2) {
-            var bxS = (townBridges[tbi] - cam.x) * s + viewW * 0.5;
-            var byS = (townBridges[tbi + 1] - cam.y) * s + viewH * 0.5;
-            ctx.fillRect(bxS, byS, tileDraw + 0.4, tileDraw + 0.4);
-            ctx.strokeRect(bxS, byS, tileDraw, tileDraw);
+            var btx = townBridges[tbi], bty = townBridges[tbi + 1];
+            var bxS = (btx - cam.x) * s + viewW * 0.5;
+            var byS = (bty - cam.y) * s + viewH * 0.5;
+            ctx.fillRect(bxS - 0.3, byS - 0.3, tileDraw + 0.6, tileDraw + 0.6);
+            // Only stroke exposed outer bridge parapet edges (no black seam slicing across middle of multi-tile bridges!)
+            ctx.beginPath();
+            if (!brSet.has(btx + ',' + (bty - stride)) && !brSet.has(btx + ',' + (bty + stride))) {
+              ctx.moveTo(bxS, byS); ctx.lineTo(bxS + tileDraw, byS);
+              ctx.moveTo(bxS, byS + tileDraw); ctx.lineTo(bxS + tileDraw, byS + tileDraw);
+            } else {
+              ctx.moveTo(bxS, byS); ctx.lineTo(bxS, byS + tileDraw);
+              ctx.moveTo(bxS + tileDraw, byS); ctx.lineTo(bxS + tileDraw, byS + tileDraw);
+            }
+            ctx.stroke();
           }
         }
         if (townPiers.length > 0) {
@@ -3953,23 +3968,41 @@
         }
         if (townWalls.length > 0) {
           ctx.save();
+          var wallSet = new Set();
+          for (var tws = 0; tws < townWalls.length; tws += 2) wallSet.add(townWalls[tws] + ',' + townWalls[tws + 1]);
           // Soft cast shadow beneath stone masonry walls
           ctx.fillStyle = 'rgba(26, 22, 18, 0.28)';
           for (var tw0 = 0; tw0 < townWalls.length; tw0 += 2) {
-            ctx.fillRect((townWalls[tw0] - cam.x) * s + viewW * 0.5 + s * 0.12, (townWalls[tw0 + 1] - cam.y) * s + viewH * 0.5 + s * 0.14, tileDraw + 0.4, tileDraw + 0.4);
+            ctx.fillRect((townWalls[tw0] - cam.x) * s + viewW * 0.5 + s * 0.12, (townWalls[tw0 + 1] - cam.y) * s + viewH * 0.5 + s * 0.14, tileDraw + 0.5, tileDraw + 0.5);
           }
-          // Warm weathered limestone masonry blocks + NW sunlit top bevel + dark sepia ink outline
+          // Continuous limestone curtain wall fill + sunlit top bevel + outer perimeter ink outline (ZERO per-tile box seams!)
+          ctx.fillStyle = '#8e8679';
           for (var twi = 0; twi < townWalls.length; twi += 2) {
             var wxS = (townWalls[twi] - cam.x) * s + viewW * 0.5;
             var wyS = (townWalls[twi + 1] - cam.y) * s + viewH * 0.5;
-            ctx.fillStyle = '#8e8679';
-            ctx.fillRect(wxS - 0.2, wyS - 0.2, tileDraw + 0.4, tileDraw + 0.4);
-            ctx.fillStyle = 'rgba(236, 226, 206, 0.36)';
-            ctx.fillRect(wxS, wyS, tileDraw, Math.max(1.2, tileDraw * 0.28));
-            ctx.strokeStyle = '#3d362d';
-            ctx.lineWidth = Math.max(0.75, s * 0.08);
-            ctx.strokeRect(wxS, wyS, tileDraw, tileDraw);
+            ctx.fillRect(wxS - 0.3, wyS - 0.3, tileDraw + 0.6, tileDraw + 0.6);
           }
+          ctx.fillStyle = 'rgba(236, 226, 206, 0.34)';
+          for (var twb = 0; twb < townWalls.length; twb += 2) {
+            var wbX = (townWalls[twb] - cam.x) * s + viewW * 0.5;
+            var wbY = (townWalls[twb + 1] - cam.y) * s + viewH * 0.5;
+            if (!wallSet.has(townWalls[twb] + ',' + (townWalls[twb + 1] - stride))) {
+              ctx.fillRect(wbX, wbY, tileDraw, Math.max(1.2, tileDraw * 0.28));
+            }
+          }
+          ctx.strokeStyle = '#3d362d';
+          ctx.lineWidth = Math.max(0.85, s * 0.08);
+          ctx.beginPath();
+          for (var two = 0; two < townWalls.length; two += 2) {
+            var wtx = townWalls[two], wty = townWalls[two + 1];
+            var wox = (wtx - cam.x) * s + viewW * 0.5;
+            var woy = (wty - cam.y) * s + viewH * 0.5;
+            if (!wallSet.has(wtx + ',' + (wty - stride))) { ctx.moveTo(wox, woy); ctx.lineTo(wox + tileDraw, woy); }
+            if (!wallSet.has(wtx + ',' + (wty + stride))) { ctx.moveTo(wox, woy + tileDraw); ctx.lineTo(wox + tileDraw, woy + tileDraw); }
+            if (!wallSet.has((wtx - stride) + ',' + wty)) { ctx.moveTo(wox, woy); ctx.lineTo(wox, woy + tileDraw); }
+            if (!wallSet.has((wtx + stride) + ',' + wty)) { ctx.moveTo(wox + tileDraw, woy); ctx.lineTo(wox + tileDraw, woy + tileDraw); }
+          }
+          ctx.stroke();
           ctx.restore();
         }
         if (townRoofs.length > 0) {

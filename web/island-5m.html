@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
 <title>銀鷗島 5m×5m 實尺全幅輿圖｜奇點世界</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect fill='%23efe8d8' rx='6' width='32' height='32'/><circle cx='16' cy='16' r='13' fill='%23f8f3e7' stroke='%23261d14' stroke-width='1.5'/><text x='16' y='22' font-size='17' font-weight='700' fill='%23261d14' text-anchor='middle' font-family='serif'>奇</text></svg>" />
-<link rel="stylesheet" href="/island-ui.css?v=20261130r34" />
+<link rel="stylesheet" href="/island-ui.css?v=20261130r35" />
 <style>
   :root {
     --panel: rgba(18, 22, 28, 0.84);
@@ -126,7 +126,7 @@
     <div class="loc-meta">
       <span id="coordTile">格 (0, 0)</span>
       <span id="zoomReadout">160px/格</span>
-      <span id="verReadout">v20261130r34</span>
+      <span id="verReadout">v20261130r35</span>
     </div>
   </div>
 </div>
@@ -135,7 +135,7 @@
   <div class="jump-bar">
     <select class="jump-select" id="jumpSelect" aria-label="快速前往地景">
       <option value="white_gull_harbor">⚓ 白鷗港（暖沙港城・河橋・碼頭）</option>
-      <option value="__mountain_pass">⛰️ 博昂林谷・山脊界石柱（三層山脈）</option>
+      <option value="__mountain_pass">⛰️ 雷原山脊・界石柱（三層山脈）</option>
       <option value="greypine_post">🌲 灰松林驛（密林樹海與驛站）</option>
       <option value="gull_tail_port">⚓ 鷗尾漁港（南方城牆港）</option>
       <option value="west_strait_ferry">⛵ 西峽渡口（西岸海峽港）</option>
@@ -159,7 +159,7 @@
   <p class="prop-desc" id="propDesc"></p>
 </div>
 
-<script src="/island-5m-engine.js?v=20261130r34"></script>
+<script src="/island-5m-engine.js?v=20261130r35"></script>
 <script>
 (function () {
   'use strict';
@@ -207,12 +207,11 @@
     if (!world || !Array.isArray(world.towns)) return;
     var wgh = world.towns.find(function (t) { return t.slug === 'white_gull_harbor'; });
     if (key === '__mountain_pass') {
-      var mp = (world.props || []).find(function (p) {
-        return p && (p.id === 'prop:oi:way_4528_4617_1:pillar' || p.label === '山脊界石柱');
-      });
-      var mpx = mp ? mp.tx : 25053.85;
-      var mpy = mp ? (mp.ty + 1.2) : 16774.3;
-      locNameEl.textContent = '博昂林谷・山脊界石柱';
+      var mp = (world.props || []).find(function (p) { return p && p.id === 'prop:oi:way_4070_4199_1:pillar'; })
+        || (world.props || []).find(function (p) { return p && p.label === '山脊界石柱'; });
+      var mpx = mp ? mp.tx : 13730.02;
+      var mpy = mp ? (mp.ty + 1.2) : 5534.5;
+      locNameEl.textContent = '雷原山脊・界石柱';
       inst.jumpTo(mpx, mpy, 75, '山脊界石柱');
       return;
     }

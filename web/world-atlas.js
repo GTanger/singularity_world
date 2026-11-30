@@ -185,6 +185,15 @@
       var tCenter = townTileFromEngine(tSlug);
       if (tCenter) {
         if (subKey === 'plaza' || subKey === 'yard') return tCenter;
+        // Exact 1-to-1 landmark shop & gate binding matching buildTownBlueprint majorSlots (ZERO wrong-roof or stacked duplicate dots!)
+        if (subKey === 'bal_forge') return [tCenter[0] - 2, tCenter[1] - 1];
+        if (subKey === 'herb_hall') return [tCenter[0] + 2, tCenter[1] - 1];
+        if (subKey === 'rusty_anchor_tavern') return [tCenter[0] - 1, tCenter[1] + 2];
+        if (subKey === 'gale_carriage') return [tCenter[0] + 1, tCenter[1] - 2];
+        if (subKey === 'north_gate') return [tCenter[0], tCenter[1] - 11];
+        if (subKey === 'south_gate') return [tCenter[0], tCenter[1] + 11];
+        if (subKey === 'smithy_st') return [tCenter[0] - 5, tCenter[1] - 3];
+        if (subKey === 'tavern_st') return [tCenter[0], tCenter[1] + 5];
         var plazaAnc = sub && sub.node_anchors && (sub.node_anchors['oi:' + tSlug + ':plaza'] || sub.node_anchors['oi:' + tSlug + ':yard']);
         if (pt && plazaAnc) {
           var dgx = pt[0] - plazaAnc[0];
@@ -442,10 +451,10 @@
           : '#584b3c';
 
         var drawX = s[0], drawY = s[1];
-        // Offset shop occupant badge cleanly to upper-right roof corner so dark shop signboards stay 100% unobstructed
+        // Offset shop occupant badge cleanly above-right of roof so dark shop signboards stay 100% unobstructed
         if (info.kind === 'shop' && !isSel) {
           drawX += 18;
-          drawY -= 15;
+          drawY -= 22;
         }
         ctx.fillStyle = fill;
         ctx.strokeStyle = isSel ? '#ffffff' : (isNight ? '#10151f' : '#fdf8ee');
