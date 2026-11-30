@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r24';
+  var VER = '20261130r25';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -2040,13 +2040,46 @@
     ctx.restore();
   }
 
+  function getFeatheredInsetCanvas(ins) {
+    if (ins.featheredCanvas) return ins.featheredCanvas;
+    var img = ins.img;
+    if (!img || !img.naturalWidth || !img.naturalHeight) return img;
+    var cw = img.naturalWidth, ch = img.naturalHeight;
+    var c = document.createElement('canvas');
+    c.width = cw;
+    c.height = ch;
+    var g = c.getContext('2d');
+    g.drawImage(img, 0, 0, cw, ch);
+    // Soft 9% edge feather on all 4 sides (full-canvas destination-in H then V) so the 96x96 town inset blends seamlessly
+    var f = 0.09;
+    g.globalCompositeOperation = 'destination-in';
+    var gH = g.createLinearGradient(0, 0, cw, 0);
+    gH.addColorStop(0, 'rgba(0,0,0,0)');
+    gH.addColorStop(f, 'rgba(0,0,0,1)');
+    gH.addColorStop(1 - f, 'rgba(0,0,0,1)');
+    gH.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gH;
+    g.fillRect(0, 0, cw, ch);
+    var gV = g.createLinearGradient(0, 0, 0, ch);
+    gV.addColorStop(0, 'rgba(0,0,0,0)');
+    gV.addColorStop(f, 'rgba(0,0,0,1)');
+    gV.addColorStop(1 - f, 'rgba(0,0,0,1)');
+    gV.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gV;
+    g.fillRect(0, 0, cw, ch);
+    ins.featheredCanvas = c;
+    return c;
+  }
+
   function drawTownGroundInsets(ctx, cam, viewW, viewH) {
     var list = shared.townGroundInsets;
     if (!list || !list.length) return;
     var s = cam.tilePx;
-    if (s < 2.2) return;
+    if (s < 2.0) return;
+    var insetAlpha = Math.min(1, (s - 2.0) / 1.5);
     ctx.save();
     ctx.imageSmoothingEnabled = true;
+    if (insetAlpha < 0.999) ctx.globalAlpha *= insetAlpha;
     for (var i = 0; i < list.length; i++) {
       var ins = list[i];
       if (!ins.img) continue;
@@ -2055,7 +2088,7 @@
       var iw = ins.w * s;
       var ih = ins.h * s;
       if (ix0 + iw < 0 || ix0 > viewW || iy0 + ih < 0 || iy0 > viewH) continue;
-      ctx.drawImage(ins.img, ix0, iy0, iw, ih);
+      ctx.drawImage(getFeatheredInsetCanvas(ins), ix0, iy0, iw, ih);
     }
     ctx.restore();
   }
@@ -3007,8 +3040,8 @@
         var dwM = mw * stride * s;
         var dhM = mh * stride * s;
 
-        // Static basemap pyramid (z=7..8) already provides the ultra-crisp bare terrain floor underneath the transparent 5m grid!
-        // Only run procedural terrain fallback when deep inside sparse wilderness where z<7 tiles are omitted.
+        // Clean road-free basemap pyramid (z=7..8) already provides the crisp bare terrain floor around major towns underneath the transparent 5m grid!
+        // Only run procedural terrain fallback in sparse wilderness where z<7 tiles are omitted.
         var useStaticBasemapFloor = shared.basemap.ready && bmState.minAvailZ >= 7;
 
         var totalPix = mw * mh;
@@ -3173,6 +3206,8 @@
           }
           ctx.restore();
         }
+        // Re-overlay feathered 1024x1024 pure-watercolor town bare-ground insets above procedural wilderness floor & strictly below town architecture
+        drawTownGroundInsets(ctx, cam, viewW, viewH);
         // Layer 3: Everything below this point stacks cleanly ABOVE the transparent 5m coordinate grid!
         ctx.save();
 

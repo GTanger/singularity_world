@@ -424,12 +424,7 @@ def render_tile(args):
         if not (bb[2] < min_wx or bb[0] > max_wx or bb[3] < min_wy or bb[1] > max_wy):
             active_rivers.append(rv)
             has_vec = True
-    active_hws = []
-    for hw in G_HIGHWAYS:
-        bb = hw["bbox"]
-        if not (bb[2] < min_wx or bb[0] > max_wx or bb[3] < min_wy or bb[1] > max_wy):
-            active_hws.append(hw)
-            has_vec = True
+    # Static wilderness highways intentionally excluded (dynamic tread traces only)
     # White Gull Harbor canal check
     wgh_canal_in = not (28558 + 16 < min_wx or 28558 - 18 > max_wx or 18199 + 10 < min_wy or 18199 + 2 > max_wy)
     if wgh_canal_in:
@@ -468,20 +463,9 @@ def render_tile(args):
             w3 = max(1, int(round(rw_px * 0.34)))
             dr.line(pts_px, fill=(224, 248, 255, 78), width=w3, joint="curve")
 
-        # 7b. Highways (warm earth embankment + sunlit ochre roadbed)
-        hw_polylines = []
-        for hw in active_hws:
-            pts_px = [w2p(p[0], p[1]) for p in hw["points"]]
-            is_spur = hw.get("kind") == "spur"
-            base_w = 0.72 if is_spur else 0.92
-            hw_px = max(2.2 if is_spur else 3.0, (base_w / px_step_w) * 2.0)
-            hw_polylines.append((pts_px, hw_px, is_spur))
-
-        for pts_px, hw_px, is_spur in hw_polylines:
-            dr.line(pts_px, fill=(116, 92, 60, 130), width=max(3, int(round(hw_px + 2.4))), joint="curve")
-        for pts_px, hw_px, is_spur in hw_polylines:
-            col = (206, 186, 144, 235) if is_spur else (216, 194, 150, 248)
-            dr.line(pts_px, fill=col, width=max(2, int(round(hw_px))), joint="curve")
+        # 7b. Static wilderness highways intentionally disabled (v20261130r24/r25):
+        # Wilderness paths are exclusively rendered dynamically from real resident/carriage tread heat,
+        # NEVER pre-baked into static basemap tiles.
 
         ov_small = ov.resize((PAD_SIZE, PAD_SIZE), Image.Resampling.LANCZOS)
         img = Image.alpha_composite(img.convert("RGBA"), ov_small).convert("RGB")
@@ -572,19 +556,16 @@ def build_sparse_tile_list():
                 if np.any(cls[y0:y1, x0:x1] != LUT_DEEP_SEA):
                     add_tile(z, tx, ty)
 
-    # z=5: sparse high-detail around ALL 34 towns + rivers + mountain pass hotspots
-    hotspots_z5 = [(t["tile"][0], t["tile"][1], 1) for t in world["towns"]]
-    hotspots_z5.append((25732, 18213, 1))  # Central mountain pass
-    for rv in world.get("rivers", []):
-        for p in rv.get("points", []):
-            hotspots_z5.append((p[0], p[1], 0))
+    # z=5: full land + coastal halo coverage so 1km / 500m views across the entire island stay razor-sharp (ZERO static highways!)
     n5 = 1 << 5
-    for wx, wy, rad in hotspots_z5:
-        cx = int(wx / wt * n5)
-        cy = int(wy / wt * n5)
-        for dy in range(-rad, rad + 1):
-            for dx in range(-rad, rad + 1):
-                add_tile(5, cx + dx, cy + dy)
+    for ty in range(n5):
+        y0 = max(0, int((ty - 0.15) * H / n5))
+        y1 = min(H, max(y0 + 1, int((ty + 1.15) * H / n5)))
+        for tx in range(n5):
+            x0 = max(0, int((tx - 0.15) * W / n5))
+            x1 = min(W, max(x0 + 1, int((tx + 1.15) * W / n5)))
+            if np.any(cls[y0:y1, x0:x1] != LUT_DEEP_SEA):
+                add_tile(5, tx, ty)
 
     # z=6, 7, 8: ultra-sharp insets covering the 5 major towns + surrounding harbor bays + mountain pass!
     major_spots = [(t["tile"][0], t["tile"][1]) for t in world["towns"] if t.get("major")]
@@ -605,11 +586,19 @@ def build_sparse_tile_list():
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--min-z", type=int, default=0, help="Only render tiles with z >= min-z (preserves hand-painted z=0..4)")
+    ap.add_argument("--version", type=str, default="20261130r25", help="Manifest version string")
+    args = ap.parse_args()
+
     t0 = time.time()
-    tasks, manifest_levels, world_tiles = build_sparse_tile_list()
-    print(f"Building Google-style sparse basemap pyramid: {len(tasks)} tiles across z=0..{max(manifest_levels)}")
+    all_tasks, manifest_levels, world_tiles = build_sparse_tile_list()
+    tasks = [t for t in all_tasks if t[0] >= args.min_z]
+    print(f"Building clean road-free sparse basemap pyramid: {len(tasks)} tiles (min_z={args.min_z}..{max(manifest_levels)})")
     for z in sorted(manifest_levels):
-        print(f"  z={z}: {len(manifest_levels[z])} tiles")
+        if z >= args.min_z:
+            print(f"  z={z}: {len(manifest_levels[z])} tiles")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     workers = min(12, os.cpu_count() or 4)
@@ -620,23 +609,33 @@ def main():
             if done % 60 == 0 or done == len(tasks):
                 print(f"  rendered {done}/{len(tasks)} ({time.time() - t0:.1f}s)", flush=True)
 
+    manifest_path = OUT_DIR / "manifest.json"
+    existing_tiles = {}
+    if args.min_z > 0 and manifest_path.exists():
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            existing_tiles = json.load(f).get("tiles", {})
+
+    merged_tiles = {}
+    for z in range(0, max(manifest_levels.keys()) + 1):
+        sz = str(z)
+        if z < args.min_z and sz in existing_tiles:
+            merged_tiles[sz] = existing_tiles[sz]
+        elif z in manifest_levels:
+            merged_tiles[sz] = [f"{tx}/{ty}" for (tx, ty) in sorted(manifest_levels[z])]
+
     manifest = {
-        "version": "20261129r19",
+        "version": args.version,
         "tile_size": TILE_SIZE,
         "world_tiles": world_tiles,
         "min_z": 0,
         "max_z": max(manifest_levels.keys()),
-        "tiles": {
-            str(z): [f"{tx}/{ty}" for (tx, ty) in sorted(manifest_levels[z])]
-            for z in sorted(manifest_levels.keys())
-        },
+        "tiles": merged_tiles,
     }
-    manifest_path = OUT_DIR / "manifest.json"
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, separators=(",", ":"))
 
     total_bytes = sum(p.stat().st_size for p in OUT_DIR.rglob("*.webp"))
-    print(f"DONE in {time.time() - t0:.1f}s! {len(tasks)} tiles, {total_bytes / (1024*1024):.2f} MB -> {manifest_path}")
+    print(f"DONE in {time.time() - t0:.1f}s! rendered {len(tasks)} tiles, total pyramid {total_bytes / (1024*1024):.2f} MB -> {manifest_path}")
 
 
 if __name__ == "__main__":
