@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r30';
+  var VER = '20261130r32';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1233,6 +1233,30 @@
     var cx1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTx / CHUNK_SIZE));
     var cy0 = Math.max(0, Math.floor(minTy / CHUNK_SIZE));
     var cy1 = Math.min(Math.floor((shared.worldTiles - 1) / CHUNK_SIZE), Math.floor(maxTy / CHUNK_SIZE));
+
+    // Collect active dynamic tread trails overlapping this rect so real trodden footpaths & wagon trails naturally part the forest!
+    var activeTreads = [];
+    if (shared.treadBuckets && shared.treadBuckets.size > 0) {
+      var TB = 128;
+      var tgx0 = Math.floor((minTx - 2.5) / TB), tgx1 = Math.floor((maxTx + 2.5) / TB);
+      var tgy0 = Math.floor((minTy - 2.5) / TB), tgy1 = Math.floor((maxTy + 2.5) / TB);
+      var seenTr = new Set();
+      for (var tgy = tgy0; tgy <= tgy1; tgy++) {
+        for (var tgx = tgx0; tgx <= tgx1; tgx++) {
+          var tArr = shared.treadBuckets.get(tgx + ',' + tgy);
+          if (!tArr) continue;
+          for (var ti = 0; ti < tArr.length; ti++) {
+            var tr = tArr[ti];
+            if (seenTr.has(tr)) continue;
+            seenTr.add(tr);
+            if (tr.heat < 14 || tr.maxX < minTx - 2.5 || tr.minX > maxTx + 2.5 || tr.maxY < minTy - 2.5 || tr.minY > maxTy + 2.5) continue;
+            var clearR = tr.heat >= 160 ? 1.20 : (tr.heat >= 60 ? 0.95 : 0.72);
+            activeTreads.push({ pts: tr.pts, clearSq: clearR * clearR, minX: tr.minX - clearR, maxX: tr.maxX + clearR, minY: tr.minY - clearR, maxY: tr.maxY + clearR });
+          }
+        }
+      }
+    }
+
     var out = [];
     for (var cy = cy0; cy <= cy1; cy++) {
       for (var cx = cx0; cx <= cx1; cx++) {
@@ -1241,7 +1265,23 @@
         if (!arr || !arr.length) continue;
         for (var i = 0; i < arr.length; i++) {
           var t = arr[i];
-          if (t.tx >= minTx && t.tx <= maxTx && t.ty >= minTy && t.ty <= maxTy) out.push(t);
+          if (t.tx < minTx || t.tx > maxTx || t.ty < minTy || t.ty > maxTy) continue;
+          if (activeTreads.length > 0) {
+            var cleared = false;
+            for (var ai = 0; ai < activeTreads.length && !cleared; ai++) {
+              var at = activeTreads[ai];
+              if (t.tx < at.minX || t.tx > at.maxX || t.ty < at.minY || t.ty > at.maxY) continue;
+              var pts = at.pts;
+              for (var pi = 0; pi < pts.length - 1; pi++) {
+                if (distSegSq(t.tx, t.ty, pts[pi][0], pts[pi][1], pts[pi + 1][0], pts[pi + 1][1]) <= at.clearSq) {
+                  cleared = true;
+                  break;
+                }
+              }
+            }
+            if (cleared) continue;
+          }
+          out.push(t);
         }
       }
     }
@@ -1947,6 +1987,9 @@
 
   function setTreadTraces(rawList) {
     if (!Array.isArray(rawList) || !shared.world) return;
+    var sig = JSON.stringify(rawList);
+    if (sig === shared._lastTreadSig) return;
+    shared._lastTreadSig = sig;
     var traces = [];
     var buckets = new Map();
     var B = 128;
@@ -4230,19 +4273,18 @@
             ctx.fillStyle = 'rgba(18, 32, 16, 0.24)';
             ctx.fill();
             ctx.restore();
-            // 2. Subtle dark mossy under-bed strictly inside dense 8-neighbor forest cores
+            // 2. Soft mossy woodland under-bed strictly tucked beneath actual remaining tree clusters (never paints flat opaque green over open trodden trails!)
             ctx.save();
             ctx.beginPath();
-            for (var fy = ty0 - 1; fy <= ty1 + 1; fy++) {
-              for (var fx2 = tx0 - 1; fx2 <= tx1 + 1; fx2++) {
-                if (sampleTileFull(fx2, fy).g !== G_FOREST) continue;
-                var fmMass = rawMask8(fx2, fy, function (x, y) { return sampleTileFull(x, y).g === G_FOREST; });
-                if ((fmMass & 255) === 255) {
-                  ctx.rect((fx2 - cam.x) * s + viewW * 0.5 - 0.8, (fy - cam.y) * s + viewH * 0.5 - 0.8, s + 1.6, s + 1.6);
-                }
-              }
+            for (var tm1 = 0; tm1 < visTrees.length; tm1++) {
+              var trM = visTrees[tm1];
+              var tmx = (trM.tx - cam.x) * s + viewW * 0.5;
+              var tmy = (trM.ty - cam.y) * s + viewH * 0.5;
+              var tmr = (trM.crown_m * 0.41 / TILE_M) * s;
+              ctx.moveTo(tmx + tmr, tmy);
+              ctx.arc(tmx, tmy, tmr, 0, Math.PI * 2);
             }
-            ctx.fillStyle = '#314720';
+            ctx.fillStyle = 'rgba(34, 56, 22, 0.38)';
             ctx.fill();
             ctx.restore();
             // 3. Real ground-level tree trunks (visible through faded canopy when walking underneath!)
@@ -4851,6 +4893,7 @@
       },
       getCamera: function () {
         var tx = Math.floor(liveState.x), ty = Math.floor(liveState.y);
+        var ctxX = Math.floor(cam.x), ctxY = Math.floor(cam.y);
         return {
           x: cam.x,
           y: cam.y,
@@ -4859,6 +4902,7 @@
           playerY: liveState.y,
           follow: cam.follow,
           tile: shared.ready ? sampleTileFull(tx, ty) : null,
+          camTile: shared.ready ? sampleTileFull(ctxX, ctxY) : null,
           ready: shared.ready,
         };
       },

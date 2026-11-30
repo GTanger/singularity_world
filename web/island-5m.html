@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
 <title>銀鷗島 5m×5m 實尺全幅輿圖｜奇點世界</title>
-<link rel="stylesheet" href="/island-ui.css?v=20261130r30" />
+<link rel="stylesheet" href="/island-ui.css?v=20261130r32" />
 <style>
   :root {
     --panel: rgba(18, 22, 28, 0.84);
@@ -125,7 +125,7 @@
     <div class="loc-meta">
       <span id="coordTile">格 (0, 0)</span>
       <span id="zoomReadout">160px/格</span>
-      <span id="verReadout">v20261130r30</span>
+      <span id="verReadout">v20261130r32</span>
     </div>
   </div>
 </div>
@@ -135,7 +135,7 @@
     <select class="jump-select" id="jumpSelect" aria-label="快速前往地景">
       <option value="white_gull_harbor">⚓ 白鷗港（暖沙港城・河橋・碼頭）</option>
       <option value="__mountain_pass">⛰️ 博昂林谷・山脊界石柱（三層山脈）</option>
-      <option value="greypine_post">🌲 灰松林驛（密林樹海與官道）</option>
+      <option value="greypine_post">🌲 灰松林驛（密林樹海與驛站）</option>
       <option value="gull_tail_port">⚓ 鷗尾漁港（南方城牆港）</option>
       <option value="west_strait_ferry">⛵ 西峽渡口（西岸海峽港）</option>
       <option value="north_cape_beacon">🗼 北岬燈塔（最北岬角）</option>
@@ -158,7 +158,7 @@
   <p class="prop-desc" id="propDesc"></p>
 </div>
 
-<script src="/island-5m-engine.js?v=20261130r30"></script>
+<script src="/island-5m-engine.js?v=20261130r32"></script>
 <script>
 (function () {
   'use strict';
@@ -252,15 +252,34 @@
   setInterval(function () {
     var c = inst.getCamera();
     if (!c || !c.ready) return;
-    coordTileEl.textContent = '格 (' + Math.floor(c.playerX) + ', ' + Math.floor(c.playerY) + ')';
+    var showX = c.follow ? c.playerX : c.x;
+    var showY = c.follow ? c.playerY : c.y;
+    var activeTile = (c.follow ? c.tile : (c.camTile || c.tile));
+    coordTileEl.textContent = '格 (' + Math.floor(showX) + ', ' + Math.floor(showY) + ')';
     zoomReadoutEl.textContent = (c.tilePx >= 10 ? Math.round(c.tilePx) : c.tilePx.toFixed(2)) + 'px/格';
-    if (c.tile) {
-      var ov = c.tile.ov || 0;
+    if (!c.follow) {
+      var world = window.Island5mEngine.getWorld();
+      if (world && Array.isArray(world.towns)) {
+        var bestT = null, bestD = Infinity;
+        for (var ti = 0; ti < world.towns.length; ti++) {
+          var tw = world.towns[ti];
+          var d = Math.hypot(showX - tw.tile[0], showY - tw.tile[1]);
+          if (d < bestD) { bestD = d; bestT = tw; }
+        }
+        if (bestT) {
+          var km = (bestD * 5) / 1000;
+          locNameEl.textContent = bestD <= (bestT.major ? 45 : 22)
+            ? bestT.name
+            : (bestT.name + '外 ' + (km < 1 ? (Math.round(bestD * 5) + 'm') : (km.toFixed(1) + 'km')));
+        }
+      }
+    }
+    if (activeTile) {
+      var ov = activeTile.ov || 0;
       var tName = (ov & 32) ? '木棧碼頭'
         : (ov & 64) ? '石拱橋'
         : (ov & 2) ? '石板大道'
-        : (ov & 4) ? '驛道土路'
-        : (GROUND_NAMES[c.tile.g] || '銀鷗島');
+        : (GROUND_NAMES[activeTile.g] || '銀鷗島');
       locTerrainEl.textContent = tName;
     }
   }, 200);

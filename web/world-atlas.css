@@ -304,16 +304,21 @@ button.active, .wa-cell-select.active {
 .wa-scale-bar {
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-line);
-  padding: 6px 10px;
+  padding: 5px 8px;
   display: flex;
-  gap: 6px;
+  gap: 5px;
   overflow-x: auto;
   white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.wa-scale-bar::-webkit-scrollbar {
+  display: none;
 }
 
 .wa-scale-bar button {
   flex-shrink: 0;
-  padding: 4px 10px;
+  padding: 4px 8px;
   font-size: 12px;
 }
 
@@ -420,7 +425,7 @@ button.active, .wa-cell-select.active {
   position: absolute;
   left: 10px;
   bottom: 10px;
-  max-width: calc(100% - 76px);
+  max-width: calc(100% - 210px);
   background: var(--bg-surface);
   border: 1px solid var(--border-line);
   border-radius: 7px;

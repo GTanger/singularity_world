@@ -423,6 +423,8 @@
         var info = ns[nid];
         if (!info) return;
         var isSel = state.selectedNodeId === nid;
+        // Skip empty indoor upstairs inn rooms on outdoor 5m street view (prevents 6-dot beaded clutter on town streets)
+        if (info.kind === 'inn_room' && !isSel && !(info.occupant_count > 0)) return;
         var nt = nodeTo5mTile(nid, sub);
         if (!nt) return;
         var s = h.w2s(nt[0], nt[1]);
