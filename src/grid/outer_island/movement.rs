@@ -744,6 +744,13 @@ pub fn apply_move_step(
         .is_some_and(|a| now_ms > 0 && a.last_step_unix_ms > 0 && now_ms.saturating_sub(a.last_step_unix_ms) < 1200);
     let flood_crossing = src_cell_id != dst_node.cell_id
         && super::live_land::is_river_crossing_impassable_for_wheels(delta, dst_node.cell_id);
+    let _ = super::tread_paths::record_tread_pass(
+        doc,
+        delta,
+        &cur_node_id,
+        target_node,
+        super::tread_paths::TREAD_FOOT_STEP,
+    );
     let crowd_bump_note =
         super::living_presence::apply_physical_crowd_bump(doc, delta, clock, &aid, dst_node, rushed_step);
     let a = delta.actors.get_mut(&aid).ok_or("找不到旅人行蹤")?;

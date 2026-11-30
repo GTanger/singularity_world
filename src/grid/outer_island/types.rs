@@ -616,6 +616,10 @@ pub struct IslandWorldDelta {
     #[serde(default)]
     pub tile_diffs: BTreeMap<u32, TileDiffEntry>,
     #[serde(default)]
+    pub tread_heat: BTreeMap<String, u16>,
+    #[serde(default)]
+    pub tread_heat_seeded: bool,
+    #[serde(default)]
     pub shop_leases: BTreeMap<String, super::shop_leases::ShopLeaseRecord>,
     #[serde(default)]
     pub place_registry: BTreeMap<String, super::place_registry::DynamicPlaceRecord>,

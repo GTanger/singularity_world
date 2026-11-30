@@ -396,6 +396,15 @@ pub fn tick_embodied_transit_vehicles(
         delta.transit_vehicles[v_idx].forward = forward;
         delta.transit_vehicles[v_idx].route_idx = next_idx;
         delta.extras_dirty = true;
+        if is_land {
+            let _ = super::tread_paths::record_tread_pass(
+                doc,
+                delta,
+                &prev_node_id,
+                &next_node_id,
+                super::tread_paths::TREAD_CART_ROLL,
+            );
+        }
 
         let cur_node = delta.transit_vehicles[v_idx].route_nodes[next_idx].clone();
         let v_name = delta.transit_vehicles[v_idx].name_zh.clone();

@@ -1027,6 +1027,16 @@ impl IslandEngine {
         build_view_json(&self.doc, &guard, viewer, &clock)
     }
 
+    pub fn build_tread_traces_payload(&self) -> Value {
+        let Ok(guard) = self.delta.read() else {
+            return json!({ "ok": false, "tread_traces": [] });
+        };
+        json!({
+            "ok": true,
+            "tread_traces": super::tread_paths::build_tread_traces_json(&self.doc, &guard),
+        })
+    }
+
     pub fn build_map_view(&self, pid: &str, fallback_name: &str) -> Value {
         self.ensure_player(pid, fallback_name);
         let clock = current_solar_clock();

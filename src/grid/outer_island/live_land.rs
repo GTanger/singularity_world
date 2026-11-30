@@ -215,6 +215,7 @@ pub fn tick_daily_live_land(
 
     for d in start_day..=end_day {
         super::cell_resources::ensure_and_regen_cell_resources(doc, delta, d);
+        let _ = super::tread_paths::decay_tread_heat_daily(delta);
         let stage = compute_seasonal_water_stage(d);
         delta.live_land.water_stage_pct = stage;
         let doy = d.rem_euclid(364);

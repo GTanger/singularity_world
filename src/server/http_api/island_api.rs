@@ -141,6 +141,13 @@ pub async fn island_leave_post(headers: HeaderMap) -> Response {
     Json(json!({ "ok": true })).into_response()
 }
 
+pub async fn island_tread_traces_get() -> Response {
+    let payload = tokio::task::spawn_blocking(|| global_island().build_tread_traces_payload())
+        .await
+        .unwrap_or_else(|_| json!({ "ok": false, "tread_traces": [] }));
+    Json(payload).into_response()
+}
+
 pub async fn island_map_get(headers: HeaderMap) -> Response {
     let Some(pid) = resolve_viewer_pid(&headers) else {
         return unauth_resp();

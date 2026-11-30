@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r23';
+  var VER = '20261130r24';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -71,6 +71,8 @@
     townBySlug: new Map(),
     townBlueprints: new Map(),
     roadBuckets: new Map(),
+    treadTraces: [],
+    treadBuckets: new Map(),
     riverBuckets: new Map(),
     propBuckets: new Map(),
     propsById: new Map(),
@@ -420,13 +422,13 @@
     }
 
     // 3. Continuous Stone Avenues (100% aligned to WGH_NODE_OFFSETS & real South Gate highway HW[0] at [0, +16] — ZERO floating dead-end stubs!)
-    // Main North-South Spine (dx = 0: north_gate -15 -> plaza 0 -> bridge +5 -> south_gate +16 -> joins HW[0])
-    for (var sy = -17; sy <= 17; sy++) {
-      setRec(cx, cy + sy, { ov: (sy >= -16 && sy <= 16) ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    // Main North-South Spine inside city walls & gate thresholds (dx = 0: north_gate -15 -> plaza 0 -> bridge +5 -> south_gate +16)
+    for (var sy = -15; sy <= 16; sy++) {
+      setRec(cx, cy + sy, { ov: OV_ROAD_STONE });
     }
-    // Main East-West Avenue (dy = 0: West Gate farm track -22 -> rope_ln -9 -> citadel -5 -> plaza 0 -> waterfront +10)
-    for (var sx = -22; sx <= 10; sx++) {
-      setRec(cx + sx, cy, { ov: sx >= -15 ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    // Main East-West Avenue inside city walls & west gate threshold (dy = 0: West Gate -14 -> citadel -5 -> plaza 0 -> waterfront +10)
+    for (var sx = -14; sx <= 10; sx++) {
+      setRec(cx + sx, cy, { ov: OV_ROAD_STONE });
     }
     // Eastern Waterfront Promenade (dx = 10, dy = -13..+15) & Inner Ring Avenues (dx = -5, dx = +5, dy = -10, dy = -5, dy = +9, dy = +13)
     for (var wy = -13; wy <= 15; wy++) setRec(cx + 10, cy + wy, { g: G_COBBLE, ov: OV_ROAD_STONE });
@@ -590,12 +592,12 @@
     for (var dy = -halfH; dy <= halfH; dy++) {
       for (var dx = -halfW; dx <= halfW; dx++) setRec(cx + dx, cy + dy, { g: townBaseG });
     }
-    // 2. Real multi-block street grid (NO toy '+' crossroad placeholder!)
-    for (var dxa = -halfW - 1; dxa <= halfW + 1; dxa++) {
-      setRec(cx + dxa, cy, { ov: Math.abs(dxa) <= halfW ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    // 2. Real multi-block stone street grid strictly inside town perimeter & gate thresholds (NO artificial dirt stubs sticking into wilderness!)
+    for (var dxa = -halfW; dxa <= halfW; dxa++) {
+      setRec(cx + dxa, cy, { ov: OV_ROAD_STONE });
     }
-    for (var dya = -halfH - 1; dya <= halfH + 1; dya++) {
-      setRec(cx, cy + dya, { ov: Math.abs(dya) <= halfH ? OV_ROAD_STONE : OV_ROAD_DIRT });
+    for (var dya = -halfH; dya <= halfH; dya++) {
+      setRec(cx, cy + dya, { ov: OV_ROAD_STONE });
     }
     if (isMajor) {
       // Inner ring avenues creating authentic town blocks around the 3x3 market plaza!
@@ -1918,6 +1920,126 @@
     ctx.restore();
   }
 
+  function setTreadTraces(rawList) {
+    if (!Array.isArray(rawList) || !shared.world) return;
+    var traces = [];
+    var buckets = new Map();
+    var B = 128;
+    for (var i = 0; i < rawList.length; i++) {
+      var r = rawList[i];
+      if (!Array.isArray(r) || r.length < 5) continue;
+      var heat = Number(r[4]) || 0;
+      if (heat < 14) continue;
+      var p0 = azToTile([Number(r[0]), Number(r[1])]);
+      var p1 = azToTile([Number(r[2]), Number(r[3])]);
+      if (!p0 || !p1) continue;
+      var ax = p0[0], ay = p0[1], bx = p1[0], by = p1[1];
+      var dist = Math.hypot(bx - ax, by - ay);
+      if (dist < 0.5 || dist > 6000) continue;
+      // Subdivide long wild segments into gently curved organic footsteps/hoofprints path
+      var steps = Math.max(2, Math.min(18, Math.ceil(dist / 28)));
+      var nx = -(by - ay) / dist, ny = (bx - ax) / dist;
+      var wobbleAmp = Math.min(4.5, dist * 0.035);
+      var seed = Math.round(ax * 7 + ay * 13 + bx * 19 + by * 23);
+      var pts = [];
+      for (var k = 0; k <= steps; k++) {
+        var t = k / steps;
+        var env = Math.sin(t * Math.PI);
+        var w = env * wobbleAmp * (Math.sin(t * Math.PI * 2 + (seed % 17)) * 0.55 + (hash2(seed, k, 919) - 0.5) * 0.9);
+        pts.push([ax + (bx - ax) * t + nx * w, ay + (by - ay) * t + ny * w]);
+      }
+      var segObj = { pts: pts, heat: heat, minX: Math.min(ax, bx) - 8, maxX: Math.max(ax, bx) + 8, minY: Math.min(ay, by) - 8, maxY: Math.max(ay, by) + 8 };
+      traces.push(segObj);
+      var gx0 = Math.floor(segObj.minX / B), gx1 = Math.floor(segObj.maxX / B);
+      var gy0 = Math.floor(segObj.minY / B), gy1 = Math.floor(segObj.maxY / B);
+      for (var gy = gy0; gy <= gy1; gy++) {
+        for (var gx = gx0; gx <= gx1; gx++) {
+          var bk = gx + ',' + gy;
+          var arr = buckets.get(bk);
+          if (!arr) { arr = []; buckets.set(bk, arr); }
+          arr.push(segObj);
+        }
+      }
+    }
+    shared.treadTraces = traces;
+    shared.treadBuckets = buckets;
+  }
+
+  function drawDynamicTreadTraces(ctx, cam, viewW, viewH, minTx, minTy, maxTx, maxTy) {
+    var s = cam.tilePx;
+    if (s < 2.2 || !shared.treadBuckets || shared.treadBuckets.size === 0) return;
+    var B = 128;
+    var gx0 = Math.floor(minTx / B) - 1, gx1 = Math.floor(maxTx / B) + 1;
+    var gy0 = Math.floor(minTy / B) - 1, gy1 = Math.floor(maxTy / B) + 1;
+    var seen = new Set();
+    var vis = [];
+    for (var gy = gy0; gy <= gy1; gy++) {
+      for (var gx = gx0; gx <= gx1; gx++) {
+        var arr = shared.treadBuckets.get(gx + ',' + gy);
+        if (!arr) continue;
+        for (var i = 0; i < arr.length; i++) {
+          var tr = arr[i];
+          if (seen.has(tr)) continue;
+          seen.add(tr);
+          if (tr.maxX < minTx - 6 || tr.minX > maxTx + 6 || tr.maxY < minTy - 6 || tr.minY > maxTy + 6) continue;
+          vis.push(tr);
+        }
+      }
+    }
+    if (!vis.length) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (var vi = 0; vi < vis.length; vi++) {
+      var item = vis[vi];
+      var pts = item.pts;
+      var heat = item.heat;
+      if (pts.length < 2) continue;
+      // 1. Soft translucent trampled-grass / beaten-earth bed (NO dark road casing — purely worn ground!)
+      var baseAlpha = Math.min(0.42, 0.08 + (heat / 320) * 0.34);
+      var baseW = Math.max(1.8, s * (0.42 + Math.min(0.32, heat / 400)));
+      ctx.beginPath();
+      for (var pi = 0; pi < pts.length; pi++) {
+        var sx = (pts[pi][0] - cam.x) * s + viewW * 0.5;
+        var sy = (pts[pi][1] - cam.y) * s + viewH * 0.5;
+        if (pi === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      }
+      ctx.strokeStyle = 'rgba(148, 130, 86, ' + baseAlpha.toFixed(3) + ')';
+      ctx.lineWidth = baseW;
+      ctx.stroke();
+
+      // 2. Worn earth centerline for regularly trodden footpaths (heat >= 60)
+      if (heat >= 60) {
+        var midAlpha = Math.min(0.34, ((heat - 60) / 300) * 0.34);
+        ctx.strokeStyle = 'rgba(182, 160, 114, ' + midAlpha.toFixed(3) + ')';
+        ctx.lineWidth = Math.max(1.0, s * 0.30);
+        ctx.stroke();
+      }
+
+      // 3. Subtle twin wagon-wheel ruts where land carriages repeatedly roll (heat >= 160 & close/mid zoom)
+      if (heat >= 160 && s >= 7.5) {
+        var rutAlpha = Math.min(0.36, ((heat - 160) / 360) * 0.36);
+        var rutOff = s * 0.16;
+        ctx.strokeStyle = 'rgba(116, 94, 60, ' + rutAlpha.toFixed(3) + ')';
+        ctx.lineWidth = Math.max(0.8, s * 0.085);
+        for (var side = -1; side <= 1; side += 2) {
+          ctx.beginPath();
+          for (var ri = 0; ri < pts.length; ri++) {
+            var pA = pts[Math.max(0, ri - 1)], pB = pts[Math.min(pts.length - 1, ri + 1)];
+            var dx = pB[0] - pA[0], dy = pB[1] - pA[1];
+            var dl = Math.hypot(dx, dy) || 1;
+            var rnx = (-dy / dl) * rutOff * side, rny = (dx / dl) * rutOff * side;
+            var rsx = (pts[ri][0] - cam.x) * s + viewW * 0.5 + rnx;
+            var rsy = (pts[ri][1] - cam.y) * s + viewH * 0.5 + rny;
+            if (ri === 0) ctx.moveTo(rsx, rsy); else ctx.lineTo(rsx, rsy);
+          }
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
   function drawTownGroundInsets(ctx, cam, viewW, viewH) {
     var list = shared.townGroundInsets;
     if (!list || !list.length) return;
@@ -1968,6 +2090,10 @@
         shared.worldTiles = shared.world.world_tiles;
         shared.lutSize = shared.world.lut_size;
         shared.macroImg = res[2];
+        // Pull live server foot/cart tread traces (non-blocking; purely real footsteps & land carriages)
+        fetch('/api/island/tread_traces').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+          if (d && Array.isArray(d.tread_traces)) setTreadTraces(d.tread_traces);
+        }).catch(function () {});
         var manifest = res[3];
         shared.handAtlas.buildingsImg = res[4] || null;
         shared.handAtlas.meta = res[5] || null;
@@ -2837,29 +2963,9 @@
       }
       drawTownGroundInsets(ctx, cam, viewW, viewH);
 
-      // Layer 3 (Macro/Regional, s < 3.5): Crisp vector highway threads & cartographic town markers stacked ABOVE the transparent 5m coordinate grid!
+      // Layer 3 (Macro/Regional, s < 3.5): Pure natural island — NO pre-baked static highway lines! Only cartographic town markers stacked ABOVE the transparent 5m grid!
       if (s < 3.5 && microAlpha < 0.999) {
         ctx.save();
-        // Subtle hand-inked ochre highways scaling naturally from 20km overview to 5km regional view
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        var hwCasingW = Math.max(1.8, Math.min(4.2, 2.2 * s + 1.4));
-        var hwCoreW = Math.max(1.0, Math.min(2.6, 1.3 * s + 0.8));
-        ctx.beginPath();
-        shared.world.highways.forEach(function (hw) {
-          if (!hw.points || hw.points.length < 2) return;
-          for (var hi = 0; hi < hw.points.length; hi++) {
-            var sp = w2s(hw.points[hi][0], hw.points[hi][1]);
-            if (hi === 0) ctx.moveTo(sp[0], sp[1]); else ctx.lineTo(sp[0], sp[1]);
-          }
-        });
-        ctx.strokeStyle = 'rgba(82, 58, 32, 0.42)';
-        ctx.lineWidth = hwCasingW;
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(232, 214, 170, 0.78)';
-        ctx.lineWidth = hwCoreW;
-        ctx.stroke();
-
         shared.world.towns.forEach(function (town) {
           var tp = w2s(town.tile[0], town.tile[1]);
           if (tp[0] < -40 || tp[0] > viewW + 40 || tp[1] < -40 || tp[1] > viewH + 40) return;
@@ -3070,45 +3176,8 @@
         // Layer 3: Everything below this point stacks cleanly ABOVE the transparent 5m coordinate grid!
         ctx.save();
 
-        // M4. Smooth Hand-Inked Packed-Earth Approach Highways (ALWAYS drawn over bare-ground insets, terminating cleanly at each town's real City Gate!)
-        {
-          var hbx0M = Math.floor(btx0 / 128) - 1, hbx1M = Math.floor(btx1 / 128) + 1;
-          var hby0M = Math.floor(bty0 / 128) - 1, hby1M = Math.floor(bty1 / 128) + 1;
-          var seenMidSeg = new Set();
-          ctx.save();
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.beginPath();
-          var hasMidRoad = false;
-          for (var hby = hby0M; hby <= hby1M; hby++) {
-            for (var hbx = hbx0M; hbx <= hbx1M; hbx++) {
-              var mSegs = shared.roadBuckets.get(hbx + ',' + hby);
-              if (!mSegs) continue;
-              for (var msi = 0; msi < mSegs.length; msi++) {
-                var mseg = mSegs[msi];
-                if (seenMidSeg.has(mseg)) continue;
-                seenMidSeg.add(mseg);
-                if (Math.max(mseg.ax, mseg.bx) < btx0 - 4 || Math.min(mseg.ax, mseg.bx) > btx1 + 4 ||
-                    Math.max(mseg.ay, mseg.by) < bty0 - 4 || Math.min(mseg.ay, mseg.by) > bty1 + 4) continue;
-                ctx.moveTo((mseg.ax - cam.x) * s + viewW * 0.5, (mseg.ay - cam.y) * s + viewH * 0.5);
-                ctx.lineTo((mseg.bx - cam.x) * s + viewW * 0.5, (mseg.by - cam.y) * s + viewH * 0.5);
-                hasMidRoad = true;
-              }
-            }
-          }
-          if (hasMidRoad) {
-            ctx.strokeStyle = 'rgba(98, 74, 44, 0.44)';
-            ctx.lineWidth = Math.max(3.4, s * 1.06);
-            ctx.stroke();
-            ctx.strokeStyle = '#dac395';
-            ctx.lineWidth = Math.max(2.2, s * 0.72);
-            ctx.stroke();
-            ctx.strokeStyle = 'rgba(248, 236, 206, 0.34)';
-            ctx.lineWidth = Math.max(0.9, s * 0.24);
-            ctx.stroke();
-          }
-          ctx.restore();
-        }
+        // M4. Dynamic Real-Tread Wilderness Traces (ONLY where real residents, players, or land carriages actually walk/roll — ZERO pre-baked static wild roads!)
+        drawDynamicTreadTraces(ctx, cam, viewW, viewH, btx0, bty0, btx1, bty1);
 
         // M5. Crisp Architectural Town Layer (Cobble Avenues, Masonry Walls, Piers, Bridges & Real Scaled Watercolor Roofs!)
         var tileDraw = stride * s;
@@ -3438,81 +3507,8 @@
             }
             ctx.restore();
           }
-          // Pass 2a: Unified World-Space Organic Dirt Roads (OV_ROAD_DIRT)
-          //          Stroke true continuous highway/trail polylines from roadBuckets directly (ZERO 2×2 pinholes & ZERO staircase jaggies at any angle!)
-          //          plus tile-to-tile links for town-blueprint dirt approaches!
-          ctx.save();
-          ctx.beginPath();
-          var hasAnyDirt = false;
-          // 1. Real island road network polylines visible in viewport (clipped off open ocean via chunk check at endpoints/midpoint)
-          var rbx0 = Math.floor(tx0 / 128) - 1, rbx1 = Math.floor(tx1 / 128) + 1;
-          var rby0 = Math.floor(ty0 / 128) - 1, rby1 = Math.floor(ty1 / 128) + 1;
-          var drawnSegs = new Set();
-          for (var rby = rby0; rby <= rby1; rby++) {
-            for (var rbx = rbx0; rbx <= rbx1; rbx++) {
-              var segs = shared.roadBuckets.get(rbx + ',' + rby);
-              if (!segs) continue;
-              for (var si = 0; si < segs.length; si++) {
-                var seg = segs[si];
-                if (drawnSegs.has(seg)) continue;
-                drawnSegs.add(seg);
-                if (Math.max(seg.ax, seg.bx) < tx0 - 4 || Math.min(seg.ax, seg.bx) > tx1 + 4 ||
-                    Math.max(seg.ay, seg.by) < ty0 - 4 || Math.min(seg.ay, seg.by) > ty1 + 4) continue;
-                ctx.moveTo((seg.ax - cam.x) * s + viewW * 0.5, (seg.ay - cam.y) * s + viewH * 0.5);
-                ctx.lineTo((seg.bx - cam.x) * s + viewW * 0.5, (seg.by - cam.y) * s + viewH * 0.5);
-                hasAnyDirt = true;
-              }
-            }
-          }
-          // 2. Town-blueprint cardinal dirt approaches (outside city walls)
-          for (var dry = ty0 - 1; dry <= ty1 + 1; dry++) {
-            for (var drx = tx0 - 1; drx <= tx1 + 1; drx++) {
-              var drt = sampleTileFull(drx, dry);
-              if (!(drt.ov & OV_ROAD_DIRT)) continue;
-              // Only draw tile-to-tile if inside a town blueprint area (island highways already stroked cleanly above!)
-              var inBp = false;
-              var ntList = findNearbyTowns(drx, dry);
-              for (var ti2 = 0; ti2 < ntList.length; ti2++) {
-                if (Math.abs(ntList[ti2].tile[0] - drx) <= 30 && Math.abs(ntList[ti2].tile[1] - dry) <= 30) { inBp = true; break; }
-              }
-              if (!inBp) continue;
-              hasAnyDirt = true;
-              var cx0 = (drx + 0.5 - cam.x) * s + viewW * 0.5;
-              var cy0 = (dry + 0.5 - cam.y) * s + viewH * 0.5;
-              if (sampleTileFull(drx + 1, dry).ov & (OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER)) {
-                ctx.moveTo(cx0, cy0); ctx.lineTo(cx0 + s, cy0);
-              }
-              if (sampleTileFull(drx, dry + 1).ov & (OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER)) {
-                ctx.moveTo(cx0, cy0); ctx.lineTo(cx0, cy0 + s);
-              }
-            }
-          }
-          if (hasAnyDirt) {
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-            // Soft outer earthen verge
-            ctx.strokeStyle = 'rgba(116, 92, 60, 0.34)';
-            ctx.lineWidth = s * 0.68;
-            ctx.stroke();
-            // Textured world-aligned watercolor dirt road
-            if (shared.dirtTileCanvas) {
-              var dp = ctx.createPattern(shared.dirtTileCanvas, 'repeat');
-              if (dp && dp.setTransform && typeof DOMMatrix !== 'undefined') {
-                var scD = s / 160;
-                dp.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scD, scD));
-              }
-              ctx.strokeStyle = dp || '#c9b386';
-            } else {
-              ctx.strokeStyle = '#c9b386';
-            }
-            ctx.lineWidth = s * 0.54;
-            ctx.stroke();
-            // Subtle worn trail centerline
-            ctx.strokeStyle = 'rgba(242, 226, 190, 0.22)';
-            ctx.lineWidth = s * 0.22;
-            ctx.stroke();
-          }
-          ctx.restore();
+          // Pass 2a: Dynamic Real-Tread Footpaths & Cart Ruts (ZERO pre-baked static wild dirt roads!)
+          drawDynamicTreadTraces(ctx, cam, viewW, viewH, tx0, ty0, tx1, ty1);
 
           // Pass 2b: Continuous overlays (rivers, stone avenues, bridges, wooden piers, city walls, fences)
           for (var oy = ty0; oy <= ty1; oy++) {
@@ -4296,6 +4292,7 @@
     mount: mount,
     ensureLoaded: ensureLoaded,
     syncFromServerView: syncFromServerView,
+    setTreadTraces: setTreadTraces,
     getWorld: function () { return shared.world; },
     getTownBlueprint: function (slug) {
       if (!shared.ready || !slug) return null;

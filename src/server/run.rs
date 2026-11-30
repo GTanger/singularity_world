@@ -172,6 +172,7 @@ pub async fn run(cfg: Server) -> anyhow::Result<()> {
         .route("/api/island/pulse", get(http_api::island_pulse_get))
         .route("/api/island/leave", post(http_api::island_leave_post))
         .route("/api/island/map", get(http_api::island_map_get))
+        .route("/api/island/tread_traces", get(http_api::island_tread_traces_get))
         .route("/api/island/setup", post(http_api::island_setup_post))
         .route("/api/island/move", post(http_api::island_move_post))
         .route("/api/island/act", post(http_api::island_act_post))

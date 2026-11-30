@@ -98,6 +98,7 @@ pub mod scene_objects;
 pub mod scene_sockets;
 pub mod shop_leases;
 pub mod sim_tick;
+pub mod tread_paths;
 pub mod slow_think;
 pub mod surface_cues;
 pub mod transit_and_cargo;

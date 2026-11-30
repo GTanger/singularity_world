@@ -225,6 +225,10 @@
   function drawAtlas5mOverlays(ctx, viewW, viewH, cam, h) {
     if (!state.snap || !state.snap.map || !state.snap.map.substrate) return;
     var sub = state.snap.map.substrate;
+    if (window.Island5mEngine && window.Island5mEngine.setTreadTraces && Array.isArray(sub.tread_traces) && state._lastTreadRef !== sub.tread_traces) {
+      state._lastTreadRef = sub.tread_traces;
+      window.Island5mEngine.setTreadTraces(sub.tread_traces);
+    }
     var m = state.snap.map || {};
     var ns = state.snap.node_summary || {};
     var lw = (state.snap.autonomy_pulse && state.snap.autonomy_pulse.live_world) || {};

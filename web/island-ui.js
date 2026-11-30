@@ -924,6 +924,9 @@
       appState.lastCellId = m.current_cell_id;
       appState.lastMapNodeId = m.current_node_id;
       appState.mapData = m;
+      if (window.Island5mEngine && window.Island5mEngine.setTreadTraces && m.substrate && Array.isArray(m.substrate.tread_traces)) {
+        window.Island5mEngine.setTreadTraces(m.substrate.tread_traces);
+      }
       renderDesktopMiniMap();
       if (appState.mapOpen) {
         renderFullscreenMap();

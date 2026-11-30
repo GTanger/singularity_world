@@ -25,6 +25,7 @@ pub use eco::{
 };
 pub use island_api::{
     island_act_post, island_leave_post, island_map_get, island_move_post, island_pulse_get,
+    island_tread_traces_get,
     island_qa_cleanup_post, island_scroll_get, island_setup_post, island_state_get,
     island_talk_post,
 };

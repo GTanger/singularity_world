@@ -387,5 +387,6 @@ pub fn build_full_revealed_substrate_json(
         "adjacent_exits": [],
         "node_anchors": node_anchors,
         "cell_grid_centers": cell_grid_centers,
+        "tread_traces": super::tread_paths::build_tread_traces_json(doc, delta),
     })
 }

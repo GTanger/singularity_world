@@ -409,6 +409,7 @@ pub fn tick_outer_island_world(
     }
     super::rural_migrate::ensure_rural_runtime_initialized(doc, delta, clock.game_days);
     super::transit_and_cargo::tick_embodied_transit_vehicles(doc, delta, clock);
+    super::tread_paths::ensure_tread_heat_seeded_once(doc, delta);
     super::ongoing_activity::tick_ongoing_activities(doc, delta, clock);
     awaken_lived_concerns_and_intentions_once(doc, delta, clock);
 
