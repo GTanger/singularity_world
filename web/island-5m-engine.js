@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r43';
+  var VER = '20261130r44';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -74,6 +74,7 @@
     townByCellId: new Map(),
     townBlueprints: new Map(),
     roadBuckets: new Map(),
+    passBuckets: new Map(),
     treadTraces: [],
     treadBuckets: new Map(),
     liveVehicles: new Map(),
@@ -1121,12 +1122,14 @@
     }
 
     var rbx = Math.floor((baseTx + 16) / 128), rby = Math.floor((baseTy + 16) / 128);
-    var roadSegs = [], riverSegs = [];
+    var roadSegs = [], passSegs = [], riverSegs = [];
     for (var rdy = -1; rdy <= 1; rdy++) {
       for (var rdx = -1; rdx <= 1; rdx++) {
         var bk = (rbx + rdx) + ',' + (rby + rdy);
         var rs = shared.roadBuckets.get(bk);
         if (rs) for (var a = 0; a < rs.length; a++) roadSegs.push(rs[a]);
+        var ps = shared.passBuckets.get(bk);
+        if (ps) for (var pi3 = 0; pi3 < ps.length; pi3++) passSegs.push(ps[pi3]);
         var rvs = shared.riverBuckets.get(bk);
         if (rvs) for (var b = 0; b < rvs.length; b++) riverSegs.push(rvs[b]);
       }
@@ -1188,6 +1191,21 @@
             var pDistSq = pdx * pdx + pdy * pdy;
             // Carve organic walkable pass clearing around persistent mountain landmarks (stone pillars, milestones, steles)
             if (pDistSq <= 8.5 + smoothNoise(tx, ty, 4.2, 811) * 3.2) {
+              g = G_GRASS;
+              break;
+            }
+          }
+        }
+        if (g !== G_SEA && g !== G_SHALLOW && passSegs.length) {
+          // Real mountain passes & timber river bridges along island corridors (ZERO painted dirt highways on meadows!)
+          for (var psi = 0; psi < passSegs.length; psi++) {
+            var pseg = passSegs[psi];
+            var pSq = distSegSq(tx + 0.5, ty + 0.5, pseg.ax, pseg.ay, pseg.bx, pseg.by);
+            if ((ov & OV_RIVER) && pSq <= 1.25) {
+              ov |= OV_BRIDGE;
+              break;
+            }
+            if ((g === G_MOUNTAIN || g === G_CLIFF) && pSq <= (4.0 + smoothNoise(tx, ty, 4.2, 811) * 2.2)) {
               g = G_GRASS;
               break;
             }
@@ -1339,12 +1357,17 @@
             (rly > 0 && ground[ridx - CHUNK_SIZE] !== G_MOUNTAIN && ground[ridx - CHUNK_SIZE] !== G_CLIFF) ||
             (rly + 1 < CHUNK_SIZE && ground[ridx + CHUNK_SIZE] !== G_MOUNTAIN && ground[ridx + CHUNK_SIZE] !== G_CLIFF);
 
-          // Check distance to nearest road centerline (keeps giant peaks behind the pass wall, never covering the road!)
+          // Check distance to nearest road/pass centerline (keeps giant peaks behind the pass wall, never covering the pass!)
           var minRdSq = 9999;
           for (var rdi = 0; rdi < roadSegs.length; rdi++) {
             var rds2 = roadSegs[rdi];
             var ds = distSegSq(rtx + 0.5, rty + 0.5, rds2.ax, rds2.ay, rds2.bx, rds2.by);
             if (ds < minRdSq) minRdSq = ds;
+          }
+          for (var pdi = 0; pdi < passSegs.length; pdi++) {
+            var pds2 = passSegs[pdi];
+            var dsp = distSegSq(rtx + 0.5, rty + 0.5, pds2.ax, pds2.ay, pds2.bx, pds2.by);
+            if (dsp < minRdSq) minRdSq = dsp;
           }
 
           var locElev = sampleLutElev(rtx + 0.5, rty + 0.5);
@@ -1370,7 +1393,7 @@
               tx: p3x,
               ty: p3y,
               size_m: sz3,
-              collide_m: 0,
+              collide_m: sz3 * 0.20,
               spIdx: spP3,
               sway: (hash2(rtx * 13, rty * 19, 983) - 0.5) * 0.08,
             });
@@ -1403,7 +1426,7 @@
               tx: p2x,
               ty: p2y,
               size_m: sz2,
-              collide_m: 0,
+              collide_m: sz2 * 0.16,
               spIdx: spP2,
               sway: (hash2(rtx * 17, rty * 23, 987) - 0.5) * 0.10,
             });
@@ -1487,7 +1510,8 @@
     var t = sampleTileFull(tx, ty);
     if (t.ov & (OV_BRIDGE | OV_PIER)) return false;
     if (t.g === G_SEA || t.g === G_SHALLOW || (t.ov & OV_RIVER)) return true;
-    if (t.bld !== BLD_NONE || t.g === G_CLIFF || t.g === G_MOUNTAIN) return true;
+    // Buildings are solid; mountain & cliff ground is hikeable at slower slope footing while granite peak spires & boulders enforce real circular collision in canStandAt!
+    if (t.bld !== BLD_NONE) return true;
     if (t.ov & OV_WALL) {
       var fx = wx - tx, fy = wy - ty;
       return fx > 0.25 && fx < 0.75 && fy > 0.25 && fy < 0.75;
@@ -1728,8 +1752,8 @@
       var minTrunk = (tr.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
       if (Math.hypot(wx - tr.tx, wy - tr.ty) < minTrunk) return false;
     }
-    // Real circular foothill boulder collision
-    var nearRocks = queryRocksInRect(wx - 1.5, wy - 1.5, wx + 1.5, wy + 1.5);
+    // Real circular mountain-peak, crag & foothill-boulder collision
+    var nearRocks = queryRocksInRect(wx - 3.6, wy - 3.6, wx + 3.6, wy + 3.6);
     for (var ri = 0; ri < nearRocks.length; ri++) {
       var rk = nearRocks[ri];
       if (!rk.collide_m || rk.collide_m <= 0) continue;
@@ -3382,7 +3406,12 @@
           if (!arr) { arr = []; shared.townSpatial.set(k, arr); }
           arr.push(town);
         });
-        // Wild footpaths & cart ruts emerge exclusively from real dynamic `treadTraces`; do NOT stamp static `world.highways` into `roadBuckets` (prevents ghost forest corridors & false wild "驛道土路" HUD labels!)
+        // Wild footpaths & cart ruts emerge exclusively from real dynamic `treadTraces`; index `world.highways` into `passBuckets` strictly for walkable mountain passes & timber river bridges (NEVER stamps static dirt roads!).
+        (shared.world.highways || []).forEach(function (hw) {
+          if (hw && Array.isArray(hw.points) && hw.points.length >= 2) {
+            indexPolylineBuckets(shared.passBuckets, hw.points, hw, 128, 5);
+          }
+        });
         shared.world.rivers.forEach(function (rv) { indexPolylineBuckets(shared.riverBuckets, rv.points, rv, 128, (rv.width_tiles || 3) + 2); });
         // Index persistent world props (stone pillars, town steles, milestones, etc.) into 64-tile spatial hash
         (shared.world.props || []).forEach(function (rawProp) {
@@ -5919,7 +5948,12 @@
             }
             if (mx !== 0 || my !== 0) {
               var isRun = liveState.clickRun || keys.has('shift');
-              var speedMps = isRun ? 3.8 : 1.4;
+              var underFoot = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
+              var onPaved = !!(underFoot && (underFoot.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER)));
+              var slopeFactor = (!onPaved && underFoot && underFoot.g === G_MOUNTAIN)
+                ? 0.65
+                : ((!onPaved && underFoot && underFoot.g === G_CLIFF) ? 0.78 : 1.0);
+              var speedMps = (isRun ? 3.8 : 1.4) * slopeFactor;
               var step = (speedMps / TILE_M) * dt;
               var nx = liveState.x + mx * step, ny = liveState.y + my * step;
               var moved = false;
@@ -6022,6 +6056,20 @@
         cam.y = liveState.y;
         if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
         updateBtns();
+      },
+      walkToStopAnchor: function () {
+        if (!shared.ready || liveState.transit) return { ok: false, distM: 0 };
+        var distM = Math.round(Math.hypot(liveState.anchorX - liveState.x, liveState.anchorY - liveState.y) * TILE_M);
+        liveState.clickRun = false;
+        liveState.targetX = liveState.anchorX;
+        liveState.targetY = liveState.anchorY;
+        liveState.pendingMoveNode = null;
+        liveState.pendingEnterDoor = null;
+        liveState.pendingInspectProp = null;
+        cam.follow = true;
+        if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
+        updateBtns();
+        return { ok: true, distM: distM };
       },
       walkToExit: function (nodeId, runFast) {
         if (!shared.ready || !nodeId) return { ok: false, reason: 'not_ready' };

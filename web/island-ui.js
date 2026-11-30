@@ -1656,12 +1656,22 @@
         }
         var boardHtml = '';
         if (!view.transit && !view.skirmish && matchedSb) {
-          boardHtml =
-            '<div style="margin-top:10px;">' +
-            '<button type="button" class="oi-deed-btn" data-sheet-act="board_transit" data-sheet-param="' + esc(veh.line_id) + '" data-close-on-ok="1">' +
-            '<strong>' + (matchedSb.at_node_now ? '立即登乘【' + esc(veh.name_zh) + '】' : '站牌候車待乘此班線') + ' · ' + esc(veh.fare_copper || 2) + ' 枚銅幣</strong>' +
-            '<small>' + esc(matchedSb.at_node_now ? (matchedSb.status_zh || '正停靠本站') : ((matchedSb.status_zh || '行進中') + '（進站自動登乘，不瞬移拉車）')) + '</small>' +
-            '</button></div>';
+          var alreadyWaitingHere = !!(view.waiting_transit && view.waiting_transit.line_id === veh.line_id);
+          if (alreadyWaitingHere) {
+            boardHtml =
+              '<div style="margin-top:10px;">' +
+              '<button type="button" class="oi-deed-btn" data-sheet-act="cancel_waiting_transit" data-sheet-param="" data-close-on-ok="1">' +
+              '<strong>已在本站候車待乘中（點此取消）</strong>' +
+              '<small>車船實際進站將自動付票登乘；自行走離站牌亦會取消</small>' +
+              '</button></div>';
+          } else {
+            boardHtml =
+              '<div style="margin-top:10px;">' +
+              '<button type="button" class="oi-deed-btn" data-sheet-act="board_transit" data-sheet-param="' + esc(veh.line_id) + '" data-close-on-ok="1">' +
+              '<strong>' + (matchedSb.at_node_now ? '立即登乘【' + esc(veh.name_zh) + '】' : '站牌候車待乘此班線') + ' · ' + esc(veh.fare_copper || 2) + ' 枚銅幣</strong>' +
+              '<small>' + esc(matchedSb.at_node_now ? (matchedSb.status_zh || '正停靠本站') : ((matchedSb.status_zh || '行進中') + '（進站自動登乘，不瞬移拉車）')) + '</small>' +
+              '</button></div>';
+          }
         }
         bodyEl.innerHTML =
           '<div class="oi-kv-list">' +
@@ -2475,6 +2485,17 @@
         var sAct = sheetActBtn.getAttribute('data-sheet-act');
         var sParam = sheetActBtn.getAttribute('data-sheet-param') || '';
         var closeOnOk = sheetActBtn.getAttribute('data-close-on-ok') === '1';
+        if ((sAct === 'board_transit' || sAct === 'board_carriage_west' || sAct === 'board_carriage_east') && window.Island5mEngine) {
+          var curScB = appState.view && appState.view.scene;
+          var dsB = window.Island5mEngine._debugState ? window.Island5mEngine._debugState() : null;
+          if (curScB && !curScB.indoor && !curScB.dungeon && dsB && Math.hypot(dsB.x - dsB.anchorX, dsB.y - dsB.anchorY) > 12) {
+            var engB = modalMap5m || miniMap5m;
+            var walkBack = engB && engB.walkToStopAnchor ? engB.walkToStopAnchor() : { distM: Math.round(Math.hypot(dsB.x - dsB.anchorX, dsB.y - dsB.anchorY) * 5) };
+            closeSheet();
+            showToast('你已走離站牌 ' + walkBack.distM + 'm，正靠雙腳走回站牌旁，抵達後即可候車登乘。');
+            return;
+          }
+        }
         apiJson('/api/island/act', 'POST', {
           action: sAct,
           param: sParam
