@@ -776,10 +776,40 @@ pub fn apply_vignette_intervene(
                 t2.display_name.clone()
             };
             if mode == "observe_duo" {
-                let msg = format!(
-                    "你不動聲色站在一旁，把{}與{}的對話口風與眉目情勢暗自記在心裡。",
-                    t1_name, t2_name
-                );
+                let cur_cell = doc.nodes.get(&node_id).map_or(0, |n| n.cell_id);
+                let overheard_fact = super::town_social_life::collect_local_town_pulse_facts(
+                    doc, delta, cur_cell,
+                )
+                .into_iter()
+                .next()
+                .or_else(|| {
+                    delta.actors.get(&t1_id).and_then(|t1| {
+                        t1.mind
+                            .ltm
+                            .episodic
+                            .iter()
+                            .rev()
+                            .find(|e| e.tier == EvidenceTier::FamilyOral && e.subjective_zh.chars().count() >= 8)
+                            .map(|e| format!("家傳舊聞：{}", e.subjective_zh.trim_end_matches('。')))
+                    })
+                });
+                let (msg, mem_line) = if let Some(fact) = overheard_fact {
+                    (
+                        format!(
+                            "你不動聲色站在一旁，將{}與{}提及的實況暗自記下：{}。",
+                            t1_name, t2_name, fact
+                        ),
+                        format!("在場聽見{}與{}提及：{}", t1_name, t2_name, fact),
+                    )
+                } else {
+                    (
+                        format!(
+                            "你不動聲色站在一旁，把{}與{}的對話口風與眉目情勢暗自記在心裡。",
+                            t1_name, t2_name
+                        ),
+                        format!("在場聽見{}與{}的交談與恩怨口風", t1_name, t2_name),
+                    )
+                };
                 if let Some(p) = delta.actors.get_mut(&aid) {
                     p.mind.ingest_historical_episode(
                         &format!("obs:{}:{}:{}", clock.game_days, t1_id, t2_id),
@@ -790,9 +820,9 @@ pub fn apply_vignette_intervene(
                         EvidenceTier::DirectWitness,
                         95,
                         92,
-                        22,
+                        24,
                         1,
-                        format!("在場聽見{}與{}的交談與恩怨口風", t1_name, t2_name),
+                        mem_line,
                     );
                     push_breath(p, msg.clone());
                     p.mark_mutated();

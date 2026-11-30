@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r27';
+  var VER = '20261130r28';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1976,7 +1976,7 @@
     var c0 = sampleTerrainAtTile(rx, ry).cls;
     if (c0 === LUT_SHALLOW_SEA || c0 === LUT_DEEP_SEA) {
       var res0 = [tx, ty];
-      if (cacheKey) shared.bargeSeaAnchorCache.set(cacheKey, res0);
+      if (cacheKey && shared.bargeSeaAnchorCache.size < 2048) shared.bargeSeaAnchorCache.set(cacheKey, res0);
       return res0;
     }
     // Spiral search outward in 16 radial directions up to 2400 tiles (~12km) to anchor coastal barges strictly on real ocean water!
@@ -1995,13 +1995,13 @@
           var outY = sy + Math.sin(ang) * 14;
           var outCls = sampleTerrainAtTile(Math.round(outX), Math.round(outY)).cls;
           var finalPt = (outCls === LUT_SHALLOW_SEA || outCls === LUT_DEEP_SEA) ? [outX, outY] : [sx, sy];
-          if (cacheKey) shared.bargeSeaAnchorCache.set(cacheKey, finalPt);
+          if (cacheKey && shared.bargeSeaAnchorCache.size < 2048) shared.bargeSeaAnchorCache.set(cacheKey, finalPt);
           return finalPt;
         }
       }
     }
     var fallback = [tx, ty];
-    if (cacheKey) shared.bargeSeaAnchorCache.set(cacheKey, fallback);
+    if (cacheKey && shared.bargeSeaAnchorCache.size < 2048) shared.bargeSeaAnchorCache.set(cacheKey, fallback);
     return fallback;
   }
 
@@ -2123,7 +2123,7 @@
     shared.liveVehicles.forEach(function (ve) {
       if (!ve.raw) return;
       var tp0 = sampleVehicleTilePos(ve, now);
-      if (ve.raw.mode === 'barge') tp0 = findNearestSeaTile(tp0[0], tp0[1], null);
+      if (ve.raw.mode === 'barge') tp0 = findNearestSeaTile(tp0[0], tp0[1], 'q:' + Math.round(tp0[0] / 4) + ',' + Math.round(tp0[1] / 4));
       var bk0 = Math.round(tp0[0]) + ',' + Math.round(tp0[1]);
       slotTotals.set(bk0, (slotTotals.get(bk0) || 0) + 1);
     });
@@ -2133,7 +2133,7 @@
       if (!r) return;
       var tp = sampleVehicleTilePos(ve, now);
       if (r.mode === 'barge') {
-        tp = findNearestSeaTile(tp[0], tp[1], null);
+        tp = findNearestSeaTile(tp[0], tp[1], 'q:' + Math.round(tp[0] / 4) + ',' + Math.round(tp[1] / 4));
       }
       var sx = (tp[0] - cam.x) * s + viewW * 0.5;
       var sy = (tp[1] - cam.y) * s + viewH * 0.5;
@@ -4454,9 +4454,11 @@
         ctx.restore();
       }
 
-      // Live embodied carriages & harbor barges (all 11 real vehicles across all zoom scales)
+      // Live embodied carriages & harbor barges (rendered on game views; /world_atlas draws its own observatory vehicle overlay!)
       drawnVehicles = [];
-      drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
+      if (!isAtlas) {
+        drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
+      }
 
       if (!isAtlas) {
         if (!isMicro) {

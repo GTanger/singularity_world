@@ -453,6 +453,7 @@ pub fn build_view_json(
             "exits": exits_out,
             "actions": scene_actions,
             "transit_signboards": super::transit_and_cargo::build_node_transit_signboards(doc, delta, &node.id),
+            "town_lead": super::town_social_life::build_active_town_lead_json(doc, delta, node),
             "breaths": super::surface_cues::filter_clean_scene_breaths(&viewer.recent_breaths, &clock.bell_label),
             "static_map": {
                 "cell_id": node.cell_id,

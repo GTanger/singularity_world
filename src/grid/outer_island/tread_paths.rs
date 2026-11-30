@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::clock_and_lang::SolarClockSnapshot;
-use super::movement::push_breath;
+use super::movement::{push_breath, take_clean_carry_items};
 use super::types::{IslandWorldDelta, SpatialNodeDef, WorldStaticDoc};
 
 pub const TREAD_FOOT_STEP: u16 = 2;
@@ -372,18 +372,27 @@ pub fn append_tread_track_scene_objects<F>(
             "眼前是未經踩踏的原始草坡與林緣，蹲身查驗泥面與風向，仍能辨出近鄰一帶有無人馬或營寨異動。",
         )
     };
+    let mut opts = vec![json!({
+        "id": "inspect_tracks",
+        "param": "",
+        "label": "蹲身辨跡（察看足跡、車馬與鄰近動靜）",
+        "sub": "依真實踏痕與在途車馬判讀去向",
+    })];
+    if matches!(node.kind.as_str(), "wild" | "road" | "summit_outlook") {
+        opts.push(json!({
+            "id": "wild_field_camp",
+            "param": "",
+            "label": "尋背風處紮營歇腳（有柴生火／無柴短歇）",
+            "sub": "耗 1 份漂流木或木炭生暖火大回氣，無柴亦可背風喘氣",
+        }));
+    }
     objects.push(json!({
         "object_id": "obj:ground_tracks",
         "name": name,
         "cue": cue,
         "desc": desc,
         "direct_action": Value::Null,
-        "options": [{
-            "id": "inspect_tracks",
-            "param": "",
-            "label": "蹲身辨跡（察看足跡、車馬與鄰近動靜）",
-            "sub": "依真實踏痕與在途車馬判讀去向",
-        }],
+        "options": opts,
     }));
     push_audit(
         "inspect_tracks",
@@ -393,6 +402,68 @@ pub fn append_tread_track_scene_objects<F>(
         "object",
         "obj:ground_tracks",
     );
+    if matches!(node.kind.as_str(), "wild" | "road" | "summit_outlook") {
+        push_audit(
+            "wild_field_camp",
+            "",
+            "尋背風處紮營歇腳",
+            "荒野生火回氣或背風短歇",
+            "object",
+            "obj:ground_tracks",
+        );
+    }
+}
+
+/// 荒野實地紮營歇腳（嚴守物資守恆與零讀秒等待）：
+/// - 若背囊攜有真實 `driftwood` 或 `charcoal_sack`，消耗 1 份生起防風小火堆回氣 `38` 點；
+/// - 無柴火時亦可倚靠背風岩坡／老樹幹短歇回氣 `14` 點（不低於 `18` 點疲乏下限，不取代城內宿房安睡）。
+pub fn apply_wild_field_camp(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    clock: &SolarClockSnapshot,
+    aid: &str,
+    node: &SpatialNodeDef,
+) -> Result<String, String> {
+    if node.indoor || node.dungeon || !matches!(node.kind.as_str(), "wild" | "road" | "summit_outlook") {
+        return Err("城鎮石板街巷與室內無須就地紮營，請於荒野坡地、林徑或山頭背風處歇腳。".to_string());
+    }
+    let _ = (doc, clock);
+    let actor = delta.actors.get_mut(aid).ok_or("找不到旅人行蹤")?;
+    let eff_fat = actor.fatigue.max(actor.mind.stm.affect.fatigue);
+    if eff_fat <= 12 {
+        return Err("你此刻腳步輕健、並無倦意，不必多耗柴火原地紮營。".to_string());
+    }
+
+    let fuel_used = if take_clean_carry_items(&mut actor.backpack, "driftwood", 1).is_some() {
+        Some("漂流硬木")
+    } else if take_clean_carry_items(&mut actor.backpack, "charcoal_sack", 1).is_some() {
+        Some("碎木炭")
+    } else {
+        None
+    };
+
+    let msg = if let Some(fuel_zh) = fuel_used {
+        actor.fatigue = actor.fatigue.saturating_sub(38);
+        actor.mind.stm.affect.fatigue = actor.mind.stm.affect.fatigue.saturating_sub(38);
+        actor.mind.stm.affect.fear = actor.mind.stm.affect.fear.saturating_sub(12);
+        format!(
+            "你在【{}】尋了處背風土坎，燃起 1 份{}搭出暖融融的小火堆烘乾鞋襪、舒展腿腳，渾身倦意大幅消散（離開前已仔細覆土熄炭）。",
+            node.name, fuel_zh
+        )
+    } else {
+        if eff_fat <= 18 {
+            return Err("手邊沒有柴木可起火，靠石歇腳只能緩去重勞；想徹底解乏得生火或回城投宿。".to_string());
+        }
+        actor.fatigue = actor.fatigue.saturating_sub(14).max(18);
+        actor.mind.stm.affect.fatigue = actor.mind.stm.affect.fatigue.saturating_sub(14).max(18);
+        format!(
+            "你解下背囊靠在【{}】背風處的草坡岩塊旁閉目喘息片刻，雙腿微痠緩去幾分（若有漂流木或炭袋起火會更暖和解乏）。",
+            node.name
+        )
+    };
+    push_breath(actor, msg.clone());
+    actor.mark_mutated();
+    Ok(msg)
 }
 
 /// 實地「蹲身辨跡」行動：嚴格依據真實 `tread_heat`、即時陸路篷車、鄰格 NPC、遺落物與營寨實況回報情報。
@@ -687,5 +758,45 @@ mod tests {
             report.contains(&wild_exit.to_name) && report.contains("重車雙轍"),
             "inspect_tracks must truthfully describe the trodden exit, got: {report}"
         );
+
+        // 4. 荒野紮營歇腳：嚴格消耗真實漂流木生火大回氣；無柴則背風短歇且受 18 下限約束；城內拒絕紮營
+        let wild_node = doc
+            .nodes
+            .values()
+            .find(|n| !n.indoor && !n.dungeon && matches!(n.kind.as_str(), "wild" | "road"))
+            .expect("outdoor wild/road node");
+        let wgh_plaza = doc
+            .nodes
+            .get("oi:white_gull_harbor:plaza")
+            .expect("wgh plaza");
+        let mut camper = crate::grid::outer_island::types::UnifiedMindBody::default();
+        camper.actor_id = "pl:camper_test".to_string();
+        camper.fatigue = 72;
+        camper.backpack.push(crate::grid::outer_island::types::CarryItem {
+            slug: "driftwood".to_string(),
+            name: "漂流硬木".to_string(),
+            count: 2,
+            weight_units: 2,
+            ..Default::default()
+        });
+        delta.actors.insert(camper.actor_id.clone(), camper);
+
+        assert!(
+            apply_wild_field_camp(&doc, &mut delta, &clock, "pl:camper_test", wgh_plaza).is_err(),
+            "paved town plaza must reject wild camping"
+        );
+        let fire_msg = apply_wild_field_camp(&doc, &mut delta, &clock, "pl:camper_test", wild_node)
+            .expect("wild camp with driftwood should succeed");
+        assert!(fire_msg.contains("漂流硬木"));
+        let after_fire = delta.actors.get("pl:camper_test").unwrap();
+        assert_eq!(after_fire.fatigue, 34);
+        assert_eq!(after_fire.backpack[0].count, 1, "must strictly consume 1 driftwood");
+
+        // 清空柴木後再歇腳：只降 14 且不低於 18
+        delta.actors.get_mut("pl:camper_test").unwrap().backpack.clear();
+        let dry_msg = apply_wild_field_camp(&doc, &mut delta, &clock, "pl:camper_test", wild_node)
+            .expect("leeward rest without fuel should succeed");
+        assert!(dry_msg.contains("背風"));
+        assert_eq!(delta.actors.get("pl:camper_test").unwrap().fatigue, 20);
     }
 }

@@ -779,7 +779,11 @@ impl IslandEngine {
             relevant_memories_zh.push(target.ancestor_note_zh.clone());
         }
         let grounded_topic_facts = super::town_social_life::gather_topic_grounded_facts(
-            &self.doc, &guard, node, target, topic,
+            &self.doc,
+            &guard,
+            node,
+            target,
+            topic.trim(),
         );
         for fact in grounded_topic_facts.into_iter().rev() {
             if !relevant_memories_zh.contains(&fact) {

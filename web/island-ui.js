@@ -1075,6 +1075,8 @@
           leadHtml = '<strong>隨身憑據</strong>：懷中收著【鏽錨酒館抵宿券】，自港務棧橋向南過臨津石拱橋即可到酒館兌宿。';
         } else if (hasRubbing) {
           leadHtml = '<strong>古碑拓片</strong>：背囊藏著石碑拓片，可向城鎮掌櫃、旅人或長者開口出示打探來歷。';
+        } else if (sc.town_lead && sc.town_lead.text) {
+          leadHtml = '<strong>' + esc(sc.town_lead.tag || '鎮上缺口') + '</strong>：' + esc(sc.town_lead.text);
         }
       }
       if (leadHtml) {
@@ -1579,7 +1581,7 @@
         if (!view.transit && !view.skirmish && matchedSb) {
           boardHtml =
             '<div style="margin-top:10px;">' +
-            '<button type="button" class="oi-deed-btn" data-sheet-act="board_transit" data-sheet-param="' + esc(veh.line_id) + '">' +
+            '<button type="button" class="oi-deed-btn" data-sheet-act="board_transit" data-sheet-param="' + esc(veh.line_id) + '" data-close-on-ok="1">' +
             '<strong>' + (matchedSb.at_node_now ? '立即登乘【' + esc(veh.name_zh) + '】' : '候乘／招手攔搭此班線') + ' · ' + esc(veh.fare_copper || 2) + ' 枚銅幣</strong>' +
             '<small>' + esc(matchedSb.status_zh || ('往' + (veh.dest_name || '終點') + '方向')) + '</small>' +
             '</button></div>';

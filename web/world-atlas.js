@@ -560,7 +560,9 @@
       var vehBoxes = majorLabelBoxes.slice();
       (m.transit_vehicles || []).forEach(function (v, vi) {
         var vt = (Array.isArray(v.pos) && v.pos.length >= 2)
-          ? window.Island5mEngine.azToTile(v.pos)
+          ? (window.Island5mEngine.resolveVehicleAnchor
+              ? window.Island5mEngine.resolveVehicleAnchor(v.mode, v.node_id, v.pos)
+              : window.Island5mEngine.azToTile(v.pos))
           : (v.gx != null && v.gy != null ? subGridTo5mTile(v.gx, v.gy, sub) : null);
         if (!vt) return;
         var baseS = h.w2s(vt[0], vt[1]);

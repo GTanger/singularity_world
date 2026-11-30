@@ -257,6 +257,83 @@ pub fn collect_resident_people_ties_facts(
     facts
 }
 
+/// 回傳本城鎮此刻最迫切的一條真實可行動線索（供首頁線索條低調呈現；問題一旦解決即自動消失，絕非假任務）。
+pub fn build_active_town_lead_json(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    node: &SpatialNodeDef,
+) -> Option<Value> {
+    if node.dungeon {
+        return None;
+    }
+    let cell_id = node.cell_id;
+    for (nid, nd) in &doc.nodes {
+        if nd.cell_id != cell_id {
+            continue;
+        }
+        if nd.kind == "shop" {
+            let shop_kind = infer_shop_kind(nd);
+            if let Some(lease) = delta.shop_leases.get(nid)
+                && lease.state == ShopLeaseState::SealedForLease
+                && lease.operator_actor_id.is_none()
+            {
+                return Some(json!({
+                    "kind": "sealed_shop",
+                    "tag": "鎮上頂讓",
+                    "text": format!(
+                        "【{}】因「{}」暫封掛牌頂讓（{} 銅），可前往門前查看木牌接手。",
+                        short_label(&nd.name),
+                        lease.seal_reason_zh,
+                        lease.transfer_fee_copper.max(0)
+                    ),
+                    "target_node_id": nid,
+                }));
+            }
+            if shop_kind == "smithy"
+                && has_npc_shop_staff_assigned(delta, nid, &["鍛鐵匠"])
+                && count_shop_stock_by_slugs(delta, nid, &SMITHY_FUEL_SLUGS) == 0
+            {
+                return Some(json!({
+                    "kind": "cold_forge",
+                    "tag": "鋪倉急缺",
+                    "text": format!(
+                        "【{}】鍛爐缺精煤熄火，眼下高價收購精煤與木炭。",
+                        short_label(&nd.name)
+                    ),
+                    "target_node_id": nid,
+                }));
+            }
+            if shop_kind == "apothecary"
+                && has_npc_shop_staff_assigned(delta, nid, &["草藥師"])
+                && count_shop_stock_by_slugs(delta, nid, &APOTHECARY_HERB_SLUGS) == 0
+            {
+                return Some(json!({
+                    "kind": "herb_out",
+                    "tag": "藥櫃見底",
+                    "text": format!(
+                        "【{}】苦艾與止血草藥見底，急收野外鮮採藥材補倉。",
+                        short_label(&nd.name)
+                    ),
+                    "target_node_id": nid,
+                }));
+            }
+        }
+        if let Some(sq) = delta.live_wilds.squatters_by_node.get(nid) {
+            return Some(json!({
+                "kind": "squatter",
+                "tag": "空屋異動",
+                "text": format!(
+                    "【{}】遭{}盤踞佔屋，驅逐後方可修繕或洽購。",
+                    short_label(&nd.name),
+                    sq.foe_name_zh
+                ),
+                "target_node_id": nid,
+            }));
+        }
+    }
+    None
+}
+
 /// 依當前對象與所在城鎮真實狀態，組裝交談抽屜的個人化活話題按鈕（只給真正有內容可聊的話題）。
 pub fn build_dynamic_talk_topics_json(
     doc: &WorldStaticDoc,
@@ -409,6 +486,10 @@ mod tests {
             "sealed shop lease must surface in local town pulse, got: {:?}",
             facts
         );
+        let active_lead = build_active_town_lead_json(&doc, &delta, wgh_plaza)
+            .expect("sealed shop must surface as active town lead");
+        assert_eq!(active_lead["kind"], "sealed_shop");
+        assert!(active_lead["text"].as_str().unwrap_or("").contains("24"));
 
         // 2. 真實 FamilyOral + 非玩家熟人關係 -> 必須解鎖 lineage / town_pulse / people_ties 三大活話題
         let mut a = UnifiedMindBody::default();
@@ -453,8 +534,12 @@ mod tests {
         let lineage_facts = gather_topic_grounded_facts(&doc, &delta, wgh_plaza, &a, "lineage");
         assert!(lineage_facts.iter().any(|s| s.contains("鹽包")));
 
-        // 3. 封爐清空後，應退場為真實家傳口述羅生門對談
+        // 3. 封爐清空後，鎮上缺口線索自動消失並退場為真實家傳口述羅生門對談
         delta.shop_leases.clear();
+        assert!(
+            build_active_town_lead_json(&doc, &delta, wgh_plaza).is_none(),
+            "resolved town crisis must clear active town lead automatically"
+        );
         let vig = build_town_crisis_or_rashomon_vignette(&doc, &delta, wgh_plaza, &[&a, &b])
             .expect("rashomon vignette should trigger when present resident has FamilyOral");
         assert!(
