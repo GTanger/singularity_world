@@ -137,17 +137,21 @@ pub fn compose_live_scene_desc(
                 node.kind.as_str(),
                 "plaza" | "street" | "alley" | "harbor" | "dock" | "market" | "gate" | "town" | "town_square"
             );
-        let is_inland_forest_town = node.id.starts_with("oi:greypine_post:");
+        let is_coastal_town_street = node.id.starts_with("oi:white_gull_harbor:")
+            || node.id.starts_with("oi:gull_tail_port:")
+            || node.id.starts_with("oi:west_strait_ferry:")
+            || node.id.starts_with("oi:north_cape_beacon:")
+            || matches!(node.kind.as_str(), "harbor" | "dock");
         if clock.is_night && present_count <= 1 {
-            if is_inland_forest_town && is_town_street {
+            if is_coastal_town_street && is_town_street {
                 return format!(
-                    "{base_desc} 夜色深沉（{}），林間夯土大院靜謐少人，唯聞松濤與遠處蟲鳴。",
+                    "{base_desc} 夜色深沉（{}），石板街巷空寂少人，唯聞遠處海潮與風聲。",
                     td.tide_name
                 );
             }
             if is_town_street {
                 return format!(
-                    "{base_desc} 夜色深沉（{}），石板街巷空寂少人，唯聞遠處海潮與風聲。",
+                    "{base_desc} 夜色深沉（{}），林間夯土院道靜謐少人，唯聞松濤與遠處蟲鳴。",
                     td.tide_name
                 );
             }
@@ -157,11 +161,11 @@ pub fn compose_live_scene_desc(
             );
         }
         if td.weather_zh == "微雨" {
-            if is_inland_forest_town && is_town_street {
-                return format!("{base_desc} 天空飄著微涼細雨，松葉滴水落入濕潤夯土。");
+            if is_coastal_town_street && is_town_street {
+                return format!("{base_desc} 天空飄著微涼細雨，屋簷滴水落入石縫。");
             }
             if is_town_street {
-                return format!("{base_desc} 天空飄著微涼細雨，屋簷滴水落入石縫。");
+                return format!("{base_desc} 天空飄著微涼細雨，松葉與簷角滴水落入濕潤夯土。");
             }
             return format!("{base_desc} 天空飄著微涼細雨，草葉與土道泛起濕潤微光。");
         }

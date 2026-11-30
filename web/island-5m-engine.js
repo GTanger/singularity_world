@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r38';
+  var VER = '20261130r39';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -850,7 +850,7 @@
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 9.5]);
     b.shopCoords.set('smithy_st', [cx - 4.5, cy - 2.5]);
     b.shopCoords.set('tavern_st', [cx + 3.5, cy - 1.5]);
-    b.placeDecor(0.0, 0.2, 'campfire_wagon_yard', 1.65, 0.08);
+    b.placeDecor(-0.4, -1.2, 'campfire_wagon_yard', 1.65, 0.08);
     b.placeDecor(2.4, 7.2, 'market_tea_pavilion', 1.35, 0);
     var gpPool = ['pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut', 'house_wood_a', 'house_wood_b'];
     b.placeHouses(-10, 10, -9, 9, Math.min(town.roof_count || 27, 30), gpPool, null, function (dx, dy) {
@@ -2454,6 +2454,53 @@
           sizeTiles: 2.1,
           rot: rpdx !== 0 ? 0.08 : 1.50,
         });
+      }
+    }
+    // Special wilderness landmarks: 6 sealed plague ruins / collapsed coal pit + live bandit camps (NEVER empty blank grass!)
+    var specialSites = [];
+    if (shared.world && Array.isArray(shared.world.cells)) {
+      for (var sci = 0; sci < shared.world.cells.length; sci++) {
+        var scCell = shared.world.cells[sci];
+        if (!scCell || !Array.isArray(scCell.center_tile)) continue;
+        var stt = scCell.title || '';
+        if (scCell.cell_id === 4529 || stt.indexOf('封村') >= 0 || stt.indexOf('舊址') >= 0) {
+          specialSites.push({ kind: 'ruin', tx: scCell.center_tile[0], ty: scCell.center_tile[1], seed: scCell.cell_id });
+        }
+      }
+    }
+    if (Array.isArray(shared.dynamicSites)) {
+      for (var dsi = 0; dsi < shared.dynamicSites.length; dsi++) specialSites.push(shared.dynamicSites[dsi]);
+    }
+    for (var ssi = 0; ssi < specialSites.length; ssi++) {
+      var site = specialSites[ssi];
+      if (Math.abs(site.tx - cam.x) > spanW || Math.abs(site.ty - cam.y) > spanH) continue;
+      // Soft packed-earth clearing under ruins & bandit camps
+      var clX = (site.tx - cam.x) * s + viewW * 0.5;
+      var clY = (site.ty - cam.y) * s + viewH * 0.5;
+      var clR = 4.6 * s;
+      ctx.save();
+      var gClr = ctx.createRadialGradient(clX, clY, clR * 0.18, clX, clY, clR);
+      gClr.addColorStop(0, site.kind === 'camp' ? 'rgba(182, 152, 108, 0.68)' : 'rgba(168, 154, 124, 0.58)');
+      gClr.addColorStop(1, 'rgba(168, 154, 124, 0)');
+      ctx.fillStyle = gClr;
+      ctx.beginPath(); ctx.arc(clX, clY, clR, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      if (site.kind === 'ruin') {
+        items.push(
+          { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
+          { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },
+          { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.65, rot: 0.12 },
+          { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.60, rot: 0.08 },
+          { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.70, rot: -0.10 }
+        );
+      } else if (site.kind === 'camp') {
+        items.push(
+          { key: 'campfire_wagon_yard', tx: site.tx - 0.2, ty: site.ty - 0.5, sizeTiles: 1.85, rot: 0.10 },
+          { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.12 },
+          { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.50, rot: 0.14 },
+          { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.55, rot: 0.06 },
+          { key: 'north_watch_tower', tx: site.tx + 2.8, ty: site.ty + 2.0, sizeTiles: 1.45, rot: 0 }
+        );
       }
     }
     ctx.save();
@@ -5742,6 +5789,9 @@
     syncFromServerView: syncFromServerView,
     setTreadTraces: setTreadTraces,
     setLiveVehicles: setLiveVehicles,
+    setSpecialSites: function (list) {
+      shared.dynamicSites = Array.isArray(list) ? list : [];
+    },
     getWorld: function () { return shared.world; },
     getTownBlueprint: function (slug) {
       if (!shared.ready || !slug) return null;

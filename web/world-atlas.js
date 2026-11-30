@@ -236,6 +236,17 @@
     var m = state.snap.map || {};
     var ns = state.snap.node_summary || {};
     var lw = (state.snap.autonomy_pulse && state.snap.autonomy_pulse.live_world) || {};
+    var liveBands = (lw.wilds && lw.wilds.bands) || [];
+    if (window.Island5mEngine && window.Island5mEngine.setSpecialSites && state._lastBandsRef !== liveBands) {
+      state._lastBandsRef = liveBands;
+      var campSites = [];
+      for (var bi = 0; bi < liveBands.length; bi++) {
+        var bd0 = liveBands[bi];
+        var bt0 = nodeTo5mTile('oi:cell' + bd0.cell_id + ':camp', sub) || cellTo5mTile(bd0.cell_id, sub);
+        if (bt0) campSites.push({ kind: 'camp', tx: bt0[0], ty: bt0[1], seed: bd0.cell_id });
+      }
+      window.Island5mEngine.setSpecialSites(campSites);
+    }
     var isNight = document.body.classList.contains('night');
     var hits = [];
     var tilePx = cam.tilePx;
