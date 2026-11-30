@@ -2155,9 +2155,14 @@
             setTextIfChanged(bannerEl, isOverview ? '銀鷗島・全島水彩輿圖' : ((appState.view && appState.view.scene && appState.view.scene.name) || '銀鷗島 5m×5m'));
           },
           onMoveNode: function (nid, w5x, w5y) {
-            appState.mapOpen = false;
-            byId('oi-map-modal').hidden = true;
-            destroyModalMap5m();
+            var curExits = (appState.view && appState.view.scene && appState.view.scene.exits) || [];
+            var hitEx = curExits.find(function (e) { return e && e.to === nid; });
+            var isIndoorDst = !!(hitEx && hitEx.to_indoor);
+            if (isIndoorDst) {
+              appState.mapOpen = false;
+              byId('oi-map-modal').hidden = true;
+              destroyModalMap5m();
+            }
             moveNodeTo(nid, w5x, w5y);
           },
           onSyncPos5m: syncPos5mToServer,
@@ -2177,6 +2182,9 @@
       } else {
         // NEVER force setOverview() on 2s heartbeat pulse — preserve user's zoom & pan!
         modalMap5m.updateView(v);
+        if (appState.mapScaleMode !== 'island') {
+          setTextIfChanged(bannerEl, sceneLabel);
+        }
       }
       return;
     }
@@ -2317,14 +2325,24 @@
       var nodeHopBtn = ev.target.closest('[data-node-hop]');
       if (nodeHopBtn) {
         var hopNid = nodeHopBtn.getAttribute('data-node-hop');
-        moveNodeTo(hopNid);
+        var curScHop = appState.view && appState.view.scene;
+        if (curScHop && !curScHop.indoor && !curScHop.dungeon && window.Island5mEngine) {
+          walkToOutdoorExit(hopNid);
+        } else {
+          moveNodeTo(hopNid);
+        }
         return;
       }
 
       var mapNode = ev.target.closest('[data-map-node]');
       if (mapNode) {
         var targetNid = mapNode.getAttribute('data-map-node');
-        moveNodeTo(targetNid);
+        var curScMap = appState.view && appState.view.scene;
+        if (curScMap && !curScMap.indoor && !curScMap.dungeon && window.Island5mEngine) {
+          walkToOutdoorExit(targetNid);
+        } else {
+          moveNodeTo(targetNid);
+        }
         return;
       }
 

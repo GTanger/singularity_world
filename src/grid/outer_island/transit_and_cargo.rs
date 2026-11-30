@@ -340,6 +340,8 @@ pub fn tick_embodied_transit_vehicles(
         if is_land && td.hour < 5 && at_terminal && !has_riders {
             continue;
         }
+        // 發車或因斷橋折返前，先讓已在本站牌久候之旅客登乘（避免五更發車或折返時漏載！）
+        auto_board_waiting_actors_at_stop(doc, delta, clock, v_idx);
 
         let mut forward = delta.transit_vehicles[v_idx].forward;
         if forward && cur_idx + 1 >= rlen {

@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r41';
+  var VER = '20261130r43';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -71,6 +71,7 @@
     hillshadeCanvas: null,
     townSpatial: new Map(),
     townBySlug: new Map(),
+    townByCellId: new Map(),
     townBlueprints: new Map(),
     roadBuckets: new Map(),
     treadTraces: [],
@@ -595,7 +596,7 @@
   function createRegionalBlueprintCtx(town, halfW, halfH) {
     var cx = town.tile[0], cy = town.tile[1];
     var tmap = new Map(), labels = new Map(), permanentDoors = new Map();
-    var landmarkSprites = new Map(), houseSprites = new Map(), shopCoords = new Map();
+    var landmarkSprites = new Map(), houseSprites = new Map(), shopCoords = new Map(), shopDoorsByKey = new Map();
     var decorProps = [];
     function setRec(tx, ty, patch) {
       var k = tx + ',' + ty;
@@ -631,7 +632,13 @@
       labels.set(k, label);
       landmarkSprites.set(k, sprite);
       permanentDoors.set(k, { tx: tx, ty: ty, side: door, bld: bld, label: label });
-      if (subKey) shopCoords.set(subKey, [tx + 0.5, ty + 0.5]);
+      if (subKey) {
+        shopCoords.set(subKey, [tx + 0.5, ty + 0.5]);
+        shopDoorsByKey.set(subKey, {
+          tx: tx, ty: ty, side: door, bld: bld, label: label,
+          nodeId: 'oi:' + town.slug + ':' + subKey,
+        });
+      }
     }
     function placeDecor(dx, dy, key, sizeTiles, rot) {
       decorProps.push({ key: key, tx: cx + dx, ty: cy + dy, sizeTiles: sizeTiles || 1.35, rot: rot || 0 });
@@ -702,7 +709,7 @@
         minTy: cy - halfH - extraR, maxTy: cy + halfH + extraR,
         tiles: tmap, labels: labels, permanentDoors: permanentDoors,
         landmarkSprites: landmarkSprites, houseSprites: houseSprites,
-        shopCoords: shopCoords, decorProps: decorProps, houses: houses,
+        shopCoords: shopCoords, shopDoorsByKey: shopDoorsByKey, decorProps: decorProps, houses: houses,
       };
     }
     return {
@@ -751,11 +758,17 @@
     b.placeShop('herb_hall', 8, -4, DOOR_S, BLD_ROOF_RED, lm[1], 'herb_shop');
     b.placeShop('rusty_anchor_tavern', 3, 2, DOOR_S, BLD_ROOF_RED, lm[2], 'tavern_inn');
     b.placeShop('gale_carriage', -2, -8, DOOR_E, BLD_ROOF_SLATE, lm[3], 'coast_fish_shed');
+    b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx + 0.5, cy - 9.5]);
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 5.5]);
     b.shopCoords.set('dock', [cx + 0.5, cy + 8.5]);
     b.shopCoords.set('smithy_st', [cx - 5.5, cy - 2.5]);
     b.shopCoords.set('tavern_st', [cx + 3.5, cy + 3.5]);
+    b.shopCoords.set('net_drying_ln', [cx + 8.5, cy + 3.5]);
+    b.shopCoords.set('whalebone_ln', [cx - 8.5, cy - 2.5]);
+    b.shopCoords.set('oyster_ln', [cx + 9.5, cy - 1.5]);
+    b.shopCoords.set('cliff_steps_ln', [cx - 5.5, cy - 5.5]);
+    b.shopCoords.set('kelp_ln', [cx - 9.5, cy + 3.5]);
     b.placeDecor(-3.2, 5.2, 'fish_rack_yard', 1.45, 0.06);
     b.placeDecor(4.4, 5.4, 'fish_rack_yard', 1.35, -0.08);
     b.placeDecor(-9.2, 5.6, 'boat_drydock', 1.40, 0.14);
@@ -802,11 +815,15 @@
     b.placeShop('rusty_anchor_tavern', -3, 4, DOOR_W, BLD_ROOF_RED, lm[2], 'strait_guild_inn');
     b.placeShop('bal_forge', 5, -5, DOOR_W, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 6, 3, DOOR_W, BLD_ROOF_RED, lm[1], 'strait_teal_manor');
+    b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx - 4.5, cy - 11.5]);
     b.shopCoords.set('south_gate', [cx - 3.5, cy + 11.5]);
     b.shopCoords.set('dock', [cx - 9.5, cy - 2.5]);
-    b.shopCoords.set('smithy_st', [cx + 3.5, cy - 4.5]);
+    b.shopCoords.set('smithy_st', [cx + 4.5, cy - 4.5]);
     b.shopCoords.set('tavern_st', [cx - 5.5, cy + 4.5]);
+    b.shopCoords.set('ferry_row', [cx - 5.5, cy - 5.5]);
+    b.shopCoords.set('rope_shed_ln', [cx - 4.5, cy + 7.5]);
+    b.shopCoords.set('star_watch_ln', [cx + 4.5, cy + 6.5]);
     b.placeDecor(-8.2, -4.6, 'harbor_crane_crates', 1.40, 0.08);
     b.placeDecor(-8.2, 6.4, 'harbor_crane_crates', 1.35, -0.06);
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.45, 0.05);
@@ -852,10 +869,14 @@
     b.placeShop('gale_carriage', -5, 3, DOOR_E, BLD_ROOF_SLATE, lm[3], 'pine_horse_stable');
     b.placeShop('bal_forge', -5, -4, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 5, 4, DOOR_W, BLD_ROOF_RED, lm[1], 'herb_shop');
+    b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx + 0.5, cy - 9.5]);
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 9.5]);
     b.shopCoords.set('smithy_st', [cx - 4.5, cy - 2.5]);
     b.shopCoords.set('tavern_st', [cx + 3.5, cy - 1.5]);
+    b.shopCoords.set('pine_resin_ln', [cx + 6.5, cy - 3.5]);
+    b.shopCoords.set('sawmill_ln', [cx - 5.5, cy + 4.5]);
+    b.shopCoords.set('moss_well_ln', [cx + 4.5, cy + 4.5]);
     b.placeDecor(-0.4, -1.2, 'campfire_wagon_yard', 1.65, 0.08);
     b.placeDecor(2.4, 7.2, 'market_tea_pavilion', 1.35, 0);
     var gpPool = ['pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut', 'house_wood_a', 'house_wood_b'];
@@ -893,11 +914,14 @@
     b.placeShop('bal_forge', 4, 1, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', -3, 5, DOOR_N, BLD_ROOF_RED, lm[1], 'north_turf_hut');
     b.placeShop('gale_carriage', 4, 5, DOOR_N, BLD_ROOF_SLATE, lm[3], 'keep_stone_hall');
+    b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx + 0.5, cy - 5.5]);
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 8.5]);
     b.shopCoords.set('dock', [cx + 0.5, cy - 8.5]);
-    b.shopCoords.set('smithy_st', [cx + 5.5, cy + 2.5]);
+    b.shopCoords.set('smithy_st', [cx + 6.5, cy + 2.5]);
     b.shopCoords.set('tavern_st', [cx - 5.5, cy + 2.5]);
+    b.shopCoords.set('beacon_foot_ln', [cx - 5.5, cy - 2.5]);
+    b.shopCoords.set('driftwood_ln', [cx + 5.5, cy - 2.5]);
     b.placeDecor(-7.2, -6.2, 'lighthouse_tower', 2.25, 0);
     b.placeDecor(7.4, -5.8, 'north_watch_tower', 1.65, 0);
     b.placeDecor(-3.8, -5.6, 'boat_drydock', 1.30, 0.12);
@@ -3350,6 +3374,9 @@
 
         shared.world.towns.forEach(function (town) {
           shared.townBySlug.set(town.slug, town);
+          if (typeof town.cell_id === 'number') {
+            shared.townByCellId.set(town.cell_id, town);
+          }
           var k = Math.floor(town.tile[0] / 1024) + ',' + Math.floor(town.tile[1] / 1024);
           var arr = shared.townSpatial.get(k);
           if (!arr) { arr = []; shared.townSpatial.set(k, arr); }
@@ -3429,8 +3456,41 @@
           shared.townBlueprints.set(mTown[1], bp);
         }
         if (bp && bp.shopCoords && bp.shopCoords.has(mTown[2])) {
-          return bp.shopCoords.get(mTown[2]);
+          var tPt = bp.shopCoords.get(mTown[2]);
+          if (bp.shopDoorsByKey && bp.shopDoorsByKey.has(mTown[2])) return tPt;
+          return findNearestWalkable(tPt[0], tPt[1]);
         }
+      }
+    }
+    var mBurg = nodeId && /^oi:burg_(\d+):(.+)$/.exec(nodeId);
+    if (mBurg) {
+      var bTown = shared.townByCellId.get(Number(mBurg[1]));
+      if (bTown && Array.isArray(bTown.tile)) {
+        return findNearestWalkable(bTown.tile[0] + 0.5, bTown.tile[1] + 0.5);
+      }
+    }
+    var mRuralCell = nodeId && /^oi:cell(\d+):(0|skirt_a|skirt_b)$/.exec(nodeId);
+    if (mRuralCell) {
+      var rTown = shared.townByCellId.get(Number(mRuralCell[1]));
+      if (rTown && Array.isArray(rTown.tile) && !rTown.major) {
+        var rcx = rTown.tile[0] + 0.5, rcy = rTown.tile[1] + 0.5;
+        var flipX = (rTown.cell_id % 2 === 0) ? 1 : -1;
+        var flipY = (rTown.cell_id % 3 === 0) ? 1 : -1;
+        var kindPart = mRuralCell[2];
+        if (kindPart === '0') {
+          // Village gate sits cleanly on the entrance road (~28–32m from center yard)
+          var isKeep = !!(rTown.walled || /[堡寨哨崖石]/.test(rTown.name || ''));
+          var gdx = isKeep ? 0 : (rTown.coast_dir === 'east' ? -5.5 : (rTown.coast_dir === 'west' ? 5.5 : -5.5 * flipX));
+          var gdy = isKeep ? 6.5 : (rTown.coast_dir === 'south' ? -5.5 : (rTown.coast_dir === 'north' ? 5.5 : 1.5 * flipY));
+          return findNearestWalkable(rcx + gdx, rcy + gdy);
+        }
+        // Outskirts skirt_a / skirt_b (~55–60m outside village perimeter on dry land)
+        var sSign = kindPart === 'skirt_a' ? 1 : -1;
+        var sdx = (rTown.coast_dir === 'east' ? -9.5 : (rTown.coast_dir === 'west' ? 9.5 : 10.5 * sSign * flipX));
+        var sdy = (rTown.coast_dir === 'south' ? -9.5 : (rTown.coast_dir === 'north' ? 9.5 : 6.5 * sSign * flipY));
+        if (rTown.coast_dir === 'east' || rTown.coast_dir === 'west') sdy = 7.5 * sSign;
+        if (rTown.coast_dir === 'north' || rTown.coast_dir === 'south') sdx = 7.5 * sSign;
+        return findNearestWalkable(rcx + sdx, rcy + sdy);
       }
     }
     if (pos && pos.length >= 2) return azToTile(pos);
@@ -3495,13 +3555,34 @@
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
 
-      // If exiting from one of WGH's permanent shops back to the street, place cleanly at that shop's doorstep!
+      // If exiting from any permanent shop in ANY of the 5 major towns back to the street, place cleanly at that shop's doorstep!
       var wgh = shared.townBySlug.get('white_gull_harbor');
       var exitedShop = prevId ? WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === prevId; }) : null;
+      var exitedRegionalDoor = null;
+      if (!exitedShop && prevId) {
+        var mPrev = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon):(.+)$/.exec(prevId);
+        if (mPrev) {
+          var ptObj = shared.townBySlug.get(mPrev[1]);
+          if (ptObj) {
+            var pbp = shared.townBlueprints.get(mPrev[1]) || buildTownBlueprint(ptObj);
+            shared.townBlueprints.set(mPrev[1], pbp);
+            if (pbp && pbp.shopDoorsByKey && pbp.shopDoorsByKey.has(mPrev[2])) {
+              exitedRegionalDoor = pbp.shopDoorsByKey.get(mPrev[2]);
+            }
+          }
+        }
+      }
       if (!liveState.transit && wgh && exitedShop && !sc.indoor) {
         var dv = DOOR_VEC[exitedShop.door];
         liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * 0.72;
         liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * 0.72;
+        liveState.targetX = null;
+        liveState.targetY = null;
+        liveState.clickRun = false;
+      } else if (!liveState.transit && exitedRegionalDoor && !sc.indoor) {
+        var dvR = DOOR_VEC[exitedRegionalDoor.side];
+        liveState.x = exitedRegionalDoor.tx + 0.5 + dvR[0] * 0.72;
+        liveState.y = exitedRegionalDoor.ty + 0.5 + dvR[1] * 0.72;
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.clickRun = false;
@@ -3547,7 +3628,7 @@
       var wghBp = shared.townBlueprints.get('white_gull_harbor');
       liveState.sceneDoors = [];
 
-      // 1. Bind permanent landmark shops first (exact fixed 5m coordinates!)
+      // 1. Bind permanent landmark shops first for ALL 5 major towns (exact fixed 5m coordinates!)
       var remainingIndoor = [];
       indoorExits.forEach(function (iex) {
         var perm = WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === iex.to; });
@@ -3560,9 +3641,26 @@
             label: shortName(iex.to_name || perm.label),
             nodeId: iex.to,
           });
-        } else {
-          remainingIndoor.push(iex);
+          return;
         }
+        var mShop = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon):(.+)$/.exec(iex.to);
+        if (mShop) {
+          var stObj = shared.townBySlug.get(mShop[1]);
+          if (stObj) {
+            var sbp = shared.townBlueprints.get(mShop[1]) || buildTownBlueprint(stObj);
+            shared.townBlueprints.set(mShop[1], sbp);
+            if (sbp && sbp.shopDoorsByKey && sbp.shopDoorsByKey.has(mShop[2])) {
+              var rd = sbp.shopDoorsByKey.get(mShop[2]);
+              liveState.sceneDoors.push({
+                tx: rd.tx, ty: rd.ty, side: rd.side, bld: rd.bld,
+                label: shortName(iex.to_name || rd.label),
+                nodeId: iex.to,
+              });
+              return;
+            }
+          }
+        }
+        remainingIndoor.push(iex);
       });
 
       // 2. Bind any alley houses/other town indoor exits deterministically to houses around `anchor` (NOT moving player!)
@@ -3728,6 +3826,8 @@
     var pointers = new Map(), pinchDist0 = 0, pinchZoom0 = initNearPx;
     var lastTapTime = 0, lastTapX = 0, lastTapY = 0;
     var drawnVehicles = [];
+    var wasRidingCam = false;
+    var userZoomedDuringRide = false;
 
     function resize() {
       var rect = root.getBoundingClientRect();
@@ -3993,6 +4093,7 @@
       var rect = canvas.getBoundingClientRect();
       var factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
       cam.follow = false;
+      if (liveState.transit) userZoomedDuringRide = true;
       zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
     }, { passive: false });
 
@@ -5735,6 +5836,11 @@
       if (shared.ready && viewW > 10 && viewH > 10) {
         if (isInputOwner()) {
           if (liveState.transit) {
+            if (!wasRidingCam) {
+              wasRidingCam = true;
+              userZoomedDuringRide = false;
+              cam.follow = true;
+            }
             // Strictly lock player position onto their live moving carriage or barge!
             var rideVeh = liveState.transit.vehicle_id ? shared.liveVehicles.get(liveState.transit.vehicle_id) : null;
             if (rideVeh) {
@@ -5747,8 +5853,23 @@
               liveState.angle = rideVeh.heading || 0;
               liveState.walkPhase = 0;
             }
+            // Smoothly ease camera to a scenic travel zoom so carriage/barge glide across the island cleanly without micro-chunk thrashing!
+            if (!userZoomedDuringRide) {
+              var desiredRidePx = liveState.transit.mode === 'barge' ? 0.55 : 1.4;
+              if (Math.abs(cam.tilePx - desiredRidePx) > 0.02) {
+                cam.tilePx += (desiredRidePx - cam.tilePx) * Math.min(1, dt * 4.5);
+                if (cam.tilePx < MICRO_THRESHOLD_PX) updateBtns();
+              }
+            }
             liveState.activeDoor = null;
           } else {
+            if (wasRidingCam) {
+              wasRidingCam = false;
+              userZoomedDuringRide = false;
+              cam.follow = true;
+              cam.tilePx = initNearPx;
+              updateBtns();
+            }
             var mx = 0, my = 0;
             if (keys.has('w') || keys.has('arrowup')) my -= 1;
             if (keys.has('s') || keys.has('arrowdown')) my += 1;
