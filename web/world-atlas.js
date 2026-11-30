@@ -184,16 +184,11 @@
       }
       var tCenter = townTileFromEngine(tSlug);
       if (tCenter) {
+        var bpT = window.Island5mEngine.getTownBlueprint && window.Island5mEngine.getTownBlueprint(tSlug);
+        if (bpT && bpT.shopCoords && bpT.shopCoords.has(subKey)) {
+          return bpT.shopCoords.get(subKey);
+        }
         if (subKey === 'plaza' || subKey === 'yard') return tCenter;
-        // Exact 1-to-1 landmark shop & gate binding matching buildTownBlueprint majorSlots (ZERO wrong-roof or stacked duplicate dots!)
-        if (subKey === 'bal_forge') return [tCenter[0] - 2, tCenter[1] - 1];
-        if (subKey === 'herb_hall') return [tCenter[0] + 2, tCenter[1] - 1];
-        if (subKey === 'rusty_anchor_tavern') return [tCenter[0] - 1, tCenter[1] + 2];
-        if (subKey === 'gale_carriage') return [tCenter[0] + 1, tCenter[1] - 2];
-        if (subKey === 'north_gate') return [tCenter[0], tCenter[1] - 11];
-        if (subKey === 'south_gate') return [tCenter[0], tCenter[1] + 11];
-        if (subKey === 'smithy_st') return [tCenter[0] - 5, tCenter[1] - 3];
-        if (subKey === 'tavern_st') return [tCenter[0], tCenter[1] + 5];
         var plazaAnc = sub && sub.node_anchors && (sub.node_anchors['oi:' + tSlug + ':plaza'] || sub.node_anchors['oi:' + tSlug + ':yard']);
         if (pt && plazaAnc) {
           var dgx = pt[0] - plazaAnc[0];

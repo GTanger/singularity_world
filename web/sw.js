@@ -1,17 +1,17 @@
-// PWA Service Worker（v20261130r35：西北順光多樹種手繪樹海、等高光影立體花崗岩山脈、日夜光影燈暈、草皮去磁磚波紋、林緣去直角、野外界石柱與實距路標）
-const CACHE = 'sw-shell-v20261130r35';
+// PWA Service Worker（v20261130r36：全島城鎮與29村落去方格化、32棟地區手繪水彩建築與地標、有機泥土路與海灣斜巷）
+const CACHE = 'sw-shell-v20261130r36';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261130r35',
-  '/town-basemaps.js?v=20261130r35',
-  '/static-node-map.js?v=20261130r35',
-  '/island-5m-engine.js?v=20261130r35',
-  '/island-ui.js?v=20261130r35',
-  '/data/island-5m-world.json?v=20261130r35',
-  '/maps/basemap/manifest.json?v=20261130r35',
-  '/maps/basemap/0/0/0.webp?v=20261130r35',
-  '/maps/tiles5m/terrain_lut.png?v=20261130r35',
+  '/island-ui.css?v=20261130r36',
+  '/town-basemaps.js?v=20261130r36',
+  '/static-node-map.js?v=20261130r36',
+  '/island-5m-engine.js?v=20261130r36',
+  '/island-ui.js?v=20261130r36',
+  '/data/island-5m-world.json?v=20261130r36',
+  '/maps/basemap/manifest.json?v=20261130r36',
+  '/maps/basemap/0/0/0.webp?v=20261130r36',
+  '/maps/tiles5m/terrain_lut.png?v=20261130r36',
   '/icon.svg',
   '/manifest.webmanifest'
 ];

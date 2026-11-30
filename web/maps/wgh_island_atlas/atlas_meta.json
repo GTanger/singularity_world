@@ -222,5 +222,229 @@
     "y": 1714.5,
     "w": 239.5,
     "h": 154.5
+  },
+  "coast_net_house": {
+    "sheet": "regional_a",
+    "x": 51,
+    "y": 80,
+    "w": 296,
+    "h": 247
+  },
+  "coast_stilt_hut": {
+    "sheet": "regional_a",
+    "x": 425,
+    "y": 91,
+    "w": 309,
+    "h": 230
+  },
+  "coast_blue_tile": {
+    "sheet": "regional_a",
+    "x": 815,
+    "y": 90,
+    "w": 294,
+    "h": 205
+  },
+  "coast_fish_shed": {
+    "sheet": "regional_a",
+    "x": 1179,
+    "y": 91,
+    "w": 330,
+    "h": 225
+  },
+  "strait_warehouse": {
+    "sheet": "regional_a",
+    "x": 27,
+    "y": 437,
+    "w": 357,
+    "h": 277
+  },
+  "strait_guild_inn": {
+    "sheet": "regional_a",
+    "x": 384,
+    "y": 429,
+    "w": 366,
+    "h": 287
+  },
+  "strait_teal_manor": {
+    "sheet": "regional_a",
+    "x": 802,
+    "y": 462,
+    "w": 339,
+    "h": 228
+  },
+  "strait_canopy_stall": {
+    "sheet": "regional_a",
+    "x": 1197,
+    "y": 451,
+    "w": 296,
+    "h": 256
+  },
+  "wgh_villa_warm": {
+    "sheet": "regional_a",
+    "x": 48,
+    "y": 816,
+    "w": 326,
+    "h": 301
+  },
+  "wgh_narrow_row": {
+    "sheet": "regional_a",
+    "x": 446,
+    "y": 816,
+    "w": 293,
+    "h": 288
+  },
+  "wgh_courtyard_house": {
+    "sheet": "regional_a",
+    "x": 804,
+    "y": 824,
+    "w": 336,
+    "h": 275
+  },
+  "wgh_sailmaker": {
+    "sheet": "regional_a",
+    "x": 1199,
+    "y": 824,
+    "w": 290,
+    "h": 277
+  },
+  "fish_rack_yard": {
+    "sheet": "regional_a",
+    "x": 62,
+    "y": 1236,
+    "w": 305,
+    "h": 212
+  },
+  "boat_drydock": {
+    "sheet": "regional_a",
+    "x": 457,
+    "y": 1227,
+    "w": 282,
+    "h": 239
+  },
+  "harbor_crane_crates": {
+    "sheet": "regional_a",
+    "x": 835,
+    "y": 1220,
+    "w": 317,
+    "h": 254
+  },
+  "well_plaza_fountain": {
+    "sheet": "regional_a",
+    "x": 1237,
+    "y": 1239,
+    "w": 214,
+    "h": 216
+  },
+  "pine_log_cabin": {
+    "sheet": "regional_b",
+    "x": 50,
+    "y": 82,
+    "w": 292,
+    "h": 231
+  },
+  "pine_lodge_long": {
+    "sheet": "regional_b",
+    "x": 404,
+    "y": 41,
+    "w": 347,
+    "h": 303
+  },
+  "pine_horse_stable": {
+    "sheet": "regional_b",
+    "x": 801,
+    "y": 81,
+    "w": 340,
+    "h": 215
+  },
+  "pine_charcoal_hut": {
+    "sheet": "regional_b",
+    "x": 1242,
+    "y": 79,
+    "w": 243,
+    "h": 234
+  },
+  "north_basalt_croft": {
+    "sheet": "regional_b",
+    "x": 50,
+    "y": 461,
+    "w": 292,
+    "h": 228
+  },
+  "north_turf_hut": {
+    "sheet": "regional_b",
+    "x": 429,
+    "y": 449,
+    "w": 301,
+    "h": 251
+  },
+  "north_driftwood_hall": {
+    "sheet": "regional_b",
+    "x": 845,
+    "y": 451,
+    "w": 236,
+    "h": 246
+  },
+  "north_watch_tower": {
+    "sheet": "regional_b",
+    "x": 1226,
+    "y": 459,
+    "w": 236,
+    "h": 241
+  },
+  "farm_thatch_a": {
+    "sheet": "regional_b",
+    "x": 48,
+    "y": 846,
+    "w": 295,
+    "h": 221
+  },
+  "farm_thatch_b": {
+    "sheet": "regional_b",
+    "x": 421,
+    "y": 818,
+    "w": 323,
+    "h": 286
+  },
+  "farm_timber_barn": {
+    "sheet": "regional_b",
+    "x": 807,
+    "y": 836,
+    "w": 306,
+    "h": 245
+  },
+  "farm_windmill_silo": {
+    "sheet": "regional_b",
+    "x": 1179,
+    "y": 792,
+    "w": 330,
+    "h": 336
+  },
+  "keep_stone_hall": {
+    "sheet": "regional_b",
+    "x": 45,
+    "y": 1180,
+    "w": 327,
+    "h": 318
+  },
+  "keep_barracks": {
+    "sheet": "regional_b",
+    "x": 413,
+    "y": 1266,
+    "w": 343,
+    "h": 156
+  },
+  "market_tea_pavilion": {
+    "sheet": "regional_b",
+    "x": 831,
+    "y": 1215,
+    "w": 258,
+    "h": 258
+  },
+  "campfire_wagon_yard": {
+    "sheet": "regional_b",
+    "x": 1207,
+    "y": 1257,
+    "w": 277,
+    "h": 198
   }
 }
