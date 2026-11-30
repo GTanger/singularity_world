@@ -306,20 +306,27 @@ button.active, .wa-cell-select.active {
   border-bottom: 1px solid var(--border-line);
   padding: 5px 8px;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 5px;
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
-}
-
-.wa-scale-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .wa-scale-bar button {
   flex-shrink: 0;
   padding: 4px 8px;
   font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .wa-scale-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+  .wa-scale-bar::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 .wa-map-viewport {

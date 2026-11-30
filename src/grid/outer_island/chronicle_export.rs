@@ -493,10 +493,14 @@ pub fn build_chronicle_actor_json(
         .collect();
 
     let title_zh = format!("{}傳", a.display_name);
+    let place_zh = if door_zh.starts_with(my_town.as_str()) {
+        door_zh.clone()
+    } else {
+        format!("{my_town}・{door_zh}")
+    };
     let subtitle_zh = format!(
-        "{}・{}｜{}・{}（太陽曆{}年生）",
-        my_town,
-        door_zh,
+        "{}｜{}・{}（太陽曆{}年生）",
+        place_zh,
         a.race,
         a.role,
         solar_year_zh(a.birth_year)

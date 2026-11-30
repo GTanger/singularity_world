@@ -578,7 +578,7 @@ pub fn build_atlas_snapshot_json(doc: &WorldStaticDoc, delta: &IslandWorldDelta)
             "unimplemented_gaps": [
                 {
                     "title": "海峽對岸【蒼淵主陸・羅泉港等 100 國】尚未製作",
-                    "detail": "銀鷗島本島 93 格、40 處正典聚落舊址與環島車船已全數落實；西海峽對岸蒼淵主陸目前僅保留靜態世界觀名冊與 mainland_clearing_copper 清算科目，尚未開放跨海登陸。",
+                    "detail": "銀鷗島本島 93 格、40 處正典聚落舊址與環島車船已全數落實；西海峽對岸蒼淵主陸目前僅保留靜態世界觀名冊與跨海往來清算科目，尚未開放跨海登陸。",
                 },
             ],
         },

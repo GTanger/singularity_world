@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r37';
+  var VER = '20261130r38';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -608,7 +608,8 @@
     function carvePath(pts, ovFlag, gOpt) {
       for (var i = 0; i < pts.length - 1; i++) {
         var ax = pts[i][0], ay = pts[i][1], bx = pts[i + 1][0], by = pts[i + 1][1];
-        var steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) * 1.4));
+        // Chebyshev 8-way step count avoids 4-connected stair-stepping on diagonal palisades & walls
+        var steps = Math.max(1, Math.abs(bx - ax), Math.abs(by - ay));
         for (var s = 0; s <= steps; s++) {
           var t = s / steps;
           var rx = Math.round(ax + (bx - ax) * t);
@@ -4810,16 +4811,151 @@
           // Pass 2a: Dynamic Real-Tread Footpaths & Cart Ruts (ZERO pre-baked static wild dirt roads!)
           drawDynamicTreadTraces(ctx, cam, viewW, viewH, tx0, ty0, tx1, ty1);
 
-          // Pass 2b: Continuous overlays (rivers, stone avenues, bridges, wooden piers, city walls, fences)
+          // Pass 2b: Continuous overlays (rivers, stone avenues, bridges, wooden piers) + unified 2-pass walls & fences (ZERO internal tile seams!)
+          var microWalls = [];
+          var microFences = [];
           for (var oy = ty0; oy <= ty1; oy++) {
             var osy = (oy - cam.y) * s + viewH * 0.5;
             for (var ox = tx0; ox <= tx1; ox++) {
               var ot = sampleTileFull(ox, oy);
               if (ot.ov) {
-                var drawOv = (coveredByInset && microGroundAlpha < 0.45) ? (ot.ov & ~OV_RIVER) : ot.ov;
+                if (ot.ov & OV_WALL) microWalls.push(ox, oy);
+                if (ot.ov & OV_FENCE) microFences.push(ox, oy);
+                var drawOv = ot.ov & ~(OV_WALL | OV_FENCE);
+                if (coveredByInset && microGroundAlpha < 0.45) drawOv &= ~OV_RIVER;
                 if (drawOv) drawTileOverlay(ctx, ox, oy, (ox - cam.x) * s + viewW * 0.5, osy, s, drawOv);
               }
             }
+          }
+          if (microWalls.length > 0) {
+            var traceMicroWalls = function (oxOff, oyOff) {
+              ctx.beginPath();
+              for (var mwi = 0; mwi < microWalls.length; mwi += 2) {
+                var wtx = microWalls[mwi], wty = microWalls[mwi + 1];
+                var wm8 = rawMask8(wtx, wty, OV_WALL);
+                var wsx = (wtx - cam.x) * s + viewW * 0.5;
+                var wsy = (wty - cam.y) * s + viewH * 0.5;
+                var wcx = wsx + s * 0.5 + oxOff, wcy = wsy + s * 0.5 + oyOff;
+                var anyW = false;
+                if (wm8 & 1) { ctx.moveTo(wcx, wcy); ctx.lineTo(wcx, wsy + oyOff); anyW = true; }
+                if (wm8 & 2) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + s + oxOff, wcy); anyW = true; }
+                if (wm8 & 4) { ctx.moveTo(wcx, wcy); ctx.lineTo(wcx, wsy + s + oyOff); anyW = true; }
+                if (wm8 & 8) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + oxOff, wcy); anyW = true; }
+                if ((wm8 & 16) && !(wm8 & 1) && !(wm8 & 2)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + s + oxOff, wsy + oyOff); anyW = true; }
+                if ((wm8 & 32) && !(wm8 & 4) && !(wm8 & 2)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + s + oxOff, wsy + s + oyOff); anyW = true; }
+                if ((wm8 & 64) && !(wm8 & 4) && !(wm8 & 8)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + oxOff, wsy + s + oyOff); anyW = true; }
+                if ((wm8 & 128) && !(wm8 & 1) && !(wm8 & 8)) { ctx.moveTo(wcx, wcy); ctx.lineTo(wsx + oxOff, wsy + oyOff); anyW = true; }
+                if (!anyW) { ctx.moveTo(wcx, wcy); ctx.lineTo(wcx + 0.1, wcy); }
+              }
+            };
+            var mwThick = s * 0.48;
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            // Pass A: Unified shadow + dark perimeter outline across ALL visible wall tiles (ZERO inter-tile black seams!)
+            traceMicroWalls(s * 0.07, s * 0.08);
+            ctx.strokeStyle = 'rgba(20, 18, 16, 0.34)';
+            ctx.lineWidth = mwThick + Math.max(2, s * 0.06);
+            ctx.stroke();
+            traceMicroWalls(0, 0);
+            ctx.strokeStyle = '#2b2723';
+            ctx.lineWidth = mwThick + Math.max(2.6, s * 0.055);
+            ctx.stroke();
+            // Pass B: Continuous world-locked limestone fill + NW sunlit parapet bevel
+            var wallPatM = shared.tiles.cobble ? ctx.createPattern(shared.tiles.cobble, 'repeat') : null;
+            if (wallPatM && wallPatM.setTransform && typeof DOMMatrix !== 'undefined') {
+              var scW2 = (s * 1.1) / (shared.tiles.cobble.naturalWidth || 160);
+              wallPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scW2, scW2));
+            }
+            ctx.strokeStyle = wallPatM || '#8e8679';
+            ctx.lineWidth = mwThick;
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(84, 88, 92, 0.42)';
+            ctx.lineWidth = mwThick;
+            ctx.stroke();
+            traceMicroWalls(-s * 0.04, -s * 0.05);
+            ctx.strokeStyle = 'rgba(236, 226, 206, 0.36)';
+            ctx.lineWidth = Math.max(1.2, mwThick * 0.24);
+            ctx.stroke();
+            // Pass C: Square stone bastion caps strictly on straight-wall corners & gate heads
+            if (s >= 32) {
+              for (var mwb = 0; mwb < microWalls.length; mwb += 2) {
+                var btx = microWalls[mwb], bty = microWalls[mwb + 1];
+                var bwm = rawMask8(btx, bty, OV_WALL);
+                var hasDiagB = ((bwm & 16) && !(bwm & 1) && !(bwm & 2)) ||
+                  ((bwm & 32) && !(bwm & 4) && !(bwm & 2)) ||
+                  ((bwm & 64) && !(bwm & 4) && !(bwm & 8)) ||
+                  ((bwm & 128) && !(bwm & 1) && !(bwm & 8));
+                if (hasDiagB || (bwm & 15) === 5 || (bwm & 15) === 10) continue;
+                var bsx = (btx - cam.x) * s + viewW * 0.5;
+                var bsy = (bty - cam.y) * s + viewH * 0.5;
+                var bw = s * 0.56, bx0 = bsx + s * 0.5 - bw * 0.5, by0 = bsy + s * 0.5 - bw * 0.5;
+                ctx.save();
+                ctx.beginPath(); ctx.rect(bx0, by0, bw, bw); ctx.clip();
+                ctx.drawImage(shared.tiles.cobble, bsx, bsy, s + 0.6, s + 0.6);
+                ctx.fillStyle = 'rgba(78, 82, 88, 0.44)';
+                ctx.fillRect(bx0, by0, bw, bw);
+                ctx.restore();
+                ctx.strokeStyle = '#2b2723'; ctx.lineWidth = Math.max(1.2, s * 0.02);
+                ctx.strokeRect(bx0, by0, bw, bw);
+                var iPad = bw * 0.16;
+                ctx.strokeStyle = 'rgba(232, 224, 210, 0.42)'; ctx.lineWidth = Math.max(0.8, s * 0.012);
+                ctx.strokeRect(bx0 + iPad, by0 + iPad, bw - iPad * 2, bw - iPad * 2);
+              }
+            }
+            ctx.restore();
+          }
+          if (microFences.length > 0) {
+            var traceMicroFences = function (oxOff, oyOff) {
+              ctx.beginPath();
+              for (var mfi = 0; mfi < microFences.length; mfi += 2) {
+                var ftx = microFences[mfi], fty = microFences[mfi + 1];
+                var fm8 = rawMask8(ftx, fty, OV_FENCE);
+                var fsx = (ftx - cam.x) * s + viewW * 0.5;
+                var fsy = (fty - cam.y) * s + viewH * 0.5;
+                var fcx = fsx + s * 0.5 + oxOff, fcy = fsy + s * 0.5 + oyOff;
+                var anyF = false;
+                if (fm8 & 1) { ctx.moveTo(fcx, fcy); ctx.lineTo(fcx, fsy + oyOff); anyF = true; }
+                if (fm8 & 2) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + s + oxOff, fcy); anyF = true; }
+                if (fm8 & 4) { ctx.moveTo(fcx, fcy); ctx.lineTo(fcx, fsy + s + oyOff); anyF = true; }
+                if (fm8 & 8) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + oxOff, fcy); anyF = true; }
+                if ((fm8 & 16) && !(fm8 & 1) && !(fm8 & 2)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + s + oxOff, fsy + oyOff); anyF = true; }
+                if ((fm8 & 32) && !(fm8 & 4) && !(fm8 & 2)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + s + oxOff, fsy + s + oyOff); anyF = true; }
+                if ((fm8 & 64) && !(fm8 & 4) && !(fm8 & 8)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + oxOff, fsy + s + oyOff); anyF = true; }
+                if ((fm8 & 128) && !(fm8 & 1) && !(fm8 & 8)) { ctx.moveTo(fcx, fcy); ctx.lineTo(fsx + oxOff, fsy + oyOff); anyF = true; }
+                if (!anyF) { ctx.moveTo(fcx, fcy); ctx.lineTo(fcx + 0.1, fcy); }
+              }
+            };
+            var mfThick = Math.max(2.4, s * 0.16);
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            traceMicroFences(s * 0.03, s * 0.04);
+            ctx.strokeStyle = 'rgba(20, 16, 10, 0.28)';
+            ctx.lineWidth = mfThick + Math.max(1.5, s * 0.03);
+            ctx.stroke();
+            traceMicroFences(0, 0);
+            ctx.strokeStyle = '#3e2a16';
+            ctx.lineWidth = mfThick + Math.max(1.8, s * 0.035);
+            ctx.stroke();
+            ctx.strokeStyle = '#9a7144';
+            ctx.lineWidth = mfThick;
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(218, 184, 134, 0.42)';
+            ctx.lineWidth = Math.max(0.8, mfThick * 0.28);
+            ctx.stroke();
+            if (s >= 28) {
+              var prM = Math.max(2.2, s * 0.068);
+              ctx.fillStyle = '#6c4a28';
+              ctx.strokeStyle = '#2d1c0c';
+              ctx.lineWidth = Math.max(0.9, s * 0.012);
+              for (var mfp = 0; mfp < microFences.length; mfp += 2) {
+                var pcx = (microFences[mfp] + 0.5 - cam.x) * s + viewW * 0.5;
+                var pcy = (microFences[mfp + 1] + 0.5 - cam.y) * s + viewH * 0.5;
+                ctx.beginPath(); ctx.arc(pcx, pcy, prM, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+              }
+            }
+            ctx.restore();
           }
 
           // Pass 3a: Approach A — 3-Tier Stacked Hand-Painted Mountain Peaks & Mossy Foothill Boulders (ZERO 5m square cliff staircases!)
