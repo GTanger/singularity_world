@@ -130,6 +130,7 @@
     angle: 0,
     targetX: null,
     targetY: null,
+    walkPath: [],
     pendingMoveNode: null,
     pendingEnterDoor: null,
     pendingInspectProp: null,
@@ -142,7 +143,9 @@
     lastSyncedX: null,
     lastSyncedY: null,
     lastSyncTs: 0,
-    sceneDoors: [],    // [{ tx, ty, side, label, nodeId, bld }]
+    sceneDoors: [],    // [{ tx, ty, side, label, nodeId, bld, streetId }]
+    sceneDoorsByKey: new Map(), // "tx,ty" -> door
+    townDoorsSig: '',
     sceneExits: [],    // [{ tx, ty, label, dir, to, radius, isFar, distM }]
     scenePeople: [],   // [{ id, name, glyph, x, y, isPlayerPeer }]
     wildTiles: new Map(), // "tx,ty" -> { g, ov } for wilderness trails/trees around rural nodes
@@ -509,11 +512,18 @@
       });
     });
 
-    // 8. Place standalone 1-tile residential & port houses cleanly along all streets (strictly 1-tile, no touching roofs!)
+    // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses!)
     function isRoadAt(rx, ry) {
       var rr = tmap.get(rx + ',' + ry);
       return !!(rr && (rr.ov & (OV_ROAD_STONE | OV_ROAD_DIRT)));
     }
+    var wghLaneOffsets = [
+      [5, -5], [5, -8], [5, -10], [5, 9], [5, 13],
+      [-5, -10], [-5, -5], [-9, 0], [-5, 9], [-5, 13],
+    ];
+    var wghCandidates = [];
+    var candOccupied = new Set();
+    WGH_PERMANENT_SHOPS.forEach(function (shop) { candOccupied.add((cx + shop.dx) + ',' + (cy + shop.dy)); });
     for (var hy = -14; hy <= 15; hy++) {
       for (var hx = -13; hx <= 8; hx++) {
         if (Math.abs(hx) <= 1 && Math.abs(hy) <= 1) continue;
@@ -522,20 +532,38 @@
         if (cur && (cur.bld !== BLD_NONE || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
         var adjRoad = isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1);
         if (!adjRoad) continue;
-        // Keep 1-tile breathing space between houses
-        if ((tmap.get((htx + 1) + ',' + hty)?.bld || 0) !== BLD_NONE ||
-            (tmap.get((htx - 1) + ',' + hty)?.bld || 0) !== BLD_NONE ||
-            (tmap.get(htx + ',' + (hty + 1))?.bld || 0) !== BLD_NONE ||
-            (tmap.get(htx + ',' + (hty - 1))?.bld || 0) !== BLD_NONE) continue;
+        if (candOccupied.has((htx + 1) + ',' + hty) ||
+            candOccupied.has((htx - 1) + ',' + hty) ||
+            candOccupied.has(htx + ',' + (hty + 1)) ||
+            candOccupied.has(htx + ',' + (hty - 1))) continue;
         if (((hx + hy) & 1) !== 0 && hash2(htx, hty, 701) < 0.65) continue;
         var door = DOOR_S;
         if (isRoadAt(htx, hty + 1)) door = DOOR_S;
         else if (isRoadAt(htx, hty - 1)) door = DOOR_N;
         else if (isRoadAt(htx + 1, hty)) door = DOOR_E;
         else if (isRoadAt(htx - 1, hty)) door = DOOR_W;
-        var bld = hash2(htx, hty, 709) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED;
-        setRec(htx, hty, { g: G_COBBLE, bld: bld, door: door });
+        var minLaneDist = Infinity;
+        for (var li = 0; li < wghLaneOffsets.length; li++) {
+          var ld = Math.hypot(hx - wghLaneOffsets[li][0], hy - wghLaneOffsets[li][1]);
+          if (ld < minLaneDist) minLaneDist = ld;
+        }
+        candOccupied.add(htx + ',' + hty);
+        wghCandidates.push({
+          htx: htx, hty: hty, door: door,
+          bld: hash2(htx, hty, 709) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED,
+          laneDist: minLaneDist,
+          tie: hash2(htx, hty, 719),
+        });
       }
+    }
+    var wghTargetRes = Math.max(1, town.roof_count || 90);
+    wghCandidates.sort(function (a, b) {
+      return (a.laneDist - b.laneDist) || (a.tie - b.tie) || (a.htx - b.htx) || (a.hty - b.hty);
+    });
+    var wghLimit = Math.min(wghTargetRes, wghCandidates.length);
+    for (var wi = 0; wi < wghLimit; wi++) {
+      var wc = wghCandidates[wi];
+      setRec(wc.htx, wc.hty, { g: G_COBBLE, bld: wc.bld, door: wc.door });
     }
 
     // 9. Irrigated Riverbank Wheat Farm outside the West Gate (nestled on fertile Zeon River meadow apron, connected directly to West Gate road — never floating on bare beach sand!)
@@ -646,7 +674,7 @@
     }
     function placeHouses(minDx, maxDx, minDy, maxDy, maxH, spritePool, bldFn, allowFn) {
       var placed = 0;
-      for (var pass = 0; pass < 2 && placed < maxH; pass++) {
+      for (var pass = 0; pass < 3 && placed < maxH; pass++) {
         var cands = [];
         for (var dy = minDy; dy <= maxDy; dy++) {
           for (var dx = minDx; dx <= maxDx; dx++) {
@@ -656,7 +684,7 @@
             if (cur && (cur.bld !== BLD_NONE || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE | OV_PIER | OV_RIVER)))) continue;
             var adjRoad = isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1);
             if (pass === 0 && !adjRoad) continue;
-            if (pass === 1 && !adjRoad) {
+            if (pass >= 1 && !adjRoad) {
               var near2 = isRoadAt(htx + 2, hty) || isRoadAt(htx - 2, hty) || isRoadAt(htx, hty + 2) || isRoadAt(htx, hty - 2) ||
                 isRoadAt(htx + 1, hty + 1) || isRoadAt(htx - 1, hty + 1) || isRoadAt(htx + 1, hty - 1) || isRoadAt(htx - 1, hty - 1);
               if (!near2) continue;
@@ -673,20 +701,29 @@
         for (var i = 0; i < cands.length && placed < maxH; i++) {
           var c = cands[i];
           var htx = c.htx, hty = c.hty;
-          if (pass === 0) {
-            if ((tmap.get((htx + 1) + ',' + hty)?.bld || 0) !== BLD_NONE ||
-                (tmap.get((htx - 1) + ',' + hty)?.bld || 0) !== BLD_NONE ||
-                (tmap.get(htx + ',' + (hty + 1))?.bld || 0) !== BLD_NONE ||
-                (tmap.get(htx + ',' + (hty - 1))?.bld || 0) !== BLD_NONE) continue;
-          } else {
-            // Pass 2 courtyard infill: allow cozy terraced pairs (max 1 cardinal neighbor) so bustling ports never overflow DB houses
-            var nAdj = ((tmap.get((htx + 1) + ',' + hty)?.bld || 0) !== BLD_NONE ? 1 : 0) +
-              ((tmap.get((htx - 1) + ',' + hty)?.bld || 0) !== BLD_NONE ? 1 : 0) +
-              ((tmap.get(htx + ',' + (hty + 1))?.bld || 0) !== BLD_NONE ? 1 : 0) +
-              ((tmap.get(htx + ',' + (hty - 1))?.bld || 0) !== BLD_NONE ? 1 : 0);
-            if (nAdj > 1) continue;
+          var nAdj = ((tmap.get((htx + 1) + ',' + hty)?.bld || 0) !== BLD_NONE ? 1 : 0) +
+            ((tmap.get((htx - 1) + ',' + hty)?.bld || 0) !== BLD_NONE ? 1 : 0) +
+            ((tmap.get(htx + ',' + (hty + 1))?.bld || 0) !== BLD_NONE ? 1 : 0) +
+            ((tmap.get(htx + ',' + (hty - 1))?.bld || 0) !== BLD_NONE ? 1 : 0);
+          if (pass === 0 && nAdj > 0) continue;
+          if (pass === 1 && nAdj > 1) continue;
+          if (pass === 2 && nAdj > 2) continue;
+          // Ensure the chosen doorway side is actually walkable (not blocked by an adjacent building/wall/river)
+          function canExitSide(exx, exy) {
+            var er = tmap.get(exx + ',' + exy);
+            if (!er) return true;
+            return er.bld === BLD_NONE && !(er.ov & (OV_WALL | OV_FENCE | OV_RIVER));
           }
-          var door = isRoadAt(htx, hty + 1) ? DOOR_S : isRoadAt(htx, hty - 1) ? DOOR_N : isRoadAt(htx + 1, hty) ? DOOR_E : DOOR_W;
+          var door = DOOR_NONE;
+          if (isRoadAt(htx, hty + 1) && canExitSide(htx, hty + 1)) door = DOOR_S;
+          else if (isRoadAt(htx, hty - 1) && canExitSide(htx, hty - 1)) door = DOOR_N;
+          else if (isRoadAt(htx + 1, hty) && canExitSide(htx + 1, hty)) door = DOOR_E;
+          else if (isRoadAt(htx - 1, hty) && canExitSide(htx - 1, hty)) door = DOOR_W;
+          else if (canExitSide(htx, hty + 1)) door = DOOR_S;
+          else if (canExitSide(htx, hty - 1)) door = DOOR_N;
+          else if (canExitSide(htx + 1, hty)) door = DOOR_E;
+          else if (canExitSide(htx - 1, hty)) door = DOOR_W;
+          if (door === DOOR_NONE) continue;
           var bld = bldFn ? bldFn(htx, hty) : (hash2(htx, hty, town.cell_id) < 0.48 ? BLD_ROOF_SLATE : BLD_ROOF_RED);
           var baseG = (tmap.get(htx + ',' + hty)?.g) || G_GRASS;
           setRec(htx, hty, { g: baseG, bld: bld, door: door });
@@ -759,6 +796,7 @@
     b.placeShop('herb_hall', 8, -4, DOOR_S, BLD_ROOF_RED, lm[1], 'herb_shop');
     b.placeShop('rusty_anchor_tavern', 3, 2, DOOR_S, BLD_ROOF_RED, lm[2], 'tavern_inn');
     b.placeShop('gale_carriage', -2, -8, DOOR_E, BLD_ROOF_SLATE, lm[3], 'coast_fish_shed');
+    b.placeShop('tally_house', 1, 4, DOOR_N, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx + 0.5, cy - 9.5]);
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 5.5]);
@@ -776,7 +814,7 @@
     b.placeDecor(8.4, 6.2, 'harbor_crane_crates', 1.35, -0.10);
     b.placeDecor(-1.0, -0.6, 'well_plaza_fountain', 1.15, 0);
     var gtpPool = ['coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'coast_fish_shed', 'house_wood_a', 'house_slate_a'];
-    b.placeHouses(-13, 13, -9, 5, Math.max(town.roof_count || 62, 62), gtpPool, null, function (dx, dy) {
+    b.placeHouses(-13, 13, -9, 5, Math.max(1, town.roof_count || 60), gtpPool, null, function (dx, dy) {
       var wallY = -10 + Math.round((dx * dx) / 26);
       return dy > wallY + 1 && dy <= 4 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
     });
@@ -816,6 +854,7 @@
     b.placeShop('rusty_anchor_tavern', -3, 4, DOOR_W, BLD_ROOF_RED, lm[2], 'strait_guild_inn');
     b.placeShop('bal_forge', 5, -5, DOOR_W, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 6, 3, DOOR_W, BLD_ROOF_RED, lm[1], 'strait_teal_manor');
+    b.placeShop('tally_house', -7, -2, DOOR_E, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx - 4.5, cy - 11.5]);
     b.shopCoords.set('south_gate', [cx - 3.5, cy + 11.5]);
@@ -831,7 +870,7 @@
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.35, -0.08);
     b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.35, 1.48);
     var wsfPool = ['strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'wgh_sailmaker', 'wgh_narrow_row', 'house_slate_a', 'house_terra_b'];
-    b.placeHouses(-7, 9, -11, 11, Math.min(town.roof_count || 30, 38), wsfPool, null, function (dx, dy) {
+    b.placeHouses(-7, 9, -11, 11, Math.max(1, town.roof_count || 30), wsfPool, null, function (dx, dy) {
       return dx >= -5 && !(dx >= -2 && dx <= 1 && Math.abs(dy) <= 1);
     });
     return b.finalize(14);
@@ -881,7 +920,7 @@
     b.placeDecor(-0.4, -1.2, 'campfire_wagon_yard', 1.65, 0.08);
     b.placeDecor(2.4, 7.2, 'market_tea_pavilion', 1.35, 0);
     var gpPool = ['pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut', 'house_wood_a', 'house_wood_b'];
-    b.placeHouses(-10, 10, -9, 9, Math.min(town.roof_count || 27, 30), gpPool, null, function (dx, dy) {
+    b.placeHouses(-10, 10, -9, 9, Math.max(1, town.roof_count || 27), gpPool, null, function (dx, dy) {
       return Math.hypot(dx, dy) >= 2.8 && Math.hypot(dx / 10.5, dy / 9.5) <= 0.96;
     });
     return b.finalize(24);
@@ -915,6 +954,7 @@
     b.placeShop('bal_forge', 4, 1, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', -3, 5, DOOR_N, BLD_ROOF_RED, lm[1], 'north_turf_hut');
     b.placeShop('gale_carriage', 4, 5, DOOR_N, BLD_ROOF_SLATE, lm[3], 'keep_stone_hall');
+    b.placeShop('tally_house', -2, -5, DOOR_S, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx + 0.5, cy - 5.5]);
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 8.5]);
@@ -928,7 +968,7 @@
     b.placeDecor(-3.8, -5.6, 'boat_drydock', 1.30, 0.12);
     b.placeDecor(3.6, -5.4, 'fish_rack_yard', 1.25, -0.06);
     var ncbPool = ['north_basalt_croft', 'north_turf_hut', 'north_driftwood_hall', 'keep_barracks', 'house_slate_b'];
-    b.placeHouses(-9, 9, -4, 8, Math.min(town.roof_count || 22, 24), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
+    b.placeHouses(-9, 9, -4, 8, Math.max(1, town.roof_count || 22), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
       return Math.hypot(dx / 9.5, (dy - 1.5) / 7.5) <= 0.98 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
     });
     return b.finalize(12);
@@ -967,7 +1007,9 @@
     }
 
     var pool = ['farm_thatch_a', 'farm_thatch_b', 'farm_timber_barn', 'house_wood_a'];
-    var maxH = Math.max(Math.min((town.roof_count || 3) + 3, 12), 4);
+    // Exact 1-to-1 residential roof count (ZERO unenterable background houses!)
+    var maxH = Math.max(1, town.roof_count || 1);
+    var hasWorkshop = (town.roof_count || 0) >= 8;
 
     if (ruralKind === 'wharf') {
       var pdx = rpdx0, pdy = rpdy0;
@@ -996,10 +1038,9 @@
         }
         for (var jp = 3; jp <= 5; jp++) b.setRec(cx + bDirX * jp, cy + bDirY * jp, { ov: OV_PIER });
       }
-      b.placeShop(null, -2 * flipX, -1 * flipY, flipX > 0 ? DOOR_E : DOOR_W, BLD_ROOF_SLATE, tName + '魚棧', 'coast_fish_shed');
       b.placeDecor(2.4 * flipX, 1.8 * flipY, 'fish_rack_yard', 1.30, 0.08 * flipX);
       b.placeDecor(-2.8 * flipX, 2.8 * flipY, 'boat_drydock', 1.25, -0.10 * flipX);
-      pool = ['coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'house_wood_a'];
+      pool = ['coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'coast_fish_shed', 'house_wood_a'];
     } else if (ruralKind === 'woodland') {
       for (var wfy = -13; wfy <= 13; wfy++) {
         for (var wfx = -13; wfx <= 13; wfx++) {
@@ -1011,9 +1052,8 @@
       }
       b.carvePath([[-6 * flipX, -2 * flipY], [-2 * flipX, 0], [0, 0], [3 * flipX, 1 * flipY], [6 * flipX, -1 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, -5 * flipY], [0, 0], [1 * flipX, 5 * flipY]], OV_ROAD_DIRT);
-      b.placeShop(null, -2 * flipX, -2 * flipY, DOOR_S, BLD_ROOF_SLATE, tName + '山寮客棧', 'pine_lodge_long');
       b.placeDecor(1.6 * flipX, 0.6 * flipY, 'campfire_wagon_yard', 1.40, 0.06 * flipX);
-      pool = ['pine_log_cabin', 'pine_charcoal_hut', 'pine_horse_stable', 'house_wood_b'];
+      pool = ['pine_log_cabin', 'pine_lodge_long', 'pine_charcoal_hut', 'pine_horse_stable', 'house_wood_b'];
     } else if (ruralKind === 'keep') {
       b.carvePath([[-6, -2], [-3, -6], [3, -6], [6, -2], [6, 3], [3, 6], [-3, 6], [-6, 3], [-6, -2]], OV_WALL);
       b.setRec(cx, cy + 6, { clearOv: OV_WALL, ov: OV_ROAD_STONE });
@@ -1022,8 +1062,9 @@
       for (var kpy = -1; kpy <= 1; kpy++) {
         for (var kpx = -1; kpx <= 1; kpx++) b.setRec(cx + kpx, cy + kpy, { g: G_COBBLE, ov: OV_ROAD_STONE });
       }
-      b.placeShop(null, -2 * flipX, -3, DOOR_S, BLD_ROOF_SLATE, tName + '望樓', 'keep_stone_hall');
-      b.placeShop(null, 3 * flipX, 2, DOOR_W, BLD_ROOF_SLATE, tName + '鍛鐵鋪', 'forge_shop');
+      if (hasWorkshop) {
+        b.placeShop('workshop', -2 * flipX, -2, DOOR_S, BLD_ROOF_RED, tName + '百工農具集坊', 'keep_stone_hall');
+      }
       b.placeDecor(3.2 * flipX, -3.2, 'north_watch_tower', 1.45, 0);
       pool = ['keep_barracks', 'north_basalt_croft', 'keep_stone_hall', 'house_slate_b'];
     } else if (ruralKind === 'market') {
@@ -1035,8 +1076,9 @@
           if (mpx * mpx + mpy * mpy <= 4) b.setRec(cx + mpx, cy + mpy, { g: G_COBBLE, ov: OV_ROAD_STONE });
         }
       }
-      b.placeShop(null, -2 * flipX, -2 * flipY, DOOR_S, BLD_ROOF_RED, tName + '市集棚', 'market_hall');
-      b.placeShop(null, 3 * flipX, 2 * flipY, DOOR_N, BLD_ROOF_RED, tName + '歇腳茶棚', 'market_tea_pavilion');
+      if (hasWorkshop) {
+        b.placeShop('workshop', -2 * flipX, -2 * flipY, flipY > 0 ? DOOR_S : DOOR_N, BLD_ROOF_RED, tName + '百工農具集坊', 'market_hall');
+      }
       b.placeDecor(0.4 * flipX, -1.6 * flipY, 'strait_canopy_stall', 1.35, 0.05);
       b.placeDecor(-1.4 * flipX, 1.6 * flipY, 'well_plaza_fountain', 1.10, 0);
       pool = ['farm_thatch_a', 'farm_thatch_b', 'wgh_villa_warm', 'house_terra_a', 'house_wood_a'];
@@ -1058,7 +1100,6 @@
           b.setRec(ptx, pty, pBorder ? { g: G_GRASS, ov: pGate ? 0 : OV_FENCE } : { g: G_FARMLAND });
         }
       }
-      b.placeShop(null, -2 * flipX, -2 * flipY, DOOR_S, BLD_ROOF_RED, tName + '農舍公廳', 'farm_timber_barn');
       b.placeDecor(2.4 * flipX, -3.2 * flipY, 'farm_windmill_silo', 1.55, 0.20 * flipX);
       pool = ['farm_thatch_a', 'farm_thatch_b', 'farm_timber_barn', 'house_wood_a'];
     }
@@ -3580,18 +3621,21 @@
     if (nodeChanged) {
       var prevId = liveState.nodeId;
       var wasIndoorPrev = !!liveState.wasIndoor;
+      var keepPendingDoor = (!sc.indoor && !sc.dungeon && !wasIndoorPrev && liveState.pendingEnterDoor)
+        ? liveState.pendingEnterDoor
+        : null;
       liveState.prevNodeId = prevId;
       liveState.nodeId = sc.node_id;
       liveState.wasIndoor = !!(sc.indoor || sc.dungeon);
       liveState.pendingMoveNode = null;
-      liveState.pendingEnterDoor = null;
+      liveState.pendingEnterDoor = keepPendingDoor;
 
-      // If exiting from any permanent shop in ANY of the 5 major towns back to the street, place cleanly at that shop's doorstep!
+      // If exiting from any permanent shop or town house back to the street, place cleanly at its doorstep!
       var wgh = shared.townBySlug.get('white_gull_harbor');
       var exitedShop = prevId ? WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === prevId; }) : null;
       var exitedRegionalDoor = null;
       if (!exitedShop && prevId) {
-        var mPrev = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon):(.+)$/.exec(prevId);
+        var mPrev = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon|burg_\d+):(.+)$/.exec(prevId);
         if (mPrev) {
           var ptObj = shared.townBySlug.get(mPrev[1]);
           if (ptObj) {
@@ -3603,12 +3647,21 @@
           }
         }
       }
+      if (!exitedShop && !exitedRegionalDoor && prevId && wasIndoorPrev) {
+        for (var edi = 0; edi < liveState.sceneDoors.length; edi++) {
+          if (liveState.sceneDoors[edi].nodeId === prevId) {
+            exitedRegionalDoor = liveState.sceneDoors[edi];
+            break;
+          }
+        }
+      }
       if (!liveState.transit && wgh && exitedShop && !sc.indoor) {
         var dv = DOOR_VEC[exitedShop.door];
         liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * 0.72;
         liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * 0.72;
         liveState.targetX = null;
         liveState.targetY = null;
+        liveState.walkPath = [];
         liveState.clickRun = false;
       } else if (!liveState.transit && exitedRegionalDoor && !sc.indoor) {
         var dvR = DOOR_VEC[exitedRegionalDoor.side];
@@ -3616,6 +3669,7 @@
         liveState.y = exitedRegionalDoor.ty + 0.5 + dvR[1] * 0.72;
         liveState.targetX = null;
         liveState.targetY = null;
+        liveState.walkPath = [];
         liveState.clickRun = false;
       } else if (!liveState.transit && !sc.indoor && !sc.dungeon && (!prevId || wasIndoorPrev) && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
         // Restore persisted continuous 5m footsteps across page reloads OR exiting ANY indoor building (houses, shrines, dungeons)!
@@ -3627,12 +3681,14 @@
           liveState.lastSyncedY = savedPos[1];
           liveState.targetX = null;
           liveState.targetY = null;
+          liveState.walkPath = [];
           liveState.clickRun = false;
         } else {
           liveState.x = anchor[0];
           liveState.y = anchor[1];
           liveState.targetX = null;
           liveState.targetY = null;
+          liveState.walkPath = [];
           liveState.clickRun = false;
         }
       } else if (!liveState.transit) {
@@ -3643,6 +3699,7 @@
           liveState.y = anchor[1];
           liveState.targetX = null;
           liveState.targetY = null;
+          liveState.walkPath = [];
           liveState.clickRun = false;
         }
       }
@@ -3657,62 +3714,141 @@
       liveState.y = alightPos[1];
       liveState.targetX = null;
       liveState.targetY = null;
+      liveState.walkPath = [];
       liveState.clickRun = false;
     }
 
     var exits = Array.isArray(sc.exits) ? sc.exits : [];
     var indoorExits = exits.filter(function (ex) { return ex && ex.to && ex.to_indoor && ex.to_kind !== 'inn_room'; });
     var outdoorExits = exits.filter(function (ex) { return ex && ex.to && !ex.to_indoor; });
+    var townDoors = Array.isArray(sc.town_doors) ? sc.town_doors : [];
+    var nextTownDoorsSig = townDoors.length > 0
+      ? (townDoors.length + '|' + townDoors[0].node_id + '|' + townDoors[townDoors.length - 1].node_id)
+      : ('exits|' + (sc.node_id || '') + '|' + indoorExits.length);
 
-    // Rebuild doors & exits ONLY on node change (NEVER re-shuffle on 2s heartbeat!)
-    if (nodeChanged || (liveState.sceneExits.length === 0 && outdoorExits.length > 0)) {
+    // Rebuild doors when settlement door catalog changes (or on first boot) — NEVER reshuffle walking street-to-street inside the same town!
+    if (nextTownDoorsSig !== liveState.townDoorsSig || (nodeChanged && townDoors.length === 0)) {
+      liveState.townDoorsSig = nextTownDoorsSig;
       var wgh2 = shared.townBySlug.get('white_gull_harbor');
-      var wghBp = shared.townBlueprints.get('white_gull_harbor');
       liveState.sceneDoors = [];
+      liveState.sceneDoorsByKey = new Map();
+      var boundNodeIds = new Set();
 
-      // 1. Bind permanent landmark shops first for ALL 5 major towns (exact fixed 5m coordinates!)
-      var remainingIndoor = [];
-      indoorExits.forEach(function (iex) {
-        var perm = WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === iex.to; });
-        if (perm && wgh2) {
-          liveState.sceneDoors.push({
-            tx: wgh2.tile[0] + perm.dx,
-            ty: wgh2.tile[1] + perm.dy,
-            side: perm.door,
-            bld: perm.bld,
-            label: shortName(iex.to_name || perm.label),
-            nodeId: iex.to,
-          });
-          return;
+      function pushSceneDoor(dObj) {
+        liveState.sceneDoors.push(dObj);
+        liveState.sceneDoorsByKey.set(dObj.tx + ',' + dObj.ty, dObj);
+        boundNodeIds.add(dObj.nodeId);
+      }
+
+      if (townDoors.length > 0) {
+        var mTownSlug = /^oi:([^:]+):/.exec(townDoors[0].node_id);
+        var activeTownSlug = mTownSlug ? mTownSlug[1] : null;
+        var activeTownObj = activeTownSlug ? shared.townBySlug.get(activeTownSlug) : null;
+        var activeTownBp = null;
+        if (activeTownObj) {
+          activeTownBp = shared.townBlueprints.get(activeTownSlug) || buildTownBlueprint(activeTownObj);
+          shared.townBlueprints.set(activeTownSlug, activeTownBp);
         }
-        var mShop = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon):(.+)$/.exec(iex.to);
-        if (mShop) {
-          var stObj = shared.townBySlug.get(mShop[1]);
-          if (stObj) {
-            var sbp = shared.townBlueprints.get(mShop[1]) || buildTownBlueprint(stObj);
-            shared.townBlueprints.set(mShop[1], sbp);
-            if (sbp && sbp.shopDoorsByKey && sbp.shopDoorsByKey.has(mShop[2])) {
-              var rd = sbp.shopDoorsByKey.get(mShop[2]);
-              liveState.sceneDoors.push({
+
+        // 1. Bind permanent landmark shops first (exact fixed 5m coordinates across WGH, 4 regional towns, & 3 rural workshops!)
+        var resTownDoors = [];
+        for (var tdi = 0; tdi < townDoors.length; tdi++) {
+          var td = townDoors[tdi];
+          if (!td || !td.node_id) continue;
+          var permW = WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === td.node_id; });
+          if (permW && wgh2) {
+            pushSceneDoor({
+              tx: wgh2.tile[0] + permW.dx,
+              ty: wgh2.tile[1] + permW.dy,
+              side: permW.door,
+              bld: permW.bld,
+              label: shortName(td.name || permW.label),
+              nodeId: td.node_id,
+              streetId: td.street_id || '',
+            });
+            continue;
+          }
+          if (activeTownBp && activeTownBp.shopDoorsByKey && activeTownSlug) {
+            var subPrefix = 'oi:' + activeTownSlug + ':';
+            var subKey = td.node_id.indexOf(subPrefix) === 0 ? td.node_id.slice(subPrefix.length) : '';
+            if (subKey && activeTownBp.shopDoorsByKey.has(subKey)) {
+              var rd = activeTownBp.shopDoorsByKey.get(subKey);
+              pushSceneDoor({
                 tx: rd.tx, ty: rd.ty, side: rd.side, bld: rd.bld,
-                label: shortName(iex.to_name || rd.label),
-                nodeId: iex.to,
+                label: shortName(td.name || rd.label),
+                nodeId: td.node_id,
+                streetId: td.street_id || '',
               });
-              return;
+              continue;
+            }
+          }
+          resTownDoors.push(td);
+        }
+
+        // 2. Bind ALL residential houses deterministically 1-to-1 onto bp.houses nearest their street_id anchor
+        //    using round-robin across lanes so no alphabetically earlier lane can starve an adjacent lane!
+        if (resTownDoors.length > 0 && activeTownBp && Array.isArray(activeTownBp.houses) && activeTownBp.houses.length > 0) {
+          var bpHouses = activeTownBp.houses;
+          var usedH = new Uint8Array(bpHouses.length);
+          for (var ui = 0; ui < bpHouses.length; ui++) {
+            if (liveState.sceneDoorsByKey.has(bpHouses[ui].tx + ',' + bpHouses[ui].ty)) usedH[ui] = 1;
+          }
+          var fallbackCenter = activeTownObj ? [activeTownObj.tile[0] + 0.5, activeTownObj.tile[1] + 0.5] : anchor;
+          var laneGroups = new Map();
+          var laneOrder = [];
+          for (var gi = 0; gi < resTownDoors.length; gi++) {
+            var gk = resTownDoors[gi].street_id || '_default';
+            if (!laneGroups.has(gk)) { laneGroups.set(gk, []); laneOrder.push(gk); }
+            laneGroups.get(gk).push(resTownDoors[gi]);
+          }
+          var rrDoors = [];
+          var moreLeft = true;
+          for (var roundIdx = 0; moreLeft; roundIdx++) {
+            moreLeft = false;
+            for (var li2 = 0; li2 < laneOrder.length; li2++) {
+              var arrG = laneGroups.get(laneOrder[li2]);
+              if (roundIdx < arrG.length) {
+                rrDoors.push(arrG[roundIdx]);
+                if (roundIdx + 1 < arrG.length) moreLeft = true;
+              }
+            }
+          }
+          for (var rdi = 0; rdi < rrDoors.length; rdi++) {
+            var rtd = rrDoors[rdi];
+            var stAnchor = rtd.street_id ? resolveNodeAnchor(rtd.street_id, null) : fallbackCenter;
+            if (!stAnchor) stAnchor = fallbackCenter;
+            var bestIdx = -1, bestDist = Infinity;
+            for (var hi = 0; hi < bpHouses.length; hi++) {
+              if (usedH[hi]) continue;
+              var bh = bpHouses[hi];
+              var hd = Math.hypot((bh.tx + 0.5) - stAnchor[0], (bh.ty + 0.5) - stAnchor[1]);
+              if (hd < bestDist - 1e-6 || (Math.abs(hd - bestDist) <= 1e-6 && bestIdx >= 0 && (bh.tx < bpHouses[bestIdx].tx || (bh.tx === bpHouses[bestIdx].tx && bh.ty < bpHouses[bestIdx].ty)))) {
+                bestDist = hd;
+                bestIdx = hi;
+              }
+            }
+            if (bestIdx >= 0) {
+              usedH[bestIdx] = 1;
+              var chosenH = bpHouses[bestIdx];
+              pushSceneDoor({
+                tx: chosenH.tx, ty: chosenH.ty, side: chosenH.door, bld: chosenH.bld,
+                label: shortName(rtd.name || '屋舍'),
+                nodeId: rtd.node_id,
+                streetId: rtd.street_id || '',
+              });
             }
           }
         }
-        remainingIndoor.push(iex);
-      });
+      }
 
-      // 2. Bind any alley houses/other town indoor exits deterministically to houses around `anchor` (NOT moving player!)
-      if (remainingIndoor.length > 0) {
+      // 3. Fallback: bind any remaining non-town indoor exits (e.g. shrines/secret entrances outside the 34 towns)
+      var unboundIndoor = indoorExits.filter(function (iex) { return !boundNodeIds.has(iex.to); });
+      if (unboundIndoor.length > 0) {
         var atx = Math.floor(anchor[0]), aty = Math.floor(anchor[1]);
-        var taken = new Set(liveState.sceneDoors.map(function (d) { return d.tx + ',' + d.ty; }));
         var nearHouses = [];
         for (var hy = aty - 7; hy <= aty + 7; hy++) {
           for (var hx = atx - 7; hx <= atx + 7; hx++) {
-            if (taken.has(hx + ',' + hy)) continue;
+            if (liveState.sceneDoorsByKey.has(hx + ',' + hy)) continue;
             var ht = sampleTileFull(hx, hy);
             if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
               nearHouses.push({ tx: hx, ty: hy, side: ht.door, bld: ht.bld, dist: Math.hypot(hx + 0.5 - anchor[0], hy + 0.5 - anchor[1]) });
@@ -3720,18 +3856,34 @@
           }
         }
         nearHouses.sort(function (a, b) { return a.dist - b.dist || a.tx - b.tx || a.ty - b.ty; });
-        for (var ri = 0; ri < remainingIndoor.length && ri < nearHouses.length; ri++) {
+        for (var ri = 0; ri < unboundIndoor.length && ri < nearHouses.length; ri++) {
           var nh = nearHouses[ri];
-          var rex = remainingIndoor[ri];
-          liveState.sceneDoors.push({
+          var rex = unboundIndoor[ri];
+          pushSceneDoor({
             tx: nh.tx, ty: nh.ty, side: nh.side, bld: nh.bld,
             label: shortName(rex.to_name || '屋舍'),
             nodeId: rex.to,
+            streetId: sc.node_id || '',
           });
         }
       }
 
-      // 3. Place ALL outdoor exits at their TRUE 1:1 5m coordinates (ZERO 18m fake-trailhead teleports!).
+      // Refresh pendingEnterDoor reference if preserved across an outdoor-to-outdoor street crossing
+      if (liveState.pendingEnterDoor) {
+        var matchedPending = null;
+        for (var pdi = 0; pdi < liveState.sceneDoors.length; pdi++) {
+          if (liveState.sceneDoors[pdi].nodeId === liveState.pendingEnterDoor.nodeId) {
+            matchedPending = liveState.sceneDoors[pdi];
+            break;
+          }
+        }
+        liveState.pendingEnterDoor = matchedPending;
+      }
+    }
+
+    // Rebuild outdoor exits ONLY on node change (NEVER re-shuffle on 2s heartbeat!)
+    if (nodeChanged || (liveState.sceneExits.length === 0 && outdoorExits.length > 0)) {
+      // 4. Place ALL outdoor exits at their TRUE 1:1 5m coordinates (ZERO 18m fake-trailhead teleports!).
       //    Walking on foot strictly traverses real ground at 1.4~3.8 m/s; long inter-town routes use carriages/barges!
       liveState.sceneExits = [];
       liveState.wildTiles.clear();
@@ -3806,6 +3958,121 @@
       }
     }
     return best;
+  }
+
+  // Lightweight bounded 5m tile A* so clicking any visible house/street around corners walks cleanly along roads without getting stuck on walls!
+  function planLocalWalkPath(fromX, fromY, toX, toY) {
+    var totalDist = Math.hypot(toX - fromX, toY - fromY);
+    if (totalDist <= 1.25) return [[toX, toY]];
+    // Fast clear-line check first (zero detour when straight line is open!)
+    var raySteps = Math.max(2, Math.ceil(totalDist / 0.32));
+    var rayClear = true;
+    for (var rs = 1; rs < raySteps; rs++) {
+      var t = rs / raySteps;
+      if (!canStandAt(fromX + (toX - fromX) * t, fromY + (toY - fromY) * t)) {
+        rayClear = false;
+        break;
+      }
+    }
+    if (rayClear) return [[toX, toY]];
+    if (totalDist > 42) return [[toX, toY]];
+
+    var sx = Math.floor(fromX), sy = Math.floor(fromY);
+    var gx = Math.floor(toX), gy = Math.floor(toY);
+    if (!canStandAt(gx + 0.5, gy + 0.5)) {
+      var nearGoal = findNearestWalkable(toX, toY);
+      gx = Math.floor(nearGoal[0]);
+      gy = Math.floor(nearGoal[1]);
+    }
+    if (sx === gx && sy === gy) return [[toX, toY]];
+
+    var minX = Math.min(sx, gx) - 10, maxX = Math.max(sx, gx) + 10;
+    var minY = Math.min(sy, gy) - 10, maxY = Math.max(sy, gy) + 10;
+    var spanX = maxX - minX + 1;
+    var spanY = maxY - minY + 1;
+    var totalCells = spanX * spanY;
+    var gScore = new Float32Array(totalCells);
+    gScore.fill(1e9);
+    var parentIdx = new Int32Array(totalCells);
+    parentIdx.fill(-1);
+    var closed = new Uint8Array(totalCells);
+    var walkCache = new Int8Array(totalCells); // 0 unknown, 1 walk, -1 blocked
+
+    function cellWalkable(cx, cy) {
+      if (cx < minX || cx > maxX || cy < minY || cy > maxY) return false;
+      var ci = (cy - minY) * spanX + (cx - minX);
+      var wv = walkCache[ci];
+      if (wv === 0) {
+        wv = canStandAt(cx + 0.5, cy + 0.5) ? 1 : -1;
+        walkCache[ci] = wv;
+      }
+      return wv === 1;
+    }
+
+    var startIdx = (sy - minY) * spanX + (sx - minX);
+    var goalIdx = (gy - minY) * spanX + (gx - minX);
+    gScore[startIdx] = 0;
+    var open = [{ idx: startIdx, x: sx, y: sy, f: Math.hypot(gx - sx, gy - sy) }];
+    var dirs = [
+      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
+      [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414],
+    ];
+    var expanded = 0;
+    var found = false;
+    while (open.length > 0 && expanded < 1400) {
+      var bestO = 0;
+      for (var oi = 1; oi < open.length; oi++) {
+        if (open[oi].f < open[bestO].f) bestO = oi;
+      }
+      var cur = open[bestO];
+      open[bestO] = open[open.length - 1];
+      open.pop();
+      if (closed[cur.idx]) continue;
+      closed[cur.idx] = 1;
+      expanded++;
+      if (cur.idx === goalIdx) { found = true; break; }
+      var curG = gScore[cur.idx];
+      for (var di = 0; di < dirs.length; di++) {
+        var dx = dirs[di][0], dy = dirs[di][1], cost = dirs[di][2];
+        var nx = cur.x + dx, ny = cur.y + dy;
+        if (!cellWalkable(nx, ny)) continue;
+        if (dx !== 0 && dy !== 0 && (!cellWalkable(cur.x + dx, cur.y) || !cellWalkable(cur.x, cur.y + dy))) continue;
+        var nIdx = (ny - minY) * spanX + (nx - minX);
+        if (closed[nIdx]) continue;
+        var ng = curG + cost;
+        if (ng < gScore[nIdx]) {
+          gScore[nIdx] = ng;
+          parentIdx[nIdx] = cur.idx;
+          open.push({ idx: nIdx, x: nx, y: ny, f: ng + Math.hypot(gx - nx, gy - ny) });
+        }
+      }
+    }
+    if (!found) return [[toX, toY]];
+    var rev = [];
+    var trace = goalIdx;
+    while (trace !== -1 && trace !== startIdx) {
+      var rx = minX + (trace % spanX);
+      var ry = minY + Math.floor(trace / spanX);
+      rev.push([rx + 0.5, ry + 0.5]);
+      trace = parentIdx[trace];
+    }
+    rev.reverse();
+    if (rev.length > 0) rev[rev.length - 1] = [toX, toY];
+    else rev.push([toX, toY]);
+    return rev;
+  }
+
+  function setWalkGoal(toX, toY) {
+    var path = planLocalWalkPath(liveState.x, liveState.y, toX, toY);
+    if (path.length > 0) {
+      liveState.targetX = path[0][0];
+      liveState.targetY = path[0][1];
+      liveState.walkPath = path.slice(1);
+    } else {
+      liveState.targetX = toX;
+      liveState.targetY = toY;
+      liveState.walkPath = [];
+    }
   }
 
   function mount(container, opts) {
@@ -4129,8 +4396,7 @@
         var dp = drawnExitPills[pi2];
         if (sx >= dp.x0 - 6 && sx <= dp.x1 + 6 && sy >= dp.y0 - 6 && sy <= dp.y1 + 6) {
           liveState.clickRun = isDouble;
-          liveState.targetX = dp.ex.tx;
-          liveState.targetY = dp.ex.ty;
+          setWalkGoal(dp.ex.tx, dp.ex.ty);
           liveState.pendingMoveNode = dp.ex.isFar ? null : dp.ex.to;
           liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
@@ -4149,17 +4415,15 @@
       var ht = sampleTileFull(htx, hty);
       if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
         var dv = DOOR_VEC[ht.door];
-        liveState.targetX = htx + 0.5 + dv[0] * 0.72;
-        liveState.targetY = hty + 0.5 + dv[1] * 0.72;
-        for (var di = 0; di < liveState.sceneDoors.length; di++) {
-          if (liveState.sceneDoors[di].tx === htx && liveState.sceneDoors[di].ty === hty) {
-            liveState.pendingEnterDoor = liveState.sceneDoors[di];
-            break;
-          }
+        var dGoalX = htx + 0.5 + dv[0] * 0.72;
+        var dGoalY = hty + 0.5 + dv[1] * 0.72;
+        setWalkGoal(dGoalX, dGoalY);
+        var clickedDoor = liveState.sceneDoorsByKey.get(htx + ',' + hty) || null;
+        if (clickedDoor) {
+          liveState.pendingEnterDoor = clickedDoor;
         }
       } else {
-        liveState.targetX = wx;
-        liveState.targetY = wy;
+        setWalkGoal(wx, wy);
       }
       cam.follow = true;
       updateBtns();
@@ -5513,7 +5777,7 @@
                   ctx.restore();
                 }
                 if (ht.door !== DOOR_NONE && s >= 28) {
-                  var bound = liveState.sceneDoors.find(function (d) { return d.tx === hx && d.ty === hy; });
+                  var bound = liveState.sceneDoorsByKey.get(hx + ',' + hy) || null;
                   var permLabel = findTownPermanentLabel(hx, hy);
                   var isAct = liveState.activeDoor && liveState.activeDoor.tx === hx && liveState.activeDoor.ty === hy;
                   var dw = s * 0.28, dd = s * 0.13;
@@ -5955,7 +6219,7 @@
             if (keys.has('a') || keys.has('arrowleft')) mx -= 1;
             if (keys.has('d') || keys.has('arrowright')) mx += 1;
             if (mx !== 0 || my !== 0) {
-              liveState.targetX = null; liveState.targetY = null;
+              liveState.targetX = null; liveState.targetY = null; liveState.walkPath = [];
               liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null;
               liveState.pendingInspectProp = null; liveState.clickRun = false;
               cam.follow = true;
@@ -5968,7 +6232,7 @@
                 var pip = liveState.pendingInspectProp;
                 var reachNow = ((pip.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.9) / TILE_M;
                 if (Math.hypot(liveState.x - pip.tx, liveState.y - pip.ty) <= reachNow) {
-                  liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
+                  liveState.targetX = null; liveState.targetY = null; liveState.walkPath = []; liveState.clickRun = false;
                   liveState.pendingInspectProp = null;
                   onInspectProp(pip);
                   dist = 0;
@@ -5976,20 +6240,38 @@
               }
               if (liveState.targetX !== null) {
                 if (dist < 0.14) {
-                  liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
-                  maybeSyncPos5m(now, true);
-                  if (liveState.pendingEnterDoor) {
-                    var enterD = liveState.pendingEnterDoor;
-                    liveState.pendingEnterDoor = null;
-                    onMoveNode(enterD.nodeId, liveState.x, liveState.y);
-                  } else if (liveState.pendingMoveNode) {
-                    var go = liveState.pendingMoveNode;
-                    liveState.pendingMoveNode = null;
-                    onMoveNode(go, liveState.x, liveState.y);
-                  } else if (liveState.pendingInspectProp) {
-                    var goP = liveState.pendingInspectProp;
-                    liveState.pendingInspectProp = null;
-                    onInspectProp(goP);
+                  if (liveState.walkPath && liveState.walkPath.length > 0) {
+                    var nextWp = liveState.walkPath.shift();
+                    liveState.targetX = nextWp[0];
+                    liveState.targetY = nextWp[1];
+                    dtx = liveState.targetX - liveState.x;
+                    dty = liveState.targetY - liveState.y;
+                    dist = Math.hypot(dtx, dty);
+                    if (dist > 1e-4) { mx = dtx / dist; my = dty / dist; }
+                  } else {
+                    liveState.targetX = null; liveState.targetY = null; liveState.walkPath = []; liveState.clickRun = false;
+                    if (liveState.pendingEnterDoor) {
+                      var enterD = liveState.pendingEnterDoor;
+                      liveState.pendingEnterDoor = null;
+                      liveState.lastSyncTs = now;
+                      liveState.lastSyncedX = liveState.x;
+                      liveState.lastSyncedY = liveState.y;
+                      onMoveNode(enterD.nodeId, liveState.x, liveState.y);
+                    } else if (liveState.pendingMoveNode) {
+                      var go = liveState.pendingMoveNode;
+                      liveState.pendingMoveNode = null;
+                      liveState.lastSyncTs = now;
+                      liveState.lastSyncedX = liveState.x;
+                      liveState.lastSyncedY = liveState.y;
+                      onMoveNode(go, liveState.x, liveState.y);
+                    } else if (liveState.pendingInspectProp) {
+                      maybeSyncPos5m(now, true);
+                      var goP = liveState.pendingInspectProp;
+                      liveState.pendingInspectProp = null;
+                      onInspectProp(goP);
+                    } else {
+                      maybeSyncPos5m(now, true);
+                    }
                   }
                 } else {
                   mx = dtx / dist; my = dty / dist;
@@ -6032,7 +6314,7 @@
                 liveState.walkPhase += dt * (isRun ? 12 : 6.5);
                 maybeSyncPos5m(now, false);
               } else if (liveState.targetX !== null) {
-                liveState.targetX = null; liveState.targetY = null;
+                liveState.targetX = null; liveState.targetY = null; liveState.walkPath = [];
                 liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null; liveState.clickRun = false;
                 maybeSyncPos5m(now, true);
               }
@@ -6108,6 +6390,7 @@
           pointers.clear();
           liveState.targetX = null;
           liveState.targetY = null;
+          liveState.walkPath = [];
           liveState.pendingMoveNode = null;
           liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
@@ -6133,8 +6416,7 @@
         if (!shared.ready || liveState.transit) return { ok: false, distM: 0 };
         var distM = Math.round(Math.hypot(liveState.anchorX - liveState.x, liveState.anchorY - liveState.y) * TILE_M);
         liveState.clickRun = false;
-        liveState.targetX = liveState.anchorX;
-        liveState.targetY = liveState.anchorY;
+        setWalkGoal(liveState.anchorX, liveState.anchorY);
         liveState.pendingMoveNode = null;
         liveState.pendingEnterDoor = null;
         liveState.pendingInspectProp = null;
@@ -6153,8 +6435,7 @@
             var tx = d.tx + 0.5 + dv[0] * 0.72;
             var ty = d.ty + 0.5 + dv[1] * 0.72;
             liveState.clickRun = !!runFast;
-            liveState.targetX = tx;
-            liveState.targetY = ty;
+            setWalkGoal(tx, ty);
             liveState.pendingEnterDoor = d;
             liveState.pendingMoveNode = null;
             liveState.pendingInspectProp = null;
@@ -6168,8 +6449,7 @@
           var ex = liveState.sceneExits[ei];
           if (ex.to === nodeId) {
             liveState.clickRun = !!runFast;
-            liveState.targetX = ex.tx;
-            liveState.targetY = ex.ty;
+            setWalkGoal(ex.tx, ex.ty);
             liveState.pendingMoveNode = ex.isFar ? null : ex.to;
             liveState.pendingEnterDoor = null;
             liveState.pendingInspectProp = null;

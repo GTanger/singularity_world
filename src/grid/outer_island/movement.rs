@@ -540,6 +540,74 @@ pub fn shortest_expedition_path(
     None
 }
 
+pub(crate) fn settlement_slug_for_node(
+    doc: &WorldStaticDoc,
+    node: &SpatialNodeDef,
+) -> Option<String> {
+    if let Some(rest) = node.id.strip_prefix("oi:")
+        && let Some((seg, _)) = rest.split_once(':')
+        && (matches!(
+            seg,
+            "white_gull_harbor"
+                | "gull_tail_port"
+                | "west_strait_ferry"
+                | "greypine_post"
+                | "north_cape_beacon"
+        ) || seg.starts_with("burg_"))
+    {
+        return Some(seg.to_string());
+    }
+    match node.cell_id {
+        4616 => return Some("white_gull_harbor".to_string()),
+        4613 => return Some("gull_tail_port".to_string()),
+        4321 => return Some("west_strait_ferry".to_string()),
+        4525 => return Some("greypine_post".to_string()),
+        4073 => return Some("north_cape_beacon".to_string()),
+        _ => {}
+    }
+    let burg = format!("burg_{}", node.cell_id);
+    if doc.nodes.contains_key(&format!("oi:{burg}:h1"))
+        || doc.nodes.contains_key(&format!("oi:{burg}:yard"))
+    {
+        return Some(burg);
+    }
+    None
+}
+
+fn can_enter_same_settlement_door(
+    doc: &WorldStaticDoc,
+    cur_node: &SpatialNodeDef,
+    dst_node: &SpatialNodeDef,
+) -> bool {
+    if cur_node.indoor || cur_node.dungeon {
+        return false;
+    }
+    if !dst_node.indoor || dst_node.dungeon || dst_node.kind == "inn_room" {
+        return false;
+    }
+    let (Some(cur_slug), Some(dst_slug)) = (
+        settlement_slug_for_node(doc, cur_node),
+        settlement_slug_for_node(doc, dst_node),
+    ) else {
+        return false;
+    };
+    if cur_slug != dst_slug {
+        return false;
+    }
+    let prefix = format!("oi:{dst_slug}:");
+    let in_settlement_street = cur_node.id.starts_with(&prefix)
+        || (dst_slug.starts_with("burg_")
+            && cur_node.id == format!("oi:cell{}:0", dst_node.cell_id));
+    if !in_settlement_street {
+        return false;
+    }
+    dst_node.exits.iter().any(|e| {
+        doc.nodes
+            .get(&e.to)
+            .is_some_and(|s| !s.indoor && !s.dungeon && s.id.starts_with(&prefix))
+    })
+}
+
 pub fn apply_move_step(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
@@ -634,6 +702,10 @@ pub fn apply_move_step(
     let Some(dst_node) = doc.nodes.get(target_node) else {
         return Err("前方雲霧深鎖，無路可通。".to_string());
     };
+
+    if valid_exit_dir.is_none() && can_enter_same_settlement_door(doc, cur_node, dst_node) {
+        valid_exit_dir = Some("推門入內".to_string());
+    }
 
     let Some(dir_label) = valid_exit_dir else {
         return Err("那個方向沒有可直接通行的道路或門戶。".to_string());

@@ -455,6 +455,47 @@ pub fn build_view_json(
         "world_5m_xy": viewer.world_5m_xy,
     });
 
+    let town_doors_out: Vec<Value> =
+        if let Some(tslug) = super::movement::settlement_slug_for_node(doc, node) {
+            let prefix = format!("oi:{tslug}:");
+            let mut doors: Vec<(&str, &str, &str, &str)> = doc
+                .nodes
+                .values()
+                .filter(|n| {
+                    n.id.starts_with(&prefix)
+                        && n.indoor
+                        && !n.dungeon
+                        && n.kind != "inn_room"
+                })
+                .filter_map(|n| {
+                    let street_id = n
+                        .exits
+                        .iter()
+                        .find(|e| {
+                            doc.nodes
+                                .get(&e.to)
+                                .is_some_and(|s| !s.indoor && !s.dungeon)
+                        })
+                        .map(|e| e.to.as_str())?;
+                    Some((n.id.as_str(), n.name.as_str(), n.kind.as_str(), street_id))
+                })
+                .collect();
+            doors.sort_by(|a, b| a.0.cmp(b.0));
+            doors
+                .into_iter()
+                .map(|(nid, name, kind, street_id)| {
+                    json!({
+                        "node_id": nid,
+                        "name": name,
+                        "kind": kind,
+                        "street_id": street_id,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
     json!({
         "ok": true,
         "setup_done": viewer.setup_done,
@@ -493,6 +534,7 @@ pub fn build_view_json(
             "crowd_overflow": crowd_overflow,
             "objects": scene_objects,
             "exits": exits_out,
+            "town_doors": town_doors_out,
             "actions": scene_actions,
             "transit_signboards": super::transit_and_cargo::build_node_transit_signboards(doc, delta, &node.id),
             "town_lead": super::town_social_life::build_active_town_lead_json(doc, delta, node),

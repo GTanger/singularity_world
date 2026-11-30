@@ -1,18 +1,18 @@
-// PWA Service Worker（v20261130r47：日期時間列以下全幅實尺地圖＋室內 1m×1m 逐格水彩地圖＋雙端自適應抽屜）
-const CACHE = 'sw-shell-v20261130r47';
+// PWA Service Worker（v20261130r48：日期時間列以下全幅實尺地圖＋室內 1m×1m 逐格水彩地圖＋雙端自適應抽屜）
+const CACHE = 'sw-shell-v20261130r48';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261130r47',
-  '/town-basemaps.js?v=20261130r47',
-  '/static-node-map.js?v=20261130r47',
-  '/island-5m-engine.js?v=20261130r47',
-  '/island-indoor-engine.js?v=20261130r47',
-  '/island-ui.js?v=20261130r47',
-  '/data/island-5m-world.json?v=20261130r47',
-  '/maps/basemap/manifest.json?v=20261130r47',
-  '/maps/basemap/0/0/0.webp?v=20261130r47',
-  '/maps/tiles5m/terrain_lut.png?v=20261130r47',
+  '/island-ui.css?v=20261130r48',
+  '/town-basemaps.js?v=20261130r48',
+  '/static-node-map.js?v=20261130r48',
+  '/island-5m-engine.js?v=20261130r48',
+  '/island-indoor-engine.js?v=20261130r48',
+  '/island-ui.js?v=20261130r48',
+  '/data/island-5m-world.json?v=20261130r48',
+  '/maps/basemap/manifest.json?v=20261130r48',
+  '/maps/basemap/0/0/0.webp?v=20261130r48',
+  '/maps/tiles5m/terrain_lut.png?v=20261130r48',
   '/icon.svg',
   '/manifest.webmanifest'
 ];

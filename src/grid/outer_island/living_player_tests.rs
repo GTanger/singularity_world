@@ -618,3 +618,82 @@ fn sixty_day_autonomous_island_emerges_living_player_behaviors_without_breaking_
         "town livelihood supply chain must not collapse (starving={starving})"
     );
 }
+
+#[test]
+fn town_doors_catalog_and_same_settlement_doorstep_entry() {
+    let (doc, mut delta) = seeded_world();
+    let clock = test_clock_for(1, 5);
+    apply_setup_origin(
+        &doc,
+        &mut delta,
+        &clock,
+        "door_tester",
+        "巡街客阿海",
+        "人類",
+        "披舊灰布衣",
+        "smith_apprentice",
+    )
+    .expect("setup ok");
+    let pid = "pl:door_tester";
+    delta.relocate_actor(pid, "oi:white_gull_harbor:plaza", 4616, true);
+
+    // 1. Standing on WGH plaza exposes ALL 96 street-level town doors (0 inn_rooms, 0 dungeons)
+    let viewer = delta.actors.get(pid).expect("player exists");
+    let view = super::views::build_view_json(&doc, &delta, viewer, &clock);
+    let town_doors = view["scene"]["town_doors"]
+        .as_array()
+        .expect("town_doors array");
+    assert_eq!(town_doors.len(), 96, "WGH must expose all 96 street-level doors");
+    assert!(
+        town_doors
+            .iter()
+            .all(|d| d["kind"].as_str() != Some("inn_room") && d["kind"].as_str() != Some("dungeon"))
+    );
+    assert!(
+        town_doors
+            .iter()
+            .any(|d| d["node_id"].as_str() == Some("oi:white_gull_harbor:cooper_ln:h1"))
+    );
+
+    // 2. Entering a cooper_ln house directly after walking up to its doorstep in the same town succeeds
+    let enter_res = super::movement::apply_move_step(
+        &doc,
+        &mut delta,
+        &clock,
+        pid,
+        "oi:white_gull_harbor:cooper_ln:h1",
+        0,
+    );
+    assert!(enter_res.is_ok(), "same-town house entry failed: {enter_res:?}");
+    assert_eq!(
+        delta.actors.get(pid).unwrap().node_id,
+        "oi:white_gull_harbor:cooper_ln:h1"
+    );
+
+    // 3. Anti-cheat guards remain intact: cannot jump straight into upstairs inn_room, dungeon, or another town's house
+    delta.relocate_actor(pid, "oi:white_gull_harbor:plaza", 4616, true);
+    assert!(
+        super::movement::apply_move_step(
+            &doc,
+            &mut delta,
+            &clock,
+            pid,
+            "oi:white_gull_harbor:inn_room_1",
+            0,
+        )
+        .is_err(),
+        "must not enter upstairs inn_room directly from street"
+    );
+    assert!(
+        super::movement::apply_move_step(
+            &doc,
+            &mut delta,
+            &clock,
+            pid,
+            "oi:gull_tail_port:bal_forge",
+            0,
+        )
+        .is_err(),
+        "must not enter another town's building"
+    );
+}

@@ -654,7 +654,13 @@ pub fn handle_player_move_request(
             .get(&aid)
             .and_then(|a| doc.nodes.get(&a.node_id))
             .is_some_and(|n| n.indoor || n.dungeon);
-        let msg = apply_move_step(doc, delta, clock, &aid, target_node, now_ms)?;
+        let entering_door_from_street = !prev_indoor
+            && doc
+                .nodes
+                .get(target_node)
+                .is_some_and(|n| n.indoor && !n.dungeon && n.kind != "inn_room");
+        let step_now_ms = if entering_door_from_street { 0 } else { now_ms };
+        let msg = apply_move_step(doc, delta, clock, &aid, target_node, step_now_ms)?;
         let sub = compiled_island_substrate(doc);
         if let Some(dst_nd) = doc.nodes.get(target_node) {
             let (tx, ty) = node_target_xy(doc, sub, dst_nd);
