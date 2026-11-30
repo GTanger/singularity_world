@@ -101,6 +101,7 @@ pub mod sim_tick;
 pub mod tread_paths;
 pub mod slow_think;
 pub mod surface_cues;
+pub mod town_social_life;
 pub mod transit_and_cargo;
 pub mod types;
 pub mod unified_kernel;

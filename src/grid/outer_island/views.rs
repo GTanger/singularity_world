@@ -44,7 +44,7 @@ pub fn build_view_json(
                 doc, delta, clock, viewer, other, &innate,
             );
 
-            let peer_meta = build_peer_interaction_meta_json(delta, viewer, other);
+            let peer_meta = build_peer_interaction_meta_json(doc, delta, node, viewer, other);
             let deeds = super::scene_sockets::build_actor_deeds_for_viewer(
                 doc, delta, viewer, other, node, clock,
             );
@@ -477,7 +477,9 @@ pub fn build_view_json(
 }
 
 pub fn build_peer_interaction_meta_json(
+    doc: &WorldStaticDoc,
     delta: &IslandWorldDelta,
+    node: &super::types::SpatialNodeDef,
     viewer: &UnifiedMindBody,
     other: &UnifiedMindBody,
 ) -> Value {
@@ -563,6 +565,9 @@ pub fn build_peer_interaction_meta_json(
         .as_ref()
         .is_some_and(|(from_id, nid, _)| from_id == &other.actor_id && nid == &viewer.node_id);
 
+    let dynamic_topics =
+        super::town_social_life::build_dynamic_talk_topics_json(doc, delta, node, other);
+
     json!({
         "target_token": other_tok,
         "in_skirmish": other.active_skirmish.as_ref().map(|s| s.foe_name.clone()),
@@ -570,6 +575,7 @@ pub fn build_peer_interaction_meta_json(
             .or_else(|| other.mind.ltm.mastery.witnessed_craft_phase.clone()),
         "tradable_goods": tradable_goods,
         "open_pacts": open_pacts,
+        "dynamic_topics": dynamic_topics,
         "incoming_offer": incoming_offer,
         "incoming_spar": incoming_spar,
     })

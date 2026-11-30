@@ -1489,7 +1489,13 @@
       var rubbingBtn = (!npc.isPlayer && hasRubbing)
         ? '<button type="button" class="oi-topic-chip" data-topic="show_rubbing">出示古碑拓片</button>'
         : '';
+      var dynTopicsHtml = (!npc.isPlayer && Array.isArray(peer.dynamic_topics) && peer.dynamic_topics.length > 0)
+        ? peer.dynamic_topics.map(function (dt) {
+            return '<button type="button" class="oi-topic-chip" data-topic="' + esc(dt.topic) + '">' + esc(dt.label) + '</button>';
+          }).join('')
+        : '';
       var npcTopicRow = npc.isPlayer ? '' : (
+        dynTopicsHtml +
         '<button type="button" class="oi-topic-chip" data-topic="work">打聽活計與價目</button>' +
         '<button type="button" class="oi-topic-chip" data-topic="rumor">探聽北林與渡口風聲</button>' +
         '<button type="button" class="oi-topic-chip" data-topic="learn_lang">請教幾句日常母語</button>' +

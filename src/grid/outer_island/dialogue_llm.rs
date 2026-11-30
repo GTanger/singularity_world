@@ -360,6 +360,9 @@ pub fn generate_npc_dialogue(input: &NpcDialogueInput) -> NpcDialogueOutcome {
                 "我想打聽店裡有沒有能出力賺幾枚銅幣的活計，順便問問修補器具怎麼算。".to_string()
             }
             "rumor" => "最近島上北林斷橋、荒野山徑或鎮上街坊有什麼該留神的消息？".to_string(),
+            "lineage" => "聽說鎮上老戶各有淵源，不知您家傳舊事或師門手藝有什麼來歷？".to_string(),
+            "town_pulse" => "這兩日鎮上各鋪子有沒有缺炭缺藥、封爐頂讓或街坊急著找人搭手的事？".to_string(),
+            "people_ties" => "這陣子街坊鄰里裡，有沒有哪位熟人或帳目讓您特別記掛的？".to_string(),
             "carriage" => "請問驛馬車發車鐘響、票價與路線怎麼走？".to_string(),
             _ => "你好，路過貴寶地打聲招呼。".to_string(),
         }
@@ -507,10 +510,19 @@ fn deterministic_in_world_reply(input: &NpcDialogueInput) -> String {
     .any(|kw| input.player_utterance.contains(kw));
     if input.stance_verdict.stance != DialogueHardStance::GuardedEvade
         && let Some(mem) = input.relevant_memories_zh.first()
-        && (input.topic == "rumor" || asks_history)
+        && (matches!(
+            input.topic.as_str(),
+            "rumor" | "lineage" | "town_pulse" | "people_ties"
+        ) || asks_history)
     {
+        let lead = match input.topic.as_str() {
+            "lineage" => "說起自家這段根底啊……",
+            "town_pulse" => "這兩天鎮上正鬧這樁事呢——",
+            "people_ties" => "提到街坊裡這號人，我心裡倒真記掛著一件事：",
+            _ => "你問起這樁舊事啊……",
+        };
         let candidate = format!(
-            "「你問起這樁舊事啊……{}。」{}（{}）頓了頓低聲說道。",
+            "「{lead}{}。」{}（{}）頓了頓低聲說道。",
             mem.trim_end_matches('。'),
             input.npc.name,
             input.stance_verdict.posture_zh

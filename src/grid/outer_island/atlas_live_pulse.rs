@@ -93,7 +93,8 @@ pub(super) fn build_live_world_pulse_json(
         if nd.kind != "shop" {
             continue;
         }
-        if has_npc_shop_staff_assigned(delta, nid, &["鍛鐵匠"]) {
+        let shop_kind = super::shop_leases::infer_shop_kind(nd);
+        if shop_kind == "smithy" && has_npc_shop_staff_assigned(delta, nid, &["鍛鐵匠"]) {
             let fuel = count_shop_stock_by_slugs(delta, nid, &SMITHY_FUEL_SLUGS);
             if fuel == 0 {
                 cold_forges.push(json!({
@@ -104,7 +105,7 @@ pub(super) fn build_live_world_pulse_json(
                 }));
             }
         }
-        if has_npc_shop_staff_assigned(delta, nid, &["草藥師"]) {
+        if shop_kind == "apothecary" && has_npc_shop_staff_assigned(delta, nid, &["草藥師"]) {
             let herbs = count_shop_stock_by_slugs(delta, nid, &APOTHECARY_HERB_SLUGS);
             if herbs == 0 {
                 herb_out_apothecaries.push(json!({

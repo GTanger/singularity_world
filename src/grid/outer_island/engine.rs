@@ -778,6 +778,14 @@ impl IslandEngine {
         if !target.ancestor_note_zh.is_empty() && relevant_memories_zh.len() < 5 {
             relevant_memories_zh.push(target.ancestor_note_zh.clone());
         }
+        let grounded_topic_facts = super::town_social_life::gather_topic_grounded_facts(
+            &self.doc, &guard, node, target, topic,
+        );
+        for fact in grounded_topic_facts.into_iter().rev() {
+            if !relevant_memories_zh.contains(&fact) {
+                relevant_memories_zh.insert(0, fact);
+            }
+        }
         if !target.bound_weapon.provenance.is_empty()
             && (trimmed_msg.contains("錘")
                 || trimmed_msg.contains("刀")

@@ -419,7 +419,8 @@ pub fn build_live_scene_happenings(
         }));
     }
 
-    // 1e. 熟人重逢主動招呼，或初抵碼頭／酒館／市集有人熱情（或精明）招攬
+    // 1e. 熟人重逢主動招呼；一般初抵客套招呼降為 fallback_welcome，絕不覆蓋幕 2 真實活群戲（催債／結怨／鎮上缺口／家史羅生門）
+    let mut fallback_welcome: Option<Value> = None;
     if callout.is_none() {
         if let Some(friend) = present.iter().find(|a| {
             a.mind
@@ -482,7 +483,7 @@ pub fn build_live_scene_happenings(
                     short_node_label(&node.name)
                 )
             };
-            callout = Some(json!({
+            fallback_welcome = Some(json!({
                 "id": format!("callout:welcome:{}", tok),
                 "kind": "npc_callout",
                 "speaker": shown_name,
@@ -563,6 +564,13 @@ pub fn build_live_scene_happenings(
                     }
                 }
             }
+        }
+
+        // 2c-0. 本鎮真實營生危機（封爐頂讓／缺煤冷爐／缺藥藥堂／破屋流寇）或家傳口述羅生門對談
+        if duo_scene.is_none() {
+            duo_scene = super::town_social_life::build_town_crisis_or_rashomon_vignette(
+                doc, delta, node, &present,
+            );
         }
 
         // 2c. 同場街坊針對真實世界現況（斷橋／冷爐／潮汐／市集行情）交談
@@ -649,6 +657,12 @@ pub fn build_live_scene_happenings(
         if let Some(ds) = duo_scene {
             scenes.push(ds);
         }
+    }
+
+    if scenes.is_empty()
+        && let Some(fw) = fallback_welcome
+    {
+        scenes.push(fw);
     }
 
     scenes
