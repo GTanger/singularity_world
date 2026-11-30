@@ -84,54 +84,41 @@
     return c;
   }
 
-  // Hand-inked wooden threshold doorway + weathered stone stoop (replaces flat MS Paint orange rectangle!)
+  // Subtle ground-level weathered flagstone threshold step (drawn UNDER roof eaves on the street ground — NEVER on roofs!)
   function makeInkedDoorCanvas(active) {
-    var w = 96, h = 48;
+    var w = 96, h = 44;
     var c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     var g = c.getContext('2d');
-    // Outer stone threshold stoop
-    g.fillStyle = active ? '#dfd1b4' : '#c7b89c';
-    g.strokeStyle = '#382719';
-    g.lineWidth = 3;
+    // Soft contact ground shadow under the flagstone step
+    g.fillStyle = active ? 'rgba(138, 88, 28, 0.24)' : 'rgba(34, 24, 14, 0.16)';
     g.beginPath();
-    g.roundRect(4, 14, w - 8, h - 18, 7);
+    g.roundRect(7, 13, w - 14, h - 18, 6);
     g.fill();
-    g.stroke();
-    // Subtle stone joint lines
-    g.strokeStyle = 'rgba(56, 39, 25, 0.35)';
-    g.lineWidth = 1.6;
-    g.beginPath();
-    g.moveTo(w * 0.33, 16); g.lineTo(w * 0.33, h - 6);
-    g.moveTo(w * 0.67, 16); g.lineTo(w * 0.67, h - 6);
-    g.stroke();
-    // Recessed hand-inked oak door lintel / sill bar
-    var grad = g.createLinearGradient(0, 6, 0, 28);
+    // Flat weathered sandstone/limestone welcome flagstone slab
+    var grad = g.createLinearGradient(0, 8, 0, h - 8);
     if (active) {
-      grad.addColorStop(0, '#f4cb7c');
-      grad.addColorStop(1, '#c88b3d');
+      grad.addColorStop(0, '#efe1bc');
+      grad.addColorStop(1, '#d8c18e');
     } else {
-      grad.addColorStop(0, '#b9854a');
-      grad.addColorStop(1, '#7a522a');
+      grad.addColorStop(0, 'rgba(214, 200, 174, 0.72)');
+      grad.addColorStop(1, 'rgba(186, 170, 142, 0.64)');
     }
     g.fillStyle = grad;
-    g.strokeStyle = active ? '#fff3cf' : '#2e1d0f';
-    g.lineWidth = 3.2;
+    g.strokeStyle = active ? 'rgba(148, 92, 28, 0.78)' : 'rgba(72, 56, 38, 0.36)';
+    g.lineWidth = active ? 2.4 : 1.6;
     g.beginPath();
-    g.roundRect(14, 6, w - 28, 22, 5);
+    g.roundRect(10, 9, w - 20, h - 18, 5);
     g.fill();
     g.stroke();
-    // Timber plank seams + iron latch stud
-    g.strokeStyle = 'rgba(42, 24, 10, 0.55)';
-    g.lineWidth = 1.5;
+    // Subtle hand-inked stone flagstone seam lines
+    g.strokeStyle = active ? 'rgba(128, 80, 24, 0.34)' : 'rgba(68, 52, 36, 0.22)';
+    g.lineWidth = 1.2;
     g.beginPath();
-    g.moveTo(w * 0.5, 8); g.lineTo(w * 0.5, 26);
+    g.moveTo(w * 0.36, 11); g.lineTo(w * 0.36, h - 11);
+    g.moveTo(w * 0.64, 11); g.lineTo(w * 0.64, h - 11);
     g.stroke();
-    g.fillStyle = active ? '#fff8df' : '#3a2a1d';
-    g.beginPath();
-    g.arc(w * 0.5 + 11, 17, 2.8, 0, Math.PI * 2);
-    g.fill();
     return c;
   }
 
@@ -371,7 +358,7 @@
       getStats: function () { return state.stats; },
       beginFrame: function () {
         if (!state.pools) return;
-        if (state.app && state.app.renderer && (state.app.renderer.width !== state.width || state.app.renderer.height !== state.height || state.app.renderer.resolution !== state.resolution)) {
+        if (state.app && state.app.renderer && (state.app.renderer.screen.width !== state.width || state.app.renderer.screen.height !== state.height || state.app.renderer.resolution !== state.resolution)) {
           state.app.renderer.resolution = state.resolution;
           state.app.renderer.resize(state.width, state.height);
         }
@@ -468,21 +455,23 @@
         sp.alpha = alpha !== undefined ? alpha : 1;
       },
       addInkedDoor: function (cx, cy, doorW, doorH, rot, isActive, hasWarmGlow) {
-        if (hasWarmGlow) {
-          var glow = state.pools.world.next(state.textures.warmGlow);
+        // Rendered on the ground/shadow layer strictly UNDER building roofs so eaves overhang the threshold naturally!
+        if (isActive && hasWarmGlow) {
+          var glow = state.pools.shadow.next(state.textures.warmGlow);
           glow.anchor.set(0.5, 0.5);
           glow.position.set(cx, cy);
-          glow.width = doorW * (isActive ? 2.5 : 1.75);
-          glow.height = doorW * (isActive ? 2.5 : 1.75);
-          glow.alpha = isActive ? 0.72 : 0.34;
+          glow.width = doorW * 2.4;
+          glow.height = doorW * 2.4;
+          glow.alpha = 0.68;
           glow.blendMode = 'add';
         }
-        var sp = state.pools.world.next(isActive ? state.textures.doorActive : state.textures.doorIdle);
+        var sp = state.pools.shadow.next(isActive ? state.textures.doorActive : state.textures.doorIdle);
         sp.anchor.set(0.5, 0.5);
         sp.position.set(cx, cy);
         sp.width = doorW;
         sp.height = doorH;
         sp.rotation = rot || 0;
+        sp.alpha = isActive ? 0.96 : 0.72;
       },
       addCanopyImg: function (img, cx, cy, w, h, rot, alpha) {
         var tex = getImgTexture(img);

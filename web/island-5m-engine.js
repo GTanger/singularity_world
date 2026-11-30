@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r50';
+  var VER = '20261130r51';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -2085,29 +2085,41 @@
     return w;
   }
 
-  // Hand-inked antique parchment cartographic nameplate positioned cleanly off the roof at the front doorstep!
+  // Hand-inked antique parchment cartographic nameplate positioned cleanly off the roof on the street (supports horizontal & vertical!)
   function drawCartographicNameplate(ctx, text, ax, ay, isLandmark, isActive, align, clampX) {
     if (!text) return;
     var font = isLandmark
       ? '700 11.5px "Noto Serif TC", "Songti TC", Georgia, serif'
       : '600 10.5px "Noto Serif TC", "Songti TC", Georgia, serif';
-    var tw = measureTextCached(ctx, font, text);
-    var padX = isLandmark ? 9 : 7;
-    var boxW = Math.ceil(tw + padX * 2);
-    var boxH = isLandmark ? 20 : 18;
-    var cx = ax;
-    if (align === 'left') {
-      cx = ax + boxW * 0.5;
-      if (typeof clampX === 'number') cx = Math.min(cx, clampX);
-    } else if (align === 'right') {
-      cx = ax - boxW * 0.5;
-      if (typeof clampX === 'number') cx = Math.max(cx, clampX);
+    var isVert = (align === 'vertical');
+    var chars = isVert ? Array.from(String(text)) : null;
+    var lineH = isLandmark ? 12.5 : 11.5;
+    var boxW, boxH, cx, x0, y0;
+    if (isVert) {
+      boxW = isLandmark ? 19 : 17;
+      boxH = Math.ceil(chars.length * lineH + 10);
+      cx = ax;
+      x0 = Math.round(cx - boxW * 0.5);
+      y0 = Math.round(ay - boxH * 0.5);
+    } else {
+      var tw = measureTextCached(ctx, font, text);
+      var padX = isLandmark ? 9 : 7;
+      boxW = Math.ceil(tw + padX * 2);
+      boxH = isLandmark ? 20 : 18;
+      cx = ax;
+      if (align === 'left') {
+        cx = ax + boxW * 0.5;
+        if (typeof clampX === 'number') cx = Math.min(cx, clampX);
+      } else if (align === 'right') {
+        cx = ax - boxW * 0.5;
+        if (typeof clampX === 'number') cx = Math.max(cx, clampX);
+      }
+      x0 = Math.round(cx - boxW * 0.5);
+      y0 = Math.round(ay - boxH * 0.5);
     }
-    var x0 = Math.round(cx - boxW * 0.5);
-    var y0 = Math.round(ay - boxH * 0.5);
     ctx.save();
     // Subtle warm sepia paper cast shadow (NO expensive shadowBlur!)
-    ctx.fillStyle = 'rgba(38, 25, 14, 0.28)';
+    ctx.fillStyle = 'rgba(38, 25, 14, 0.26)';
     ctx.beginPath();
     ctx.roundRect(x0 + 1.5, y0 + 2, boxW, boxH, 3);
     ctx.fill();
@@ -2134,37 +2146,62 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = isLandmark ? '#3c1e0c' : '#322112';
-    ctx.fillText(text, cx, ay + 0.5);
+    if (isVert) {
+      var startY = y0 + 5 + lineH * 0.5;
+      for (var ci = 0; ci < chars.length; ci++) {
+        ctx.fillText(chars[ci], cx, startY + ci * lineH);
+      }
+    } else {
+      ctx.fillText(text, cx, ay + 0.5);
+    }
     ctx.restore();
   }
 
-  // Anchor doorplate cleanly outside the front doorway threshold on the street edge (NEVER covering roof tiles!)
-  function doorplateAnchorForTile(hsx, hsy, s, doorSide) {
-    var nsOff = Math.min(s * 0.50, Math.max(16, s * 0.16 + 10));
-    if (doorSide === DOOR_N) return { x: hsx + s * 0.5, y: hsy - nsOff, align: 'center', clampX: null };
-    if (doorSide === DOOR_E) return { x: hsx + s + Math.max(8, s * 0.14), y: hsy + s * 0.5, align: 'left', clampX: hsx + s * 1.5 };
-    if (doorSide === DOOR_W) return { x: hsx - Math.max(8, s * 0.14), y: hsy + s * 0.5, align: 'right', clampX: hsx - s * 0.5 };
-    return { x: hsx + s * 0.5, y: hsy + s + nsOff, align: 'center', clampX: null }; // DOOR_S
+  // Anchor doorplate strictly outside the building's true rendered roof eaves on the street (ZERO roof overlap at any zoom!)
+  function doorplateAnchorForTile(hsx, hsy, s, doorSide, bGeom) {
+    var cx = bGeom ? bGeom.cx : (hsx + s * 0.5);
+    var cy = bGeom ? bGeom.cy : (hsy + s * 0.5);
+    var roofHW = bGeom ? bGeom.halfW * 0.92 : s * 0.50;
+    var roofHH = bGeom ? bGeom.halfH * 0.92 : s * 0.50;
+    if (doorSide === DOOR_N) {
+      return { x: cx, y: Math.min(cy - roofHH - 13, hsy - 13), align: 'center', clampX: null };
+    }
+    if (doorSide === DOOR_S) {
+      return { x: cx, y: Math.max(cy + roofHH + 13, hsy + s + 13), align: 'center', clampX: null };
+    }
+    if (doorSide === DOOR_E) {
+      if (s < 120) return { x: hsx + s * 1.5, y: cy, align: 'vertical', clampX: null };
+      return { x: Math.max(cx + roofHW + 10, hsx + s + 10), y: cy, align: 'left', clampX: null };
+    }
+    if (doorSide === DOOR_W) {
+      if (s < 120) return { x: hsx - s * 0.5, y: cy, align: 'vertical', clampX: null };
+      return { x: Math.min(cx - roofHW - 10, hsx - 10), y: cy, align: 'right', clampX: null };
+    }
+    return { x: cx, y: Math.max(cy + roofHH + 13, hsy + s + 13), align: 'center', clampX: null };
   }
 
-  // Hand-inked wooden threshold doorway for Canvas 2D fallback (zero shadowBlur!)
+  // Subtle ground-level weathered flagstone threshold step for Canvas 2D fallback (drawn UNDER roof eaves!)
   var fallbackDoorIdleCanvas = null;
   var fallbackDoorActiveCanvas = null;
   function getFallbackDoorCanvas(active) {
     if (active && fallbackDoorActiveCanvas) return fallbackDoorActiveCanvas;
     if (!active && fallbackDoorIdleCanvas) return fallbackDoorIdleCanvas;
-    var w = 64, h = 32;
+    var w = 64, h = 28;
     var c = document.createElement('canvas');
     c.width = w; c.height = h;
     var g = c.getContext('2d');
-    g.fillStyle = active ? '#dfd1b4' : '#c7b89c';
-    g.strokeStyle = '#382719';
-    g.lineWidth = 2.2;
-    g.beginPath(); g.roundRect(3, 9, w - 6, h - 12, 5); g.fill(); g.stroke();
-    g.fillStyle = active ? '#e4b25c' : '#9c6c38';
-    g.strokeStyle = active ? '#fff3cf' : '#2e1d0f';
-    g.lineWidth = 2.2;
-    g.beginPath(); g.roundRect(10, 4, w - 20, 15, 4); g.fill(); g.stroke();
+    g.fillStyle = active ? 'rgba(138, 88, 28, 0.24)' : 'rgba(34, 24, 14, 0.16)';
+    g.beginPath(); g.roundRect(5, 8, w - 10, h - 12, 4); g.fill();
+    g.fillStyle = active ? '#e9d6a9' : 'rgba(208, 194, 168, 0.70)';
+    g.strokeStyle = active ? 'rgba(148, 92, 28, 0.78)' : 'rgba(72, 56, 38, 0.34)';
+    g.lineWidth = active ? 1.8 : 1.2;
+    g.beginPath(); g.roundRect(7, 6, w - 14, h - 12, 3.5); g.fill(); g.stroke();
+    g.strokeStyle = active ? 'rgba(128, 80, 24, 0.32)' : 'rgba(68, 52, 36, 0.22)';
+    g.lineWidth = 1.0;
+    g.beginPath();
+    g.moveTo(w * 0.36, 7); g.lineTo(w * 0.36, h - 7);
+    g.moveTo(w * 0.64, 7); g.lineTo(w * 0.64, h - 7);
+    g.stroke();
     if (active) fallbackDoorActiveCanvas = c; else fallbackDoorIdleCanvas = c;
     return c;
   }
@@ -2598,42 +2635,7 @@
     return null;
   }
 
-  function drawHandInkedBuilding(ctx, tx, ty, bld, sx, sy, drawSz) {
-    var ha = shared.handAtlas;
-    if (ha && ha.buildingsImg && ha.meta) {
-      var spriteKey = findTownLandmarkSprite(tx, ty);
-      var isLandmark = !!spriteKey;
-      if (!spriteKey) {
-        spriteKey = findTownHouseSprite(tx, ty);
-      }
-      if (!spriteKey) {
-        var pool = (bld === BLD_ROOF_SLATE) ? RES_SPRITES_SLATE : RES_SPRITES_RED;
-        spriteKey = pool[Math.floor(hash2(tx * 13 + 5, ty * 19 + 7, 811) * pool.length) % pool.length];
-      }
-      var rec = ha.meta[spriteKey];
-      var sheetImg = resolveAtlasSheetImg(rec);
-      if (rec && sheetImg) {
-        var scaleMul = isLandmark ? 1.54 : 1.34;
-        var aspect = rec.w / Math.max(1, rec.h);
-        var dw = drawSz * scaleMul, dh = drawSz * scaleMul;
-        if (aspect > 1.0) dh = dw / aspect; else dw = dh * aspect;
-        var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.16;
-        var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.16;
-        var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
-        ctx.save();
-        ctx.fillStyle = 'rgba(26, 20, 14, 0.28)';
-        ctx.beginPath();
-        ctx.ellipse(cxB + drawSz * 0.08, cyB + drawSz * 0.12, dw * 0.46, dh * 0.44, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.drawImage(sheetImg, rec.x, rec.y, rec.w, rec.h, cxB - dw * 0.5, cyB - dh * 0.5, dw, dh);
-        ctx.restore();
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function drawHandInkedBuildingWebGL(gl, tx, ty, bld, sx, sy, drawSz) {
+  function computeBuildingGeom(tx, ty, bld, sx, sy, drawSz) {
     var ha = shared.handAtlas;
     if (ha && ha.buildingsImg && ha.meta) {
       var spriteKey = findTownLandmarkSprite(tx, ty);
@@ -2653,10 +2655,47 @@
         var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.16;
         var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.16;
         var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
-        gl.addShadow('dark', cxB + drawSz * 0.08, cyB + drawSz * 0.12, dw * 0.96, dh * 0.92, 0, 0.92);
-        gl.addWorldAtlasSprite(spriteKey, sheetImg, rec, cxB, cyB, dw, dh, 0, 1);
-        return true;
+        return {
+          hasAtlas: true, spriteKey: spriteKey, rec: rec, sheetImg: sheetImg, isLandmark: isLandmark,
+          cx: cxB, cy: cyB, dw: dw, dh: dh, halfW: dw * 0.5, halfH: dh * 0.5,
+        };
       }
+    }
+    return {
+      hasAtlas: false, isLandmark: false,
+      cx: sx + drawSz * 0.5, cy: sy + drawSz * 0.5,
+      dw: drawSz * 0.94, dh: drawSz * 0.94, halfW: drawSz * 0.47, halfH: drawSz * 0.47,
+    };
+  }
+
+  function doorThresholdPos(bGeom, doorSide, doorH) {
+    var dv = DOOR_VEC[doorSide];
+    var offX = dv[0] * (bGeom.halfW * 0.88 + doorH * 0.18);
+    var offY = dv[1] * (bGeom.halfH * 0.88 + doorH * 0.18);
+    return [bGeom.cx + offX, bGeom.cy + offY];
+  }
+
+  function drawHandInkedBuilding(ctx, tx, ty, bld, sx, sy, drawSz, preGeom) {
+    var g = preGeom || computeBuildingGeom(tx, ty, bld, sx, sy, drawSz);
+    if (g && g.hasAtlas) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(26, 20, 14, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(g.cx + drawSz * 0.08, g.cy + drawSz * 0.12, g.dw * 0.46, g.dh * 0.44, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.drawImage(g.sheetImg, g.rec.x, g.rec.y, g.rec.w, g.rec.h, g.cx - g.halfW, g.cy - g.halfH, g.dw, g.dh);
+      ctx.restore();
+      return true;
+    }
+    return false;
+  }
+
+  function drawHandInkedBuildingWebGL(gl, tx, ty, bld, sx, sy, drawSz, preGeom) {
+    var g = preGeom || computeBuildingGeom(tx, ty, bld, sx, sy, drawSz);
+    if (g && g.hasAtlas) {
+      gl.addShadow('dark', g.cx + drawSz * 0.08, g.cy + drawSz * 0.12, g.dw * 0.96, g.dh * 0.92, 0, 0.92);
+      gl.addWorldAtlasSprite(g.spriteKey, g.sheetImg, g.rec, g.cx, g.cy, g.dw, g.dh, 0, 1);
+      return true;
     }
     return false;
   }
@@ -5396,7 +5435,7 @@
             }
           }
 
-          // Standalone 1-tile Houses & Shops + Hand-Inked Wooden Threshold Doorways on GPU!
+          // Standalone 1-tile Houses & Shops + Ground-Level Flagstone Thresholds (strictly UNDER roof eaves!) on GPU!
           if (tileSpanCount <= 12000) {
             for (var hyG = gty0; hyG <= gty1; hyG++) {
               var hsyG = (hyG - effCam.y) * s + viewH * 0.5;
@@ -5404,7 +5443,19 @@
                 var htG = sampleTileFull(hxG, hyG);
                 if (htG.bld === BLD_NONE) continue;
                 var hsxG = (hxG - effCam.x) * s + viewW * 0.5;
-                if (!drawHandInkedBuildingWebGL(gl, hxG, hyG, htG.bld, hsxG, hsyG, s)) {
+                var bGeomG = computeBuildingGeom(hxG, hyG, htG.bld, hsxG, hsyG, s);
+                var boundG = null, permLabelG = null, isActG = false, isHovDoor = false;
+                if (htG.door !== DOOR_NONE && s >= 28) {
+                  boundG = liveState.sceneDoorsByKey.get(hxG + ',' + hyG) || null;
+                  permLabelG = findTownPermanentLabel(hxG, hyG);
+                  isActG = !!(liveState.activeDoor && liveState.activeDoor.tx === hxG && liveState.activeDoor.ty === hyG);
+                  isHovDoor = (hoverHouseKey === (hxG + ',' + hyG));
+                  var doorWG = Math.max(12, s * 0.34);
+                  var doorHG = doorWG * 0.44;
+                  var dPosG = doorThresholdPos(bGeomG, htG.door, doorHG);
+                  gl.addInkedDoor(dPosG[0], dPosG[1], doorWG, doorHG, doorRotationForSide(htG.door), isActG || isHovDoor, isActG || isHovDoor);
+                }
+                if (!drawHandInkedBuildingWebGL(gl, hxG, hyG, htG.bld, hsxG, hsyG, s, bGeomG)) {
                   var rImgG = htG.bld === BLD_ROOF_SLATE ? shared.tiles.roof_slate : shared.tiles.roof_red;
                   if (rImgG) {
                     gl.addShadow('dark', hsxG + s * 0.56, hsyG + s * 0.58, s * 0.96, s * 0.96, 0, 0.9);
@@ -5412,21 +5463,11 @@
                   }
                 }
                 if (htG.door !== DOOR_NONE && s >= 28) {
-                  var boundG = liveState.sceneDoorsByKey.get(hxG + ',' + hyG) || null;
-                  var permLabelG = findTownPermanentLabel(hxG, hyG);
-                  var isActG = !!(liveState.activeDoor && liveState.activeDoor.tx === hxG && liveState.activeDoor.ty === hyG);
-                  var dvG = DOOR_VEC[htG.door];
-                  var doorCxG = hsxG + s * 0.5 + dvG[0] * s * 0.48;
-                  var doorCyG = hsyG + s * 0.5 + dvG[1] * s * 0.48;
-                  var doorWG = Math.max(12, s * 0.36);
-                  var doorHG = doorWG * 0.50;
-                  gl.addInkedDoor(doorCxG, doorCyG, doorWG, doorHG, doorRotationForSide(htG.door), isActG, isActG || !!boundG);
                   var showNameG = (boundG && boundG.label) || permLabelG;
                   var isLmDoor = !!permLabelG;
-                  var isHovDoor = (hoverHouseKey === (hxG + ',' + hyG));
                   var nearPlayerDoor = !isAtlas && Math.hypot(liveState.x - (hxG + 0.5), liveState.y - (hyG + 0.5)) <= 2.4;
                   if (showNameG && (isActG || isHovDoor || (isLmDoor && s >= 42) || (!isLmDoor && nearPlayerDoor && s >= 58))) {
-                    var dpAncG = doorplateAnchorForTile(hsxG, hsyG, s, htG.door);
+                    var dpAncG = doorplateAnchorForTile(hsxG, hsyG, s, htG.door, bGeomG);
                     pendingNameplates.push({
                       text: showNameG,
                       x: dpAncG.x,
@@ -6472,7 +6513,7 @@
             }
           }
 
-          // Pass 4: Standalone 1-tile (5m×5m) Houses & Shops (trimmed cleanly with soft drop shadow — NEVER stitched!)
+          // Pass 4: Standalone 1-tile (5m×5m) Houses & Shops (ground-level flagstone step drawn strictly UNDER roof eaves!)
           var pendingNameplates2D = [];
           for (var hy = ty0; hy <= ty1; hy++) {
             var hsy = (hy - cam.y) * s + viewH * 0.5;
@@ -6480,7 +6521,31 @@
               var ht = sampleTileFull(hx, hy);
               if (ht.bld !== BLD_NONE) {
                 var hsx = (hx - cam.x) * s + viewW * 0.5;
-                if (!drawHandInkedBuilding(ctx, hx, hy, ht.bld, hsx, hsy, s)) {
+                var bGeom2 = computeBuildingGeom(hx, hy, ht.bld, hsx, hsy, s);
+                var bound = null, permLabel = null, isAct = false, isHov2d = false;
+                if (ht.door !== DOOR_NONE && s >= 28) {
+                  bound = liveState.sceneDoorsByKey.get(hx + ',' + hy) || null;
+                  permLabel = findTownPermanentLabel(hx, hy);
+                  isAct = !!(liveState.activeDoor && liveState.activeDoor.tx === hx && liveState.activeDoor.ty === hy);
+                  isHov2d = (hoverHouseKey === (hx + ',' + hy));
+                  var doorW2 = Math.max(12, s * 0.34), doorH2 = doorW2 * 0.44;
+                  var dPos2 = doorThresholdPos(bGeom2, ht.door, doorH2);
+                  ctx.save();
+                  ctx.translate(dPos2[0], dPos2[1]);
+                  ctx.rotate(doorRotationForSide(ht.door));
+                  if (isAct || isHov2d) {
+                    var glowR2 = doorW2 * 0.95;
+                    var gg2 = ctx.createRadialGradient(0, 0, glowR2 * 0.08, 0, 0, glowR2);
+                    gg2.addColorStop(0, 'rgba(255, 214, 128, 0.52)');
+                    gg2.addColorStop(1, 'rgba(255, 180, 72, 0)');
+                    ctx.fillStyle = gg2;
+                    ctx.beginPath(); ctx.arc(0, 0, glowR2, 0, Math.PI * 2); ctx.fill();
+                  }
+                  ctx.globalAlpha = (isAct || isHov2d) ? 0.96 : 0.72;
+                  ctx.drawImage(getFallbackDoorCanvas(!!(isAct || isHov2d)), -doorW2 * 0.5, -doorH2 * 0.5, doorW2, doorH2);
+                  ctx.restore();
+                }
+                if (!drawHandInkedBuilding(ctx, hx, hy, ht.bld, hsx, hsy, s, bGeom2)) {
                   var roofImg = ht.bld === BLD_ROOF_SLATE ? shared.tiles.roof_slate : shared.tiles.roof_red;
                   var padH = s * 0.03;
                   var rwH = s - padH * 2;
@@ -6499,25 +6564,11 @@
                   ctx.restore();
                 }
                 if (ht.door !== DOOR_NONE && s >= 28) {
-                  var bound = liveState.sceneDoorsByKey.get(hx + ',' + hy) || null;
-                  var permLabel = findTownPermanentLabel(hx, hy);
-                  var isAct = liveState.activeDoor && liveState.activeDoor.tx === hx && liveState.activeDoor.ty === hy;
-                  var dv2d = DOOR_VEC[ht.door];
-                  var doorCx2 = hsx + s * 0.5 + dv2d[0] * s * 0.48;
-                  var doorCy2 = hsy + s * 0.5 + dv2d[1] * s * 0.48;
-                  var doorW2 = Math.max(12, s * 0.36), doorH2 = doorW2 * 0.50;
-                  ctx.save();
-                  ctx.translate(doorCx2, doorCy2);
-                  ctx.rotate(doorRotationForSide(ht.door));
-                  ctx.drawImage(getFallbackDoorCanvas(!!isAct), -doorW2 * 0.5, -doorH2 * 0.5, doorW2, doorH2);
-                  ctx.restore();
-
                   var showName = (bound && bound.label) || permLabel;
                   var isLm2d = !!permLabel;
-                  var isHov2d = (hoverHouseKey === (hx + ',' + hy));
                   var near2d = !isAtlas && Math.hypot(liveState.x - (hx + 0.5), liveState.y - (hy + 0.5)) <= 2.4;
                   if (showName && (isAct || isHov2d || (isLm2d && s >= 42) || (!isLm2d && near2d && s >= 58))) {
-                    var dpAnc2 = doorplateAnchorForTile(hsx, hsy, s, ht.door);
+                    var dpAnc2 = doorplateAnchorForTile(hsx, hsy, s, ht.door, bGeom2);
                     pendingNameplates2D.push({
                       text: showName,
                       x: dpAnc2.x,
