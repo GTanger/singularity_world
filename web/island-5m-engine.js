@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r49';
+  var VER = '20261130r50';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -2085,18 +2085,26 @@
     return w;
   }
 
-  // Hand-inked antique parchment cartographic nameplate (replaces flat black MS Paint box!)
-  function drawCartographicNameplate(ctx, text, cx, cy, isLandmark, isActive) {
+  // Hand-inked antique parchment cartographic nameplate positioned cleanly off the roof at the front doorstep!
+  function drawCartographicNameplate(ctx, text, ax, ay, isLandmark, isActive, align, clampX) {
     if (!text) return;
     var font = isLandmark
       ? '700 11.5px "Noto Serif TC", "Songti TC", Georgia, serif'
       : '600 10.5px "Noto Serif TC", "Songti TC", Georgia, serif';
     var tw = measureTextCached(ctx, font, text);
-    var padX = isLandmark ? 10 : 8;
+    var padX = isLandmark ? 9 : 7;
     var boxW = Math.ceil(tw + padX * 2);
     var boxH = isLandmark ? 20 : 18;
+    var cx = ax;
+    if (align === 'left') {
+      cx = ax + boxW * 0.5;
+      if (typeof clampX === 'number') cx = Math.min(cx, clampX);
+    } else if (align === 'right') {
+      cx = ax - boxW * 0.5;
+      if (typeof clampX === 'number') cx = Math.max(cx, clampX);
+    }
     var x0 = Math.round(cx - boxW * 0.5);
-    var y0 = Math.round(cy - boxH * 0.5);
+    var y0 = Math.round(ay - boxH * 0.5);
     ctx.save();
     // Subtle warm sepia paper cast shadow (NO expensive shadowBlur!)
     ctx.fillStyle = 'rgba(38, 25, 14, 0.28)';
@@ -2106,10 +2114,10 @@
     // Aged parchment paper body
     ctx.fillStyle = isActive
       ? 'rgba(255, 245, 218, 0.96)'
-      : (isLandmark ? 'rgba(247, 236, 208, 0.94)' : 'rgba(245, 235, 212, 0.86)');
+      : (isLandmark ? 'rgba(247, 236, 208, 0.94)' : 'rgba(245, 235, 212, 0.90)');
     ctx.strokeStyle = isActive
       ? '#9b5c1c'
-      : (isLandmark ? 'rgba(104, 62, 26, 0.88)' : 'rgba(108, 76, 44, 0.68)');
+      : (isLandmark ? 'rgba(104, 62, 26, 0.88)' : 'rgba(108, 76, 44, 0.72)');
     ctx.lineWidth = isLandmark ? 1.35 : 1.0;
     ctx.beginPath();
     ctx.roundRect(x0, y0, boxW, boxH, 3);
@@ -2126,8 +2134,17 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = isLandmark ? '#3c1e0c' : '#322112';
-    ctx.fillText(text, cx, cy + 0.5);
+    ctx.fillText(text, cx, ay + 0.5);
     ctx.restore();
+  }
+
+  // Anchor doorplate cleanly outside the front doorway threshold on the street edge (NEVER covering roof tiles!)
+  function doorplateAnchorForTile(hsx, hsy, s, doorSide) {
+    var nsOff = Math.min(s * 0.50, Math.max(16, s * 0.16 + 10));
+    if (doorSide === DOOR_N) return { x: hsx + s * 0.5, y: hsy - nsOff, align: 'center', clampX: null };
+    if (doorSide === DOOR_E) return { x: hsx + s + Math.max(8, s * 0.14), y: hsy + s * 0.5, align: 'left', clampX: hsx + s * 1.5 };
+    if (doorSide === DOOR_W) return { x: hsx - Math.max(8, s * 0.14), y: hsy + s * 0.5, align: 'right', clampX: hsx - s * 0.5 };
+    return { x: hsx + s * 0.5, y: hsy + s + nsOff, align: 'center', clampX: null }; // DOOR_S
   }
 
   // Hand-inked wooden threshold doorway for Canvas 2D fallback (zero shadowBlur!)
@@ -2317,7 +2334,7 @@
       ctx.stroke();
       // 3. World-locked stone rampart body
       var oxW = sx - tx * s, oyW = sy - ty * s;
-      var wallPat = shared.tiles.cobble ? ctx.createPattern(shared.tiles.cobble, 'repeat') : null;
+      var wallPat = shared.tiles.cobble ? getCachedPattern(ctx, shared.tiles.cobble) : null;
       if (wallPat && wallPat.setTransform && typeof DOMMatrix !== 'undefined') {
         var scWm = (s * 1.1) / (shared.tiles.cobble.naturalWidth || 160);
         wallPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scWm, scWm));
@@ -4668,6 +4685,7 @@
     var drawnExitPills = [];
     var drawnProps = [];
     var hoverPropId = null;
+    var hoverHouseKey = null;
 
     container.innerHTML =
       '<div class="m5-root">' +
@@ -4685,8 +4703,12 @@
     var glCanvas = container.querySelector('.m5-webgl-canvas');
     var canvas = container.querySelector('.m5-canvas');
     var ctx = canvas.getContext('2d', { alpha: true });
+    var initRect = root.getBoundingClientRect();
     var gl = (window.Island5mWebGL && glCanvas)
-      ? window.Island5mWebGL.create(glCanvas, { width: 640, height: 480 })
+      ? window.Island5mWebGL.create(glCanvas, {
+          width: Math.max(320, Math.round(initRect.width || container.clientWidth || window.innerWidth || 640)),
+          height: Math.max(240, Math.round(initRect.height || container.clientHeight || window.innerHeight || 480)),
+        })
       : null;
     if (!gl && glCanvas) glCanvas.style.display = 'none';
     shared.activeWebGL = gl;
@@ -4845,9 +4867,13 @@
           if (Math.hypot(sx - hp.sx, sy - hp.sy) <= hp.hitR) { hitId = hp.prop.id; break; }
         }
         hoverPropId = hitId;
-        canvas.style.cursor = hitId ? 'pointer' : '';
-      } else if (hoverPropId) {
+        var hWorld = s2w(sx, sy);
+        var hKey = Math.floor(hWorld[0]) + ',' + Math.floor(hWorld[1]);
+        hoverHouseKey = liveState.sceneDoorsByKey.has(hKey) ? hKey : null;
+        canvas.style.cursor = (hitId || hoverHouseKey) ? 'pointer' : '';
+      } else if (hoverPropId || hoverHouseKey) {
         hoverPropId = null;
+        hoverHouseKey = null;
         canvas.style.cursor = '';
       }
     });
@@ -5286,26 +5312,15 @@
         var pendingNameplates = [];
 
         // Layer 2 & 3: Mid-zoom & Micro-zoom GPU-baked 16×16 chunks + GPU batched buildings/peaks/trees/doors!
-        if (s >= 6.0) {
+        if (s >= 3.5) {
           var gMin = s2w(0, 0), gMax = s2w(viewW, viewH);
           var gtx0 = Math.max(0, Math.floor(gMin[0]) - 1), gty0 = Math.max(0, Math.floor(gMin[1]) - 1);
           var gtx1 = Math.min(shared.worldTiles - 1, Math.ceil(gMax[0]) + 1), gty1 = Math.min(shared.worldTiles - 1, Math.ceil(gMax[1]) + 1);
           var tileSpanCount = (gtx1 - gtx0 + 1) * (gty1 - gty0 + 1);
 
-          // Check bare-ground town watercolor inset coverage for smooth cross-fade
-          var coveredByInsetGL = false;
-          for (var iciG = 0; iciG < insListG.length; iciG++) {
-            var icG = insListG[iciG];
-            if (icG && icG.img && cam.x >= icG.x0 + 4 && cam.x <= icG.x0 + icG.w - 4 && cam.y >= icG.y0 + 4 && cam.y <= icG.y0 + icG.h - 4) {
-              coveredByInsetGL = true;
-              break;
-            }
-          }
-          // GPU-baked 16×16 terrain/road/river/bridge/pier/wall/fence chunks (ONLY 4–9 GPU quads/frame!)
+          // GPU-baked 16×16 terrain/road/river/bridge/pier/wall/fence chunks (100% opaque by s>=24 so roads & city walls NEVER fade out!)
           if (s >= 14 && tileSpanCount <= 12000) {
-            var chunkFade = isMicro
-              ? (coveredByInsetGL ? Math.min(1, Math.max(0, (s - 25) / 28)) : 1) * microAlpha
-              : (coveredByInsetGL ? 0.35 : Math.min(0.85, (s - 14) / 14));
+            var chunkFade = Math.min(1, Math.max(0, (s - 14) / 10));
             if (chunkFade > 0.02) {
               gl.drawMicroTerrainChunks(effCam, viewW, viewH, gtx0, gty0, gtx1, gty1, chunkFade, bakeStaticTerrainChunk);
             }
@@ -5408,13 +5423,18 @@
                   gl.addInkedDoor(doorCxG, doorCyG, doorWG, doorHG, doorRotationForSide(htG.door), isActG, isActG || !!boundG);
                   var showNameG = (boundG && boundG.label) || permLabelG;
                   var isLmDoor = !!permLabelG;
-                  if (showNameG && (isActG || (isLmDoor && s >= 36) || (!isLmDoor && s >= 64))) {
+                  var isHovDoor = (hoverHouseKey === (hxG + ',' + hyG));
+                  var nearPlayerDoor = !isAtlas && Math.hypot(liveState.x - (hxG + 0.5), liveState.y - (hyG + 0.5)) <= 2.4;
+                  if (showNameG && (isActG || isHovDoor || (isLmDoor && s >= 42) || (!isLmDoor && nearPlayerDoor && s >= 58))) {
+                    var dpAncG = doorplateAnchorForTile(hsxG, hsyG, s, htG.door);
                     pendingNameplates.push({
                       text: showNameG,
-                      x: hsxG + s * 0.5,
-                      y: hsyG + s * 0.50,
+                      x: dpAncG.x,
+                      y: dpAncG.y,
+                      align: dpAncG.align,
+                      clampX: dpAncG.clampX,
                       isLandmark: isLmDoor,
-                      isActive: isActG,
+                      isActive: isActG || isHovDoor,
                     });
                   }
                 }
@@ -5480,7 +5500,7 @@
         // === TOP TRANSPARENT 2D OVERLAY: ONLY crisp parchment nameplates, NPCs/Player, vehicles, signposts & HUD ===
         for (var npi2 = 0; npi2 < pendingNameplates.length; npi2++) {
           var np2 = pendingNameplates[npi2];
-          drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive);
+          drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive, np2.align, np2.clampX);
         }
         if (isMicro && !isAtlas) {
           liveState.scenePeople.forEach(function (npc) {
@@ -5776,7 +5796,7 @@
           var lctx = shared.midLayerCtx;
           var makeWorldPat = function (img, scaleMul) {
             if (!img) return null;
-            var p = lctx.createPattern(img, 'repeat');
+            var p = getCachedPattern(lctx, img);
             if (p && p.setTransform && typeof DOMMatrix !== 'undefined') {
               var scP = (s * scaleMul) / (img.naturalWidth || 160);
               p.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scP, scP));
@@ -5809,20 +5829,19 @@
 
           // Remote wilderness fallback ground (dual-octave aperiodic grass -> ZERO tiling stripes!)
           ctx.save();
-          var gPatM = ctx.createPattern(shared.tiles.grass, 'repeat');
+          var gPatM = getCachedPattern(ctx, shared.tiles.grass);
           if (gPatM && gPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scGM = (s * 1.95) / (shared.tiles.grass.naturalWidth || 160);
             gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scGM, scGM));
           }
           ctx.fillStyle = gPatM || '#b0ad57';
           ctx.fillRect(0, 0, viewW, viewH);
-          var gPatM2 = ctx.createPattern(shared.tiles.grass, 'repeat');
-          if (gPatM2 && gPatM2.setTransform && typeof DOMMatrix !== 'undefined') {
+          if (gPatM && gPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scGM2 = (s * 2.71) / (shared.tiles.grass.naturalWidth || 160);
-            gPatM2.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).rotate(37).scale(scGM2, scGM2));
+            gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).rotate(37).scale(scGM2, scGM2));
             ctx.save();
             ctx.globalAlpha = 0.46;
-            ctx.fillStyle = gPatM2;
+            ctx.fillStyle = gPatM;
             ctx.fillRect(0, 0, viewW, viewH);
             ctx.restore();
           }
@@ -5950,7 +5969,7 @@
         };
         if (townDirtPaths.length > 0) {
           var dirtSrcM = shared.dirtTileCanvas || shared.tiles.sand;
-          var dirtPatM = dirtSrcM ? ctx.createPattern(dirtSrcM, 'repeat') : null;
+          var dirtPatM = dirtSrcM ? getCachedPattern(ctx, dirtSrcM) : null;
           if (dirtPatM && dirtPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scDm = (s * 1.65) / (dirtSrcM.naturalWidth || dirtSrcM.width || 160);
             dirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scDm, scDm));
@@ -5958,7 +5977,7 @@
           strokeConnectedNetwork(townDirtPaths, 0.94, dirtPatM || 'rgba(202, 180, 138, 0.88)', 0.92);
         }
         if (townRoads.length > 0) {
-          var cobPat = ctx.createPattern(shared.tiles.cobble, 'repeat');
+          var cobPat = getCachedPattern(ctx, shared.tiles.cobble);
           if (cobPat && cobPat.setTransform && typeof DOMMatrix !== 'undefined') {
             var scCb = (s * 1.2) / (shared.tiles.cobble.naturalWidth || 160);
             cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCb, scCb));
@@ -6252,12 +6271,8 @@
             }
           }
 
-          // Smoothly cross-fade high-res micro ground textures over town watercolor insets as zoom passes 25px -> 53px
-          // Uses 16×16 pre-baked terrain/road/river/wall/fence chunks (ZERO per-frame createPattern / putImageData!)
-          var microGroundAlpha = coveredByInset ? Math.min(1, Math.max(0, (s - 25) / 28)) : 1;
-          if (microGroundAlpha > 0.01) {
-            drawMicroTerrainChunks2D(ctx, effCam, viewW, viewH, tx0, ty0, tx1, ty1, microGroundAlpha);
-          }
+          // Uses 16×16 pre-baked terrain/road/river/wall/fence chunks (100% opaque at s>=24 so roads & city walls NEVER fade out!)
+          drawMicroTerrainChunks2D(ctx, effCam, viewW, viewH, tx0, ty0, tx1, ty1, 1);
           // Pass 2a: Dynamic Real-Tread Footpaths & Cart Ruts (ZERO pre-baked static wild dirt roads!)
           drawDynamicTreadTraces(ctx, effCam, viewW, viewH, tx0, ty0, tx1, ty1);
 
@@ -6286,7 +6301,7 @@
             if (hasRockBed) {
               ctx.clip();
               var strataImgA = shared.tiles.mountain_strata || shared.tiles.cliff;
-              var patA = ctx.createPattern(strataImgA, 'repeat');
+              var patA = getCachedPattern(ctx, strataImgA);
               if (patA && patA.setTransform && typeof DOMMatrix !== 'undefined') {
                 var scA = (s * 2.0) / (strataImgA.naturalWidth || 320);
                 patA.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scA, scA));
@@ -6458,6 +6473,7 @@
           }
 
           // Pass 4: Standalone 1-tile (5m×5m) Houses & Shops (trimmed cleanly with soft drop shadow — NEVER stitched!)
+          var pendingNameplates2D = [];
           for (var hy = ty0; hy <= ty1; hy++) {
             var hsy = (hy - cam.y) * s + viewH * 0.5;
             for (var hx = tx0; hx <= tx1; hx++) {
@@ -6498,14 +6514,29 @@
 
                   var showName = (bound && bound.label) || permLabel;
                   var isLm2d = !!permLabel;
-                  if (showName && (isAct || (isLm2d && s >= 36) || (!isLm2d && s >= 64))) {
-                    drawCartographicNameplate(ctx, showName, hsx + s * 0.5, hsy + s * 0.50, isLm2d, !!isAct);
+                  var isHov2d = (hoverHouseKey === (hx + ',' + hy));
+                  var near2d = !isAtlas && Math.hypot(liveState.x - (hx + 0.5), liveState.y - (hy + 0.5)) <= 2.4;
+                  if (showName && (isAct || isHov2d || (isLm2d && s >= 42) || (!isLm2d && near2d && s >= 58))) {
+                    var dpAnc2 = doorplateAnchorForTile(hsx, hsy, s, ht.door);
+                    pendingNameplates2D.push({
+                      text: showName,
+                      x: dpAnc2.x,
+                      y: dpAnc2.y,
+                      align: dpAnc2.align,
+                      clampX: dpAnc2.clampX,
+                      isLandmark: isLm2d,
+                      isActive: !!(isAct || isHov2d),
+                    });
                   }
                 }
               }
             }
           }
           drawHarborLandmarksAndShips(ctx, cam, viewW, viewH);
+          for (var np2i = 0; np2i < pendingNameplates2D.length; np2i++) {
+            var np2d = pendingNameplates2D[np2i];
+            drawCartographicNameplate(ctx, np2d.text, np2d.x, np2d.y, np2d.isLandmark, np2d.isActive, np2d.align, np2d.clampX);
+          }
 
           // Ground-level live NPCs & Player (drawn BEFORE overhead tree canopies so characters naturally walk under foliage!)
           if (!isAtlas) {

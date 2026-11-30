@@ -281,7 +281,7 @@
       width: state.width,
       height: state.height,
       resolution: state.resolution,
-      autoDensity: true,
+      autoDensity: false,
       antialias: true,
       backgroundAlpha: 1,
       backgroundColor: 0x2f6c7b,
@@ -294,6 +294,9 @@
         return;
       }
       state.app = app;
+      // Sync to latest container dimensions recorded by resize() while app.init() was resolving!
+      app.renderer.resolution = state.resolution;
+      app.renderer.resize(state.width, state.height);
       var stage = app.stage;
       var basemapLayer = new window.PIXI.Container();
       var insetLayer = new window.PIXI.Container();
@@ -368,6 +371,10 @@
       getStats: function () { return state.stats; },
       beginFrame: function () {
         if (!state.pools) return;
+        if (state.app && state.app.renderer && (state.app.renderer.width !== state.width || state.app.renderer.height !== state.height || state.app.renderer.resolution !== state.resolution)) {
+          state.app.renderer.resolution = state.resolution;
+          state.app.renderer.resize(state.width, state.height);
+        }
         state.pools.basemap.begin();
         state.pools.inset.begin();
         state.pools.chunk.begin();
