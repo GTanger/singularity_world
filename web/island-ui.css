@@ -430,10 +430,26 @@ button, input, select {
 }
 
 .oi-scene-desc {
-  margin: 0 0 14px;
+  margin: 0 0 12px;
   font-size: 1.03rem;
   line-height: 1.7;
   color: var(--ink-main);
+}
+
+.oi-lead-ribbon {
+  margin: 0 0 12px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border-left: 3px solid var(--accent-gold);
+  background: color-mix(in srgb, var(--bg-surface) 74%, transparent);
+  color: var(--ink-sub);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.oi-lead-ribbon strong {
+  color: var(--accent-gold);
+  font-weight: 700;
 }
 
 .oi-presence-people,
@@ -1817,27 +1833,32 @@ button, input, select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   padding: 0;
-  border: none;
-  background: transparent;
-  font-size: 21px;
+  border: 1px solid rgba(235, 206, 152, 0.42);
+  border-radius: 999px;
+  background: rgba(24, 20, 16, 0.72);
+  backdrop-filter: blur(4px);
+  font-size: 19px;
   line-height: 1;
   cursor: pointer;
-  opacity: 0.82;
-  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.72));
-  transition: transform 0.12s ease, opacity 0.12s ease, filter 0.12s ease;
+  opacity: 0.92;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  transition: transform 0.12s ease, opacity 0.12s ease, border-color 0.12s ease, background 0.12s ease;
 }
 
 .m5-pill:hover {
   opacity: 1;
-  transform: scale(1.1);
+  background: rgba(34, 28, 22, 0.88);
+  border-color: rgba(246, 214, 146, 0.85);
+  transform: scale(1.07);
 }
 
 .m5-pill.active {
   opacity: 1;
-  filter: drop-shadow(0 0 6px rgba(255, 220, 140, 0.85)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.78));
+  border-color: rgba(246, 214, 146, 0.9);
+  box-shadow: 0 0 10px rgba(240, 198, 118, 0.45), 0 2px 8px rgba(0, 0, 0, 0.5);
 }
 
 .m5-door-prompt {

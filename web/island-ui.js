@@ -1054,6 +1054,35 @@
 
     setTextIfChanged(byId('oi-scene-desc'), sc.desc || '');
 
+    // 隨身記掛／在途真實線索（僅在持有憑據、扛貨、追獵巨獸或拓片時顯露單行溫和提醒，絕不生硬彈任務清單）
+    var leadEl = byId('oi-lead-ribbon');
+    if (leadEl) {
+      var leadHtml = '';
+      if (!view.skirmish && !view.transit && !view.overland_walk) {
+        var bag = p.backpack || [];
+        var hasCrate = bag.some(function (i) { return i.slug === 'dock_cargo_crate' && i.count > 0; });
+        var hasVoucher = bag.some(function (i) { return i.is_voucher && i.count > 0; });
+        var hasRubbing = bag.some(function (i) { return i.slug === 'stele_rubbing' && i.count > 0; });
+        var hc = p.hunt_clue || {};
+        if (hasCrate) {
+          leadHtml = '<strong>肩頭貨箱</strong>：正扛著港務貨箱，送至指定鋪倉即可交差領取工錢。';
+        } else if (hc.active && hc.next_hint) {
+          leadHtml = '<strong>荒野追獵</strong>：' + esc(hc.beast_title || '') + '【' + esc(hc.beast_name || '') + '】— ' + esc(hc.next_hint);
+        } else if (hasVoucher && (p.inn_nights_left || 0) <= 0 && String(sc.node_id || '').indexOf('oi:white_gull_harbor:') === 0 && sc.node_id !== 'oi:white_gull_harbor:tavern') {
+          leadHtml = '<strong>隨身憑據</strong>：懷中收著【鏽錨酒館抵宿券】，自港務棧橋向南過臨津石拱橋即可到酒館兌宿。';
+        } else if (hasRubbing) {
+          leadHtml = '<strong>古碑拓片</strong>：背囊藏著石碑拓片，可向城鎮掌櫃、旅人或長者開口出示打探來歷。';
+        }
+      }
+      if (leadHtml) {
+        leadEl.hidden = false;
+        setHtmlIfChanged(leadEl, leadHtml);
+      } else {
+        leadEl.hidden = true;
+        setHtmlIfChanged(leadEl, '');
+      }
+    }
+
     // 離線期間自主經歷回顧（去數值化敘事，上線即見）
     var recapEl = byId('oi-offline-recap');
     if (recapEl) {
@@ -1987,14 +2016,14 @@
       var bannerEl = byId('oi-map-banner');
       var sceneLabel = (v.scene && v.scene.name) || '銀鷗島 5m×5m';
       if (!modalMap5m) {
-        setTextIfChanged(bannerEl, appState.mapScaleMode === 'island' ? '銀鷗島・全島方塊鳥瞰' : sceneLabel);
+        setTextIfChanged(bannerEl, appState.mapScaleMode === 'island' ? '銀鷗島・全島水彩輿圖' : sceneLabel);
         modalMap5m = window.Island5mEngine.mount(wrap, {
           isModal: true,
           startOverview: appState.mapScaleMode === 'island',
           initialView: v,
           onZoomModeChange: function (isOverview) {
             appState.mapScaleMode = isOverview ? 'island' : 'local';
-            setTextIfChanged(bannerEl, isOverview ? '銀鷗島・全島方塊鳥瞰' : ((appState.view && appState.view.scene && appState.view.scene.name) || '銀鷗島 5m×5m'));
+            setTextIfChanged(bannerEl, isOverview ? '銀鷗島・全島水彩輿圖' : ((appState.view && appState.view.scene && appState.view.scene.name) || '銀鷗島 5m×5m'));
           },
           onMoveNode: function (nid) {
             appState.mapOpen = false;
