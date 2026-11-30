@@ -137,7 +137,14 @@ pub fn compose_live_scene_desc(
                 node.kind.as_str(),
                 "plaza" | "street" | "alley" | "harbor" | "dock" | "market" | "gate" | "town" | "town_square"
             );
+        let is_inland_forest_town = node.id.starts_with("oi:greypine_post:");
         if clock.is_night && present_count <= 1 {
+            if is_inland_forest_town && is_town_street {
+                return format!(
+                    "{base_desc} 夜色深沉（{}），林間夯土大院靜謐少人，唯聞松濤與遠處蟲鳴。",
+                    td.tide_name
+                );
+            }
             if is_town_street {
                 return format!(
                     "{base_desc} 夜色深沉（{}），石板街巷空寂少人，唯聞遠處海潮與風聲。",
@@ -150,6 +157,9 @@ pub fn compose_live_scene_desc(
             );
         }
         if td.weather_zh == "微雨" {
+            if is_inland_forest_town && is_town_street {
+                return format!("{base_desc} 天空飄著微涼細雨，松葉滴水落入濕潤夯土。");
+            }
             if is_town_street {
                 return format!("{base_desc} 天空飄著微涼細雨，屋簷滴水落入石縫。");
             }

@@ -1,17 +1,17 @@
-// PWA Service Worker（v20261130r36：全島城鎮與29村落去方格化、32棟地區手繪水彩建築與地標、有機泥土路與海灣斜巷）
-const CACHE = 'sw-shell-v20261130r36';
+// PWA Service Worker（v20261130r37：全島城鎮與29村落去方格化、32棟地區手繪水彩建築與地標、有機泥土路與海灣斜巷）
+const CACHE = 'sw-shell-v20261130r37';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261130r36',
-  '/town-basemaps.js?v=20261130r36',
-  '/static-node-map.js?v=20261130r36',
-  '/island-5m-engine.js?v=20261130r36',
-  '/island-ui.js?v=20261130r36',
-  '/data/island-5m-world.json?v=20261130r36',
-  '/maps/basemap/manifest.json?v=20261130r36',
-  '/maps/basemap/0/0/0.webp?v=20261130r36',
-  '/maps/tiles5m/terrain_lut.png?v=20261130r36',
+  '/island-ui.css?v=20261130r37',
+  '/town-basemaps.js?v=20261130r37',
+  '/static-node-map.js?v=20261130r37',
+  '/island-5m-engine.js?v=20261130r37',
+  '/island-ui.js?v=20261130r37',
+  '/data/island-5m-world.json?v=20261130r37',
+  '/maps/basemap/manifest.json?v=20261130r37',
+  '/maps/basemap/0/0/0.webp?v=20261130r37',
+  '/maps/tiles5m/terrain_lut.png?v=20261130r37',
   '/icon.svg',
   '/manifest.webmanifest'
 ];

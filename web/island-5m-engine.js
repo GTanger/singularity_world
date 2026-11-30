@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r36';
+  var VER = '20261130r37';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -542,7 +542,7 @@
         }
       }
     }
-    [{ x0: -25, y0: -8, w: 8, h: 7 }].forEach(function (fp) {
+    [{ x0: -25, y0: -8, w: 8, h: 9 }].forEach(function (fp) {
       for (var fy = 0; fy < fp.h; fy++) {
         for (var fx = 0; fx < fp.w; fx++) {
           var ftx = cx + fp.x0 + fx, fty = cy + fp.y0 + fy;
@@ -916,7 +916,16 @@
 
     var flipX = (town.cell_id % 2 === 0) ? 1 : -1;
     var flipY = (town.cell_id % 3 === 0) ? 1 : -1;
-    var baseG = (ruralKind === 'wharf' || sampleTerrainAtTile(cx, cy).cls === LUT_SAND) ? G_SAND : G_GRASS;
+    var rpdx0 = town.coast_dir === 'east' ? 1 : (town.coast_dir === 'west' ? -1 : 0);
+    var rpdy0 = town.coast_dir === 'south' ? 1 : (town.coast_dir === 'north' ? -1 : 0);
+    var hasNearSea = false;
+    if (ruralKind === 'wharf' && (rpdx0 !== 0 || rpdy0 !== 0)) {
+      for (var cs = 4; cs <= 14; cs++) {
+        var sc0 = sampleTerrainAtTile(cx + rpdx0 * cs, cy + rpdy0 * cs).cls;
+        if (sc0 === LUT_SHALLOW_SEA || sc0 === LUT_DEEP_SEA) { hasNearSea = true; break; }
+      }
+    }
+    var baseG = ((ruralKind === 'wharf' && hasNearSea) || sampleTerrainAtTile(cx, cy).cls === LUT_SAND) ? G_SAND : G_GRASS;
 
     for (var dy = -8; dy <= 8; dy++) {
       for (var dx = -8; dx <= 8; dx++) {
@@ -929,8 +938,7 @@
     var maxH = Math.max(Math.min((town.roof_count || 3) + 3, 12), 4);
 
     if (ruralKind === 'wharf') {
-      var pdx = town.coast_dir === 'east' ? 1 : (town.coast_dir === 'west' ? -1 : 0);
-      var pdy = town.coast_dir === 'south' ? 1 : (town.coast_dir === 'north' ? -1 : 0);
+      var pdx = rpdx0, pdy = rpdy0;
       if (pdx !== 0) {
         b.carvePath([[0, -6], [-pdx, -2], [0, 2], [-pdx, 6]], OV_ROAD_DIRT);
         b.carvePath([[-pdx * 5, 0], [0, 0], [pdx * 3, 0]], OV_ROAD_DIRT);
@@ -938,12 +946,23 @@
         b.carvePath([[-6, 0], [-2, -pdy], [2, 0], [6, -pdy]], OV_ROAD_DIRT);
         b.carvePath([[0, -pdy * 5], [0, 0], [0, pdy * 3]], OV_ROAD_DIRT);
       }
-      if (town.has_port && town.coast_dir && town.coast_dir !== 'none') {
-        var tipCls = sampleTerrainAtTile(cx + pdx * 11, cy + pdy * 11).cls;
-        if (tipCls === LUT_SHALLOW_SEA || tipCls === LUT_DEEP_SEA) {
-          for (var ps = 4; ps <= 11; ps++) b.setRec(cx + pdx * ps, cy + pdy * ps, { ov: OV_PIER });
-          for (var pt2 = -1; pt2 <= 1; pt2++) b.setRec(cx + pdx * 11 + pdy * pt2, cy + pdy * 11 + pdx * pt2, { ov: OV_PIER });
+      if (hasNearSea) {
+        for (var ps = 4; ps <= 11; ps++) b.setRec(cx + pdx * ps, cy + pdy * ps, { ov: OV_PIER });
+        for (var pt2 = -1; pt2 <= 1; pt2++) b.setRec(cx + pdx * 11 + pdy * pt2, cy + pdy * 11 + pdx * pt2, { ov: OV_PIER });
+      } else {
+        // Inland boat-basin / creek landing (replaces bare sand circle in meadow with an authentic creek dock!)
+        var bDirX = pdx !== 0 ? pdx : flipX;
+        var bDirY = pdy !== 0 ? pdy : 0;
+        var pondCx = cx + bDirX * 6 + bDirY * 1;
+        var pondCy = cy + bDirY * 6 + (bDirY === 0 ? flipY : 0);
+        for (var py2 = -3; py2 <= 3; py2++) {
+          for (var px2 = -3; px2 <= 3; px2++) {
+            if (Math.hypot(px2 / 2.8, py2 / 2.4) <= 1.0) {
+              b.setRec(pondCx + px2, pondCy + py2, { g: G_GRASS, ov: OV_RIVER });
+            }
+          }
         }
+        for (var jp = 3; jp <= 5; jp++) b.setRec(cx + bDirX * jp, cy + bDirY * jp, { ov: OV_PIER });
       }
       b.placeShop(null, -2 * flipX, -1 * flipY, flipX > 0 ? DOOR_E : DOOR_W, BLD_ROOF_SLATE, tName + '魚棧', 'coast_fish_shed');
       b.placeDecor(2.4 * flipX, 1.8 * flipY, 'fish_rack_yard', 1.30, 0.08 * flipX);
@@ -2031,18 +2050,62 @@
       }
     }
     if (ov & OV_WALL) {
-      var wm = neighborMask(tx, ty, OV_WALL);
+      var wm8 = rawMask8(tx, ty, OV_WALL);
       var cx = sx + s * 0.5, cy = sy + s * 0.5;
-      drawContinuousRibbon(ctx, sx + s * 0.07, sy + s * 0.08, s, wm, 0.44, 'rgba(20, 18, 16, 0.36)', null, 0);
+      var traceMicro8 = function (ox, oy) {
+        ctx.beginPath();
+        var anyW = false;
+        if (wm8 & 1) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(cx + ox, sy + oy); anyW = true; }
+        if (wm8 & 2) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(sx + s + ox, cy + oy); anyW = true; }
+        if (wm8 & 4) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(cx + ox, sy + s + oy); anyW = true; }
+        if (wm8 & 8) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(sx + ox, cy + oy); anyW = true; }
+        if ((wm8 & 16) && !(wm8 & 1) && !(wm8 & 2)) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(sx + s + ox, sy + oy); anyW = true; }
+        if ((wm8 & 32) && !(wm8 & 4) && !(wm8 & 2)) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(sx + s + ox, sy + s + oy); anyW = true; }
+        if ((wm8 & 64) && !(wm8 & 4) && !(wm8 & 8)) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(sx + ox, sy + s + oy); anyW = true; }
+        if ((wm8 & 128) && !(wm8 & 1) && !(wm8 & 8)) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(sx + ox, sy + oy); anyW = true; }
+        if (!anyW) { ctx.moveTo(cx + ox, cy + oy); ctx.lineTo(cx + ox + 0.1, cy + oy); }
+      };
+      var wThick = s * 0.48;
       ctx.save();
-      buildRibbonPath(ctx, sx, sy, s, wm, 0.44);
-      ctx.clip();
-      ctx.drawImage(shared.tiles.cobble, sx, sy, s + 0.6, s + 0.6);
-      ctx.fillStyle = 'rgba(84, 88, 92, 0.42)';
-      ctx.fillRect(sx, sy, s + 0.6, s + 0.6);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // 1. Cast shadow
+      traceMicro8(s * 0.07, s * 0.08);
+      ctx.strokeStyle = 'rgba(20, 18, 16, 0.34)';
+      ctx.lineWidth = wThick + Math.max(2, s * 0.06);
+      ctx.stroke();
+      // 2. Dark masonry outline
+      traceMicro8(0, 0);
+      ctx.strokeStyle = '#2b2723';
+      ctx.lineWidth = wThick + Math.max(2.4, s * 0.055);
+      ctx.stroke();
+      // 3. World-locked stone rampart body
+      var oxW = sx - tx * s, oyW = sy - ty * s;
+      var wallPat = shared.tiles.cobble ? ctx.createPattern(shared.tiles.cobble, 'repeat') : null;
+      if (wallPat && wallPat.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scWm = (s * 1.1) / (shared.tiles.cobble.naturalWidth || 160);
+        wallPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scWm, scWm));
+      }
+      ctx.strokeStyle = wallPat || '#8e8679';
+      ctx.lineWidth = wThick;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(84, 88, 92, 0.42)';
+      ctx.lineWidth = wThick;
+      ctx.stroke();
+      // 4. Sunlit NW limestone parapet ridge
+      traceMicro8(-s * 0.04, -s * 0.05);
+      ctx.strokeStyle = 'rgba(236, 226, 206, 0.36)';
+      ctx.lineWidth = Math.max(1.2, wThick * 0.24);
+      ctx.stroke();
       ctx.restore();
-      drawContinuousRibbon(ctx, sx, sy, s, wm, 0.44, null, '#2b2723', Math.max(1.2, s * 0.022));
-      if (s >= 32 && (wm & 15) !== 5 && (wm & 15) !== 10) {
+      // Corner bastion cap ONLY on straight-wall corners & gate endpoints (never on 45-deg curved wall runs!)
+      var hasDiagW = (wm8 & 240) !== 0 && (
+        ((wm8 & 16) && !(wm8 & 1) && !(wm8 & 2)) ||
+        ((wm8 & 32) && !(wm8 & 4) && !(wm8 & 2)) ||
+        ((wm8 & 64) && !(wm8 & 4) && !(wm8 & 8)) ||
+        ((wm8 & 128) && !(wm8 & 1) && !(wm8 & 8))
+      );
+      if (s >= 32 && !hasDiagW && (wm8 & 15) !== 5 && (wm8 & 15) !== 10) {
         var bw = s * 0.56;
         var bx0 = cx - bw * 0.5, by0 = cy - bw * 0.5;
         ctx.save();
@@ -2063,16 +2126,47 @@
       }
     }
     if (ov & OV_FENCE) {
-      var fm = neighborMask(tx, ty, OV_FENCE);
-      drawContinuousRibbon(ctx, sx + s * 0.03, sy + s * 0.04, s, fm, 0.14, 'rgba(20, 16, 10, 0.28)', null, 0);
-      drawContinuousRibbon(ctx, sx, sy, s, fm, 0.14, '#9a7144', '#3e2a16', Math.max(0.8, s * 0.012));
+      var fm8 = rawMask8(tx, ty, OV_FENCE);
+      var fcx = sx + s * 0.5, fcy = sy + s * 0.5;
+      var traceFence8 = function (ox, oy) {
+        ctx.beginPath();
+        var anyF = false;
+        if (fm8 & 1) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(fcx + ox, sy + oy); anyF = true; }
+        if (fm8 & 2) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(sx + s + ox, fcy + oy); anyF = true; }
+        if (fm8 & 4) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(fcx + ox, sy + s + oy); anyF = true; }
+        if (fm8 & 8) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(sx + ox, fcy + oy); anyF = true; }
+        if ((fm8 & 16) && !(fm8 & 1) && !(fm8 & 2)) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(sx + s + ox, sy + oy); anyF = true; }
+        if ((fm8 & 32) && !(fm8 & 4) && !(fm8 & 2)) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(sx + s + ox, sy + s + oy); anyF = true; }
+        if ((fm8 & 64) && !(fm8 & 4) && !(fm8 & 8)) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(sx + ox, sy + s + oy); anyF = true; }
+        if ((fm8 & 128) && !(fm8 & 1) && !(fm8 & 8)) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(sx + ox, sy + oy); anyF = true; }
+        if (!anyF) { ctx.moveTo(fcx + ox, fcy + oy); ctx.lineTo(fcx + ox + 0.1, fcy + oy); }
+      };
+      var fThick = Math.max(2.4, s * 0.16);
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      traceFence8(s * 0.03, s * 0.04);
+      ctx.strokeStyle = 'rgba(20, 16, 10, 0.28)';
+      ctx.lineWidth = fThick + Math.max(1.5, s * 0.03);
+      ctx.stroke();
+      traceFence8(0, 0);
+      ctx.strokeStyle = '#3e2a16';
+      ctx.lineWidth = fThick + Math.max(1.8, s * 0.035);
+      ctx.stroke();
+      ctx.strokeStyle = '#9a7144';
+      ctx.lineWidth = fThick;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(218, 184, 134, 0.42)';
+      ctx.lineWidth = Math.max(0.8, fThick * 0.28);
+      ctx.stroke();
       if (s >= 28) {
-        var pr = Math.max(2, s * 0.055);
+        var pr = Math.max(2.2, s * 0.068);
         ctx.fillStyle = '#6c4a28';
         ctx.strokeStyle = '#2d1c0c';
-        ctx.lineWidth = Math.max(0.8, s * 0.01);
-        ctx.beginPath(); ctx.arc(sx + s * 0.5, sy + s * 0.5, pr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.lineWidth = Math.max(0.9, s * 0.012);
+        ctx.beginPath(); ctx.arc(fcx, fcy, pr, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       }
+      ctx.restore();
     }
   }
 
@@ -2395,13 +2489,21 @@
       var cx = tw.tile[0], cy = tw.tile[1];
       if (tw.slug === 'white_gull_harbor') {
         if (tx >= cx - 32.5 && tx <= cx + 25.5 && ty >= cy - 18.5 && ty <= cy + 19.5) return true;
+      } else if (tw.slug === 'gull_tail_port') {
+        if (tx >= cx - 16.5 && tx <= cx + 16.5 && ty >= cy - 13.5 && ty <= cy + 16.5) return true;
+      } else if (tw.slug === 'west_strait_ferry') {
+        if (tx >= cx - 18.5 && tx <= cx + 12.5 && ty >= cy - 14.5 && ty <= cy + 14.5) return true;
+      } else if (tw.slug === 'greypine_post') {
+        if (Math.hypot(tx - cx, ty - cy) <= 14.5) return true;
+      } else if (tw.slug === 'north_cape_beacon') {
+        if (tx >= cx - 13.5 && tx <= cx + 13.5 && ty >= cy - 17.5 && ty <= cy + 11.5) return true;
       } else if (tw.major) {
-        if (Math.abs(tx - cx) <= 14.2 && Math.abs(ty - cy) <= 12.2) return true;
+        if (Math.abs(tx - cx) <= 15.2 && Math.abs(ty - cy) <= 13.2) return true;
       } else {
-        if (Math.abs(tx - cx) <= 8.2 && Math.abs(ty - cy) <= 7.2) return true;
+        if (Math.abs(tx - cx) <= 9.2 && Math.abs(ty - cy) <= 8.2) return true;
         var tName = tw.name || '';
         var isFarmstead = !tw.has_port && !tw.walled && !/[灣塢堡寨哨崖石林松炭橡煤橋溪河泉谷集]/.test(tName);
-        if (isFarmstead && tx >= cx + 7.5 && tx <= cx + 15.2 && ty >= cy - 2.8 && ty <= cy + 3.2) return true;
+        if (isFarmstead && Math.abs(tx - cx) <= 10.5 && Math.abs(ty - cy) <= 9.5) return true;
       }
     }
     return false;
@@ -4249,6 +4351,27 @@
             cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCb, scCb));
           }
           strokeConnectedNetwork(townRoads, 0.88, cobPat || '#c6b494', 1.0);
+        }
+        if (townCanals.length > 0) {
+          // Only draw procedural river/pond overlays OUTSIDE hand-painted town watercolor insets (keeps WGH's pure watercolor Zeon River untouched!)
+          var filteredCanals = [];
+          var insArrC = shared.townGroundInsets || [];
+          for (var fci = 0; fci < townCanals.length; fci += 2) {
+            var fcx = townCanals[fci], fcy = townCanals[fci + 1];
+            var inInset = false;
+            for (var ic2 = 0; ic2 < insArrC.length; ic2++) {
+              var iObj = insArrC[ic2];
+              if (iObj && iObj.img && fcx >= iObj.x0 + 2 && fcx <= iObj.x0 + iObj.w - 2 && fcy >= iObj.y0 + 2 && fcy <= iObj.y0 + iObj.h - 2) {
+                inInset = true; break;
+              }
+            }
+            if (!inInset) filteredCanals.push(fcx, fcy);
+          }
+          if (filteredCanals.length > 0) {
+            strokeConnectedNetwork(filteredCanals, 1.12, '#cbb88c', 0.80);
+            strokeConnectedNetwork(filteredCanals, 0.96, 'rgba(46, 86, 98, 0.50)', 0.90);
+            strokeConnectedNetwork(filteredCanals, 0.86, '#7ec4cf', 0.94);
+          }
         }
         if (townBridges.length > 0) {
           var brSet = new Set();
