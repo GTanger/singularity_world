@@ -754,7 +754,8 @@ pub fn apply_world_action(
         | "carriage_next"
         | "carriage_alight"
         | "board_transit"
-        | "transit_alight_next" => super::transit_and_cargo::apply_carriage_action(
+        | "transit_alight_next"
+        | "cancel_waiting_transit" => super::transit_and_cargo::apply_carriage_action(
             doc,
             delta,
             clock,

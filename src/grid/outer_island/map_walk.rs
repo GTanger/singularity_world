@@ -601,6 +601,53 @@ pub fn handle_player_move_request(
         return Ok("你收住腳步，就地停在路旁。".to_string());
     }
 
+    if mode == "pos_5m" {
+        let (Some(tx), Some(ty)) = (gx_opt, gy_opt) else {
+            return Err("缺少有效的 5m 步行座標。".to_string());
+        };
+        if !tx.is_finite()
+            || !ty.is_finite()
+            || !(0.0..=38_425.0).contains(&tx)
+            || !(0.0..=38_425.0).contains(&ty)
+        {
+            return Err("步行座標超出銀鷗島邊界。".to_string());
+        }
+        let a = delta.actors.get_mut(&aid).ok_or("請先向港務官核對通行身分。")?;
+        if let Some([px, py]) = a.world_5m_xy {
+            let dt_s = if a.last_step_unix_ms > 0 && now_ms > a.last_step_unix_ms {
+                (now_ms - a.last_step_unix_ms) as f32 / 1000.0
+            } else {
+                2.5
+            };
+            let max_tiles = (dt_s * 4.5).max(24.0);
+            if (tx - px).hypot(ty - py) > max_tiles {
+                return Err("腳步跨距過大，請沿地面實步前行。".to_string());
+            }
+        }
+        a.world_5m_xy = Some([tx, ty]);
+        if now_ms > 0 {
+            a.last_step_unix_ms = now_ms;
+        }
+        a.last_active_unix = clock.real_unix;
+        let mut out_msg = "步履位置已同步。".to_string();
+        if let Some(ref mut w) = a.waiting_transit {
+            match w.wait_xy {
+                None => {
+                    w.wait_xy = Some([tx, ty]);
+                }
+                Some([wx, wy]) if (tx - wx).hypot(ty - wy) > 8.0 => {
+                    let lname = w.line_name.clone();
+                    a.waiting_transit = None;
+                    out_msg = format!("你邁步離開站牌，已取消候車待乘【{}】改回步行。", lname);
+                    push_breath(a, out_msg.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        a.mark_mutated();
+        return Ok(out_msg);
+    }
+
     if mode == "node" {
         let msg = apply_move_step(doc, delta, clock, &aid, target_node, now_ms)?;
         let sub = compiled_island_substrate(doc);
@@ -612,6 +659,16 @@ pub fn handle_player_move_request(
                 a.route_plan.clear();
                 a.map_gx = tx as f32 + 0.5;
                 a.map_gy = ty as f32 + 0.5;
+                if !dst_nd.indoor
+                    && !dst_nd.dungeon
+                    && let (Some(w5x), Some(w5y)) = (gx_opt, gy_opt)
+                    && w5x.is_finite()
+                    && w5y.is_finite()
+                    && (0.0..=38_425.0).contains(&w5x)
+                    && (0.0..=38_425.0).contains(&w5y)
+                {
+                    a.world_5m_xy = Some([w5x, w5y]);
+                }
                 a.mark_mutated();
             }
         }

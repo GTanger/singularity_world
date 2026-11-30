@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r40';
+  var VER = '20261130r41';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -129,13 +129,19 @@
     targetX: null,
     targetY: null,
     pendingMoveNode: null,
+    pendingEnterDoor: null,
     pendingInspectProp: null,
     walkPhase: 0,
     clickRun: false,
     playerChar: '我',
     activeDoor: null,
+    transit: null,
+    waitingTransit: null,
+    lastSyncedX: null,
+    lastSyncedY: null,
+    lastSyncTs: 0,
     sceneDoors: [],    // [{ tx, ty, side, label, nodeId, bld }]
-    sceneExits: [],    // [{ tx, ty, label, dir, to, radius }]
+    sceneExits: [],    // [{ tx, ty, label, dir, to, radius, isFar, distM }]
     scenePeople: [],   // [{ id, name, glyph, x, y, isPlayerPeer }]
     wildTiles: new Map(), // "tx,ty" -> { g, ov } for wilderness trails/trees around rural nodes
     peopleSig: '',
@@ -2759,24 +2765,29 @@
       var heading = (Math.hypot(ntx - tx, nty - ty) > 0.05) ? Math.atan2(nty - ty, ntx - tx) : 0;
       var existing = shared.liveVehicles.get(vid);
       if (existing) {
-        var curPos = sampleVehicleTilePos(existing, now);
-        var moved = Math.hypot(tx - curPos[0], ty - curPos[1]);
-        if (moved > 0.25 && moved < 3200) {
-          existing.fromTx = curPos[0];
-          existing.fromTy = curPos[1];
-          existing.toTx = tx;
-          existing.toTy = ty;
-          existing.moveStart = now;
-          existing.moveDur = 2350;
-          existing.heading = Math.atan2(ty - curPos[1], tx - curPos[0]);
-        } else {
-          existing.fromTx = tx;
-          existing.fromTy = ty;
-          existing.toTx = tx;
-          existing.toTy = ty;
-          existing.moveStart = now;
-          existing.moveDur = 0;
-          if (Math.hypot(ntx - tx, nty - ty) > 0.05) existing.heading = heading;
+        var targetMoved = Math.hypot(tx - existing.toTx, ty - existing.toTy);
+        if (targetMoved >= 0.05) {
+          var curPos = sampleVehicleTilePos(existing, now);
+          var moved = Math.hypot(tx - curPos[0], ty - curPos[1]);
+          if (moved > 0.25 && moved < 18000) {
+            existing.fromTx = curPos[0];
+            existing.fromTy = curPos[1];
+            existing.toTx = tx;
+            existing.toTy = ty;
+            existing.moveStart = now;
+            existing.moveDur = 2400;
+            existing.heading = Math.atan2(ty - curPos[1], tx - curPos[0]);
+          } else {
+            existing.fromTx = tx;
+            existing.fromTy = ty;
+            existing.toTx = tx;
+            existing.toTy = ty;
+            existing.moveStart = now;
+            existing.moveDur = 0;
+            if (Math.hypot(ntx - tx, nty - ty) > 0.05) existing.heading = heading;
+          }
+        } else if (existing.moveDur === 0 && Math.hypot(ntx - tx, nty - ty) > 0.05) {
+          existing.heading = heading;
         }
         existing.raw = r;
       } else {
@@ -2876,11 +2887,22 @@
         sy += Math.sin(spreadA) * spreadR;
       }
       var isBarge = r.mode === 'barge';
+      var isRidingThis = !!(liveState.transit && liveState.transit.vehicle_id && ve.id === liveState.transit.vehicle_id);
       var ang = ve.heading || 0;
       var hitR = Math.max(15, Math.min(34, s * 0.42));
 
       ctx.save();
       ctx.translate(sx, sy);
+      if (isRidingThis) {
+        var pulseR = (s < 4.5 ? 16 : Math.max(22, Math.min(72, s * 0.65))) + Math.sin(now * 0.006) * 3;
+        ctx.strokeStyle = 'rgba(255, 222, 118, 0.92)';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(255, 214, 102, 0.16)';
+        ctx.fill();
+      }
       if (s < 4.5) {
         // Macro / regional crisp cartographic vehicle token (carriage wagon or sailboat badge)
         var rad = Math.max(6.5, Math.min(11.5, 5.8 + Math.log2(Math.max(1, s * 16)) * 1.15));
@@ -3045,9 +3067,9 @@
         ctx.restore();
 
         // Defer floating tag to Pass 2 so stacked convoy hulls NEVER cover the consolidated label pill!
-        if (slotIdx === 0) {
-          var vTag = (isBarge ? '⛵ ' : '🐎 ') + (r.dest_name ? '往' + r.dest_name : (r.name_zh || '班車'));
-          if (slotTotal > 1) vTag += ' ×' + slotTotal;
+        if (slotIdx === 0 || isRidingThis) {
+          var vTag = (isRidingThis ? '★ 搭乘中・' : (isBarge ? '⛵ ' : '🐎 ')) + (r.dest_name ? '往' + r.dest_name : (r.name_zh || '班車'));
+          if (!isRidingThis && slotTotal > 1) vTag += ' ×' + slotTotal;
           pendingTags.push({ sx: sx, sy: sy + u * 0.65 + 6, text: vTag, blocked: !!r.route_blocked });
         }
         hitR = Math.max(18, u * 0.85);
@@ -3421,8 +3443,20 @@
   function syncFromServerView(v) {
     if (!shared.ready || !v || !v.scene) return;
     liveState.lastView = v;
+    var prevTransit = liveState.transit;
+    liveState.transit = v.transit || null;
+    liveState.waitingTransit = v.waiting_transit || null;
     if (Array.isArray(v.live_vehicles)) {
       setLiveVehicles(v.live_vehicles);
+    }
+    if (liveState.transit) {
+      liveState.targetX = null;
+      liveState.targetY = null;
+      liveState.pendingMoveNode = null;
+      liveState.pendingEnterDoor = null;
+      liveState.pendingInspectProp = null;
+      liveState.clickRun = false;
+      liveState.activeDoor = null;
     }
     var sc = v.scene;
     var me = v.player || v.me || {};
@@ -3459,21 +3493,29 @@
       liveState.prevNodeId = prevId;
       liveState.nodeId = sc.node_id;
       liveState.pendingMoveNode = null;
+      liveState.pendingEnterDoor = null;
 
       // If exiting from one of WGH's permanent shops back to the street, place cleanly at that shop's doorstep!
       var wgh = shared.townBySlug.get('white_gull_harbor');
       var exitedShop = prevId ? WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === prevId; }) : null;
-      if (wgh && exitedShop && !sc.indoor) {
+      if (!liveState.transit && wgh && exitedShop && !sc.indoor) {
         var dv = DOOR_VEC[exitedShop.door];
         liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * 0.72;
         liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * 0.72;
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.clickRun = false;
-      } else {
+      } else if (!prevId && !liveState.transit && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
+        // Restore persisted continuous 5m footsteps across page reloads!
+        var savedPos = findNearestWalkable(me.world_5m_xy[0], me.world_5m_xy[1]);
+        liveState.x = savedPos[0];
+        liveState.y = savedPos[1];
+        liveState.lastSyncedX = savedPos[0];
+        liveState.lastSyncedY = savedPos[1];
+      } else if (!liveState.transit) {
         var distToNew = Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]);
-        // Only snap player if this is initial boot OR a long jump (> 5 tiles); walking across adjacent street stays 100% silky continuous!
-        if (!prevId || distToNew > 5.0) {
+        // Only snap player on initial boot, exiting a vehicle, or truly disjoint indoor/node shift (> 20 tiles).
+        if (!prevId || prevTransit || distToNew > 20.0) {
           liveState.x = anchor[0];
           liveState.y = anchor[1];
           liveState.targetX = null;
@@ -3482,6 +3524,17 @@
         }
       }
       liveState.autoMoveCooldownUntil = performance.now() + 900;
+    } else if (prevTransit && !liveState.transit) {
+      // Just alighted from carriage/barge at current node -> step safely onto nearby walkable ground!
+      var alightPos = findNearestWalkable(liveState.x, liveState.y);
+      if (Math.hypot(alightPos[0] - anchor[0], alightPos[1] - anchor[1]) > 40) {
+        alightPos = anchor;
+      }
+      liveState.x = alightPos[0];
+      liveState.y = alightPos[1];
+      liveState.targetX = null;
+      liveState.targetY = null;
+      liveState.clickRun = false;
     }
 
     var exits = Array.isArray(sc.exits) ? sc.exits : [];
@@ -3538,51 +3591,35 @@
         }
       }
 
-      // 3. Place real outdoor exits: use true coordinates if within <= 24 tiles (same town/district),
-      //    otherwise place a reachable trailhead 3.6 tiles along the TRUE road bearing (to_pos - pos)!
-      //    (All 718 real outdoor inter-node roads are baked permanently into island-5m-world.json — ZERO fake floating road stubs!)
+      // 3. Place ALL outdoor exits at their TRUE 1:1 5m coordinates (ZERO 18m fake-trailhead teleports!).
+      //    Walking on foot strictly traverses real ground at 1.4~3.8 m/s; long inter-town routes use carriages/barges!
       liveState.sceneExits = [];
       liveState.wildTiles.clear();
-      var inWgh = !!(sc.node_id && sc.node_id.indexOf('oi:white_gull_harbor:') === 0);
       outdoorExits.forEach(function (oex, idx) {
-        var dstPos = null;
-        if (inWgh && wgh2 && WGH_NODE_OFFSETS[oex.to]) {
-          var off2 = WGH_NODE_OFFSETS[oex.to];
-          var cand = [wgh2.tile[0] + off2[0] + 0.5, wgh2.tile[1] + off2[1] + 0.5];
-          if (Math.hypot(cand[0] - anchor[0], cand[1] - anchor[1]) <= 24) dstPos = cand;
-        } else if (Array.isArray(oex.to_pos) && oex.to_pos.length >= 2 && (oex.to_pos[0] !== 0 || oex.to_pos[1] !== 0)) {
-          var rawDst = azToTile(oex.to_pos);
-          var dRaw = Math.hypot(rawDst[0] - anchor[0], rawDst[1] - anchor[1]);
-          if (dRaw <= 14) dstPos = rawDst;
+        var trueDst = resolveNodeAnchor(oex.to, oex.to_pos);
+        if (!trueDst) {
+          var fbVec = cleanDirVec(oex.dir) || [Math.cos(idx * 1.5), Math.sin(idx * 1.5)];
+          trueDst = [anchor[0] + fbVec[0] * 10, anchor[1] + fbVec[1] * 10];
         }
-        if (!dstPos) {
-          var vec = null;
-          // Prefer TRUE world bearing (to_pos - sc.pos) so trailhead signpost sits DEAD-CENTER on the real road!
-          if (Array.isArray(oex.to_pos) && Array.isArray(sc.pos) && (oex.to_pos[0] !== 0 || oex.to_pos[1] !== 0)) {
-            var dxp = oex.to_pos[0] - sc.pos[0], dyp = oex.to_pos[1] - sc.pos[1];
-            var l = Math.hypot(dxp, dyp);
-            if (l > 0.001) vec = [dxp / l, dyp / l];
-          }
-          if (!vec) vec = cleanDirVec(oex.dir);
-          if (!vec) {
-            var ang = (idx / Math.max(1, outdoorExits.length)) * Math.PI * 2;
-            vec = [Math.cos(ang), Math.sin(ang)];
-          }
-          dstPos = [anchor[0] + vec[0] * 3.6, anchor[1] + vec[1] * 3.6];
-        }
-        var safeEx = findNearestWalkable(dstPos[0], dstPos[1]);
-        var realKm = null;
-        if (Array.isArray(oex.to_pos) && Array.isArray(sc.pos) && (oex.to_pos[0] !== 0 || oex.to_pos[1] !== 0)) {
-          var tDst = azToTile(oex.to_pos);
-          var rawM = Math.hypot(tDst[0] - anchor[0], tDst[1] - anchor[1]) * TILE_M;
-          if (!inWgh && rawM >= 800) realKm = (rawM / 1000).toFixed(1) + 'km';
+        var rawDistTiles = Math.hypot(trueDst[0] - anchor[0], trueDst[1] - anchor[1]);
+        var rawDistM = Math.round(rawDistTiles * TILE_M);
+        var isFar = rawDistTiles > 28;
+        var safeEx = isFar ? trueDst : findNearestWalkable(trueDst[0], trueDst[1]);
+        var distSuffix = '';
+        if (rawDistM >= 800) {
+          distSuffix = ' · ' + (rawDistM / 1000).toFixed(1) + 'km';
+        } else if (rawDistM >= 80) {
+          distSuffix = ' · ' + rawDistM + 'm';
         }
         liveState.sceneExits.push({
-          tx: safeEx[0], ty: safeEx[1],
+          tx: safeEx[0],
+          ty: safeEx[1],
           to: oex.to,
           dir: String(oex.dir || '').replace(/（[^）]*）/g, '').trim(),
-          label: shortName(oex.to_name || oex.dir || '前往') + (realKm ? (' · ' + realKm) : ''),
-          radius: 1.35,
+          label: shortName(oex.to_name || oex.dir || '前往') + distSuffix,
+          radius: isFar ? 4.0 : 1.45,
+          isFar: isFar,
+          distM: rawDistM,
         });
       });
     }
@@ -3642,6 +3679,7 @@
       startLiveLayerPolling();
     }
     var onMoveNode = opts.onMoveNode || function () {};
+    var onSyncPos5m = typeof opts.onSyncPos5m === 'function' ? opts.onSyncPos5m : null;
     var onTalkPerson = opts.onTalkPerson || function () {};
     var onInspectProp = opts.onInspectProp || function () {};
     var onZoomModeChange = opts.onZoomModeChange || null;
@@ -3763,8 +3801,8 @@
     });
     doorPrompt.addEventListener('click', function (e) {
       e.stopPropagation();
-      if (liveState.activeDoor && liveState.activeDoor.nodeId) {
-        onMoveNode(liveState.activeDoor.nodeId);
+      if (!liveState.transit && liveState.activeDoor && liveState.activeDoor.nodeId) {
+        onMoveNode(liveState.activeDoor.nodeId, liveState.x, liveState.y);
       }
     });
 
@@ -3861,6 +3899,11 @@
         return;
       }
 
+      // Riding inside a live carriage or barge: foot movement is strictly locked until alighting!
+      if (liveState.transit) {
+        return;
+      }
+
       var wp = s2w(sx, sy);
       var wx = wp[0], wy = wp[1];
 
@@ -3883,7 +3926,7 @@
           var reachTiles = ((prop.collide_m || 0.6) + 2.8) / TILE_M;
           if (distProp <= reachTiles) {
             liveState.targetX = null; liveState.targetY = null;
-            liveState.pendingInspectProp = null; liveState.pendingMoveNode = null;
+            liveState.pendingInspectProp = null; liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null;
             onInspectProp(prop);
           } else {
             var vx = (liveState.x - prop.tx) / Math.max(0.001, distProp);
@@ -3893,6 +3936,7 @@
             liveState.targetX = prop.tx + vx * stopR;
             liveState.targetY = prop.ty + vy * stopR;
             liveState.pendingMoveNode = null;
+            liveState.pendingEnterDoor = null;
             liveState.pendingInspectProp = prop;
             cam.follow = true;
             updateBtns();
@@ -3901,14 +3945,15 @@
         }
       }
 
-      // 2. Tap outdoor exit signpost (hit-test exact drawn clamped pill box!) -> walk/run there (auto-transitions on arrival!)
+      // 2. Tap outdoor exit signpost -> walk/run on foot toward TRUE destination coordinate (ZERO teleport!)
       for (var pi2 = 0; pi2 < drawnExitPills.length; pi2++) {
         var dp = drawnExitPills[pi2];
         if (sx >= dp.x0 - 6 && sx <= dp.x1 + 6 && sy >= dp.y0 - 6 && sy <= dp.y1 + 6) {
           liveState.clickRun = isDouble;
           liveState.targetX = dp.ex.tx;
           liveState.targetY = dp.ex.ty;
-          liveState.pendingMoveNode = dp.ex.to;
+          liveState.pendingMoveNode = dp.ex.isFar ? null : dp.ex.to;
+          liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
           cam.follow = true;
           updateBtns();
@@ -3919,6 +3964,7 @@
       // 3. Tap house tile -> walk/run strictly to its street-facing doorway!
       liveState.clickRun = isDouble;
       liveState.pendingMoveNode = null;
+      liveState.pendingEnterDoor = null;
       liveState.pendingInspectProp = null;
       var htx = Math.floor(wx), hty = Math.floor(wy);
       var ht = sampleTileFull(htx, hty);
@@ -3926,6 +3972,12 @@
         var dv = DOOR_VEC[ht.door];
         liveState.targetX = htx + 0.5 + dv[0] * 0.72;
         liveState.targetY = hty + 0.5 + dv[1] * 0.72;
+        for (var di = 0; di < liveState.sceneDoors.length; di++) {
+          if (liveState.sceneDoors[di].tx === htx && liveState.sceneDoors[di].ty === hty) {
+            liveState.pendingEnterDoor = liveState.sceneDoors[di];
+            break;
+          }
+        }
       } else {
         liveState.targetX = wx;
         liveState.targetY = wy;
@@ -3946,12 +3998,13 @@
 
     function onKeyDown(e) {
       if (destroyed || !isInputOwner()) return;
+      if (liveState.transit) return;
       var tag = e.target && e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       var k = e.key.toLowerCase();
       if ((k === 'e' || k === 'enter') && liveState.activeDoor && liveState.activeDoor.nodeId) {
         e.preventDefault();
-        onMoveNode(liveState.activeDoor.nodeId);
+        onMoveNode(liveState.activeDoor.nodeId, liveState.x, liveState.y);
         return;
       }
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) {
@@ -5391,7 +5444,7 @@
 
           // Real outdoor exit street signposts (drawn ABOVE canopies so signposts are never buried by trees!)
           drawnExitPills = [];
-          if (s >= 44 && !isAtlas) {
+          if (s >= 44 && !isAtlas && !liveState.transit) {
             ctx.save();
             ctx.font = '600 11.5px "Noto Sans TC", sans-serif';
             ctx.textAlign = 'center';
@@ -5399,13 +5452,13 @@
             var pills = [];
             liveState.sceneExits.forEach(function (ex) {
               var ep = w2s(ex.tx, ex.ty);
-              var txt = (ex.dir ? ex.dir + '・' : '') + ex.label;
+              var txt = (ex.dir ? ex.dir + '・' : '') + ex.label + (ex.isFar ? ' ↗' : '');
               var tw = ctx.measureText(txt).width + 14;
               var padX = tw * 0.5 + 10;
               var cxp = Math.max(padX, Math.min(viewW - padX, ep[0]));
               var cyp = Math.max(minY, Math.min(maxY, ep[1]));
               var isClamped = (cxp !== ep[0] || cyp !== ep[1]);
-              pills.push({ cx: cxp, cy: cyp, tw: tw, txt: txt, isClamped: isClamped, ex: ex });
+              pills.push({ cx: cxp, cy: cyp, tw: tw, txt: txt, isClamped: isClamped, isFar: !!ex.isFar, ex: ex });
             });
             for (var piA = 0; piA < pills.length; piA++) {
               for (var piB = 0; piB < piA; piB++) {
@@ -5418,13 +5471,17 @@
               }
             }
             pills.forEach(function (pl) {
-              ctx.fillStyle = pl.isClamped ? 'rgba(28, 22, 16, 0.78)' : 'rgba(28, 22, 16, 0.90)';
-              ctx.strokeStyle = 'rgba(232, 188, 120, 0.75)';
+              ctx.fillStyle = pl.isFar
+                ? 'rgba(24, 28, 34, 0.74)'
+                : (pl.isClamped ? 'rgba(28, 22, 16, 0.78)' : 'rgba(28, 22, 16, 0.90)');
+              ctx.strokeStyle = pl.isFar
+                ? 'rgba(176, 196, 214, 0.62)'
+                : 'rgba(232, 188, 120, 0.75)';
               ctx.lineWidth = 1.2;
               ctx.beginPath();
               ctx.roundRect(pl.cx - pl.tw * 0.5, pl.cy - 11, pl.tw, 22, 11);
               ctx.fill(); ctx.stroke();
-              ctx.fillStyle = '#f8ecd4';
+              ctx.fillStyle = pl.isFar ? '#dce8f4' : '#f8ecd4';
               ctx.fillText(pl.txt, pl.cx, pl.cy + 4);
               drawnExitPills.push({
                 x0: pl.cx - pl.tw * 0.5, y0: pl.cy - 11,
@@ -5544,7 +5601,8 @@
         drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
       }
 
-      if (!isAtlas) {
+      var ridingVehicleNow = !!(liveState.transit && liveState.transit.vehicle_id && shared.liveVehicles.has(liveState.transit.vehicle_id));
+      if (!isAtlas && !ridingVehicleNow) {
         if (!isMicro) {
           drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
         } else if (playerUnderCanopy) {
@@ -5587,35 +5645,58 @@
         ctx.restore();
       }
 
-      // Live local terrain & exploration distance HUD pill (responds immediately when walking off-road into tree sea!)
-      if (isMicro && !isModal && !isAtlas) {
-        var walkDistM = Math.round(Math.hypot(liveState.x - liveState.anchorX, liveState.y - liveState.anchorY) * TILE_M);
-        var under = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
-        if (walkDistM >= 6 || under.g === G_FOREST) {
-          var terrName = (under.ov & OV_ROAD_STONE) ? '石板街'
-            : (under.ov & OV_ROAD_DIRT) ? '驛道土路'
-            : (under.ov & OV_PIER) ? '木棧碼頭'
-            : under.g === G_FOREST ? '深林樹海'
-            : under.g === G_MOUNTAIN ? '峻嶺山脈'
-            : under.g === G_CLIFF ? '岩崖坡地'
-            : under.g === G_SAND ? '海岸沙灘'
-            : under.g === G_FARMLAND ? '郊外農田'
-            : '開闊草坡';
-          var hudTxt = walkDistM >= 6
-            ? (terrName + ' · 距' + (liveState.nodeShortName || '起點') + ' ' + walkDistM + 'm')
-            : (terrName + ' · ' + (liveState.nodeShortName || '起點'));
+      // Live local terrain, transit & waiting HUD pill
+      if (!isModal && !isAtlas) {
+        var hudTxt = null;
+        if (liveState.transit) {
+          var tIcon = liveState.transit.mode === 'barge' ? '⛵ 航行中' : '🐎 搭乘中';
+          var tNext = liveState.transit.next_stop_name ? (' · 下一站：' + shortName(liveState.transit.next_stop_name)) : '';
+          hudTxt = tIcon + ' · ' + (liveState.transit.line_name || '班車') + tNext;
+        } else if (liveState.waitingTransit) {
+          var wt = liveState.waitingTransit;
+          hudTxt = '⏳ 站牌候車 · ' + (wt.line_name || '班車') + '（距此 ' + (wt.stops_away || 1) + ' 站）';
+        } else if (isMicro) {
+          var walkDistM = Math.round(Math.hypot(liveState.x - liveState.anchorX, liveState.y - liveState.anchorY) * TILE_M);
+          var under = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
+          if (walkDistM >= 6 || under.g === G_FOREST || liveState.targetX !== null) {
+            var terrName = (under.ov & OV_ROAD_STONE) ? '石板街'
+              : (under.ov & OV_ROAD_DIRT) ? '驛道土路'
+              : (under.ov & OV_PIER) ? '木棧碼頭'
+              : under.g === G_FOREST ? '深林樹海'
+              : under.g === G_MOUNTAIN ? '峻嶺山脈'
+              : under.g === G_CLIFF ? '岩崖坡地'
+              : under.g === G_SAND ? '海岸沙灘'
+              : under.g === G_FARMLAND ? '郊外農田'
+              : '開闊草坡';
+            var distStr = walkDistM >= 1000 ? ((walkDistM / 1000).toFixed(2) + 'km') : (walkDistM + 'm');
+            hudTxt = walkDistM >= 6
+              ? (terrName + ' · 距' + (liveState.nodeShortName || '起點') + ' ' + distStr)
+              : (terrName + ' · ' + (liveState.nodeShortName || '起點'));
+            if (liveState.targetX !== null) {
+              var remM = Math.round(Math.hypot(liveState.targetX - liveState.x, liveState.targetY - liveState.y) * TILE_M);
+              if (remM >= 25) {
+                hudTxt += ' · 目標 ' + (remM >= 1000 ? ((remM / 1000).toFixed(2) + 'km') : (remM + 'm'));
+              }
+            }
+          }
+        }
+        if (hudTxt) {
           ctx.save();
           ctx.font = '600 11.5px "Noto Sans TC", sans-serif';
           ctx.textAlign = 'left';
-          var hw = ctx.measureText(hudTxt).width + 18;
-          ctx.fillStyle = 'rgba(22, 20, 18, 0.78)';
-          ctx.strokeStyle = 'rgba(232, 198, 144, 0.45)';
+          var hw = Math.min(viewW - 96, ctx.measureText(hudTxt).width + 18);
+          ctx.fillStyle = liveState.transit
+            ? 'rgba(34, 24, 12, 0.88)'
+            : (liveState.waitingTransit ? 'rgba(22, 30, 38, 0.86)' : 'rgba(22, 20, 18, 0.78)');
+          ctx.strokeStyle = liveState.transit
+            ? 'rgba(246, 206, 118, 0.78)'
+            : 'rgba(232, 198, 144, 0.45)';
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.roundRect(12, 12, hw, 24, 12);
           ctx.fill(); ctx.stroke();
           ctx.fillStyle = '#f5e9d4';
-          ctx.fillText(hudTxt, 21, 28);
+          ctx.fillText(hudTxt, 21, 28, hw - 16);
           ctx.restore();
         }
       }
@@ -5633,6 +5714,19 @@
     }
 
     var lastT = performance.now();
+    function maybeSyncPos5m(now, force) {
+      if (!onSyncPos5m || liveState.transit || isAtlas) return;
+      var movedSinceSync = (liveState.lastSyncedX === null || liveState.lastSyncedY === null)
+        ? Infinity
+        : Math.hypot(liveState.x - liveState.lastSyncedX, liveState.y - liveState.lastSyncedY);
+      if (movedSinceSync < 0.35) return;
+      if (!force && now - liveState.lastSyncTs < 2400) return;
+      liveState.lastSyncedX = liveState.x;
+      liveState.lastSyncedY = liveState.y;
+      liveState.lastSyncTs = now;
+      onSyncPos5m(liveState.x, liveState.y);
+    }
+
     function loop(now) {
       if (destroyed) return;
       var dt = Math.min(0.05, (now - lastT) / 1000);
@@ -5640,85 +5734,130 @@
 
       if (shared.ready && viewW > 10 && viewH > 10) {
         if (isInputOwner()) {
-          var mx = 0, my = 0;
-          if (keys.has('w') || keys.has('arrowup')) my -= 1;
-          if (keys.has('s') || keys.has('arrowdown')) my += 1;
-          if (keys.has('a') || keys.has('arrowleft')) mx -= 1;
-          if (keys.has('d') || keys.has('arrowright')) mx += 1;
-          if (mx !== 0 || my !== 0) {
-            liveState.targetX = null; liveState.targetY = null;
-            liveState.pendingMoveNode = null; liveState.pendingInspectProp = null; liveState.clickRun = false;
-            cam.follow = true;
-            var l = Math.hypot(mx, my);
-            mx /= l; my /= l;
-          } else if (liveState.targetX !== null) {
-            var dtx = liveState.targetX - liveState.x, dty = liveState.targetY - liveState.y;
-            var dist = Math.hypot(dtx, dty);
-            if (liveState.pendingInspectProp) {
-              var pip = liveState.pendingInspectProp;
-              var reachNow = ((pip.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.9) / TILE_M;
-              if (Math.hypot(liveState.x - pip.tx, liveState.y - pip.ty) <= reachNow) {
-                liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
-                liveState.pendingInspectProp = null;
-                onInspectProp(pip);
-                dist = 0;
+          if (liveState.transit) {
+            // Strictly lock player position onto their live moving carriage or barge!
+            var rideVeh = liveState.transit.vehicle_id ? shared.liveVehicles.get(liveState.transit.vehicle_id) : null;
+            if (rideVeh) {
+              var rtp = sampleVehicleTilePos(rideVeh, now);
+              if (rideVeh.raw && rideVeh.raw.mode === 'barge') {
+                rtp = findNearestSeaTile(rtp[0], rtp[1], 'q:' + Math.round(rtp[0] / 4) + ',' + Math.round(rtp[1] / 4));
               }
+              liveState.x = rtp[0];
+              liveState.y = rtp[1];
+              liveState.angle = rideVeh.heading || 0;
+              liveState.walkPhase = 0;
             }
-            if (liveState.targetX !== null) {
-              if (dist < 0.09) {
-                liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
-                if (liveState.pendingMoveNode) {
-                  var go = liveState.pendingMoveNode;
-                  liveState.pendingMoveNode = null;
-                  onMoveNode(go);
-                } else if (liveState.pendingInspectProp) {
-                  var goP = liveState.pendingInspectProp;
-                  liveState.pendingInspectProp = null;
-                  onInspectProp(goP);
-                }
-              } else {
-                mx = dtx / dist; my = dty / dist;
-              }
-            }
-          }
-          if (mx !== 0 || my !== 0) {
-            var isRun = liveState.clickRun || keys.has('shift');
-            var speedMps = isRun ? 3.8 : 1.4;
-            var step = (speedMps / TILE_M) * dt;
-            var nx = liveState.x + mx * step, ny = liveState.y + my * step;
-            var moved = false;
-            if (canStandAt(nx, liveState.y)) { liveState.x = nx; moved = true; }
-            if (canStandAt(liveState.x, ny)) { liveState.y = ny; moved = true; }
-            liveState.angle = Math.atan2(my, mx);
-            if (moved) liveState.walkPhase += dt * (isRun ? 12 : 6.5);
-            else if (liveState.targetX !== null) {
+            liveState.activeDoor = null;
+          } else {
+            var mx = 0, my = 0;
+            if (keys.has('w') || keys.has('arrowup')) my -= 1;
+            if (keys.has('s') || keys.has('arrowdown')) my += 1;
+            if (keys.has('a') || keys.has('arrowleft')) mx -= 1;
+            if (keys.has('d') || keys.has('arrowright')) mx += 1;
+            if (mx !== 0 || my !== 0) {
               liveState.targetX = null; liveState.targetY = null;
-              liveState.pendingMoveNode = null; liveState.clickRun = false;
-            }
-
-            // TRUE WALKING SYNC: walking physically toward an adjacent street/node automatically updates the backend scene!
-            if (moved && now >= liveState.autoMoveCooldownUntil) {
-              for (var ei = 0; ei < liveState.sceneExits.length; ei++) {
-                var ex = liveState.sceneExits[ei];
-                var edx = ex.tx - liveState.x, edy = ex.ty - liveState.y;
-                var edist = Math.hypot(edx, edy);
-                var movingToward = (edx * mx + edy * my) > 0;
-                if (edist <= (ex.radius || 1.35) && (movingToward || edist < 0.45)) {
-                  liveState.autoMoveCooldownUntil = now + 1200;
-                  liveState.pendingMoveNode = null;
-                  onMoveNode(ex.to);
-                  break;
+              liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null;
+              liveState.pendingInspectProp = null; liveState.clickRun = false;
+              cam.follow = true;
+              var l = Math.hypot(mx, my);
+              mx /= l; my /= l;
+            } else if (liveState.targetX !== null) {
+              var dtx = liveState.targetX - liveState.x, dty = liveState.targetY - liveState.y;
+              var dist = Math.hypot(dtx, dty);
+              if (liveState.pendingInspectProp) {
+                var pip = liveState.pendingInspectProp;
+                var reachNow = ((pip.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.9) / TILE_M;
+                if (Math.hypot(liveState.x - pip.tx, liveState.y - pip.ty) <= reachNow) {
+                  liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
+                  liveState.pendingInspectProp = null;
+                  onInspectProp(pip);
+                  dist = 0;
+                }
+              }
+              if (liveState.targetX !== null) {
+                if (dist < 0.14) {
+                  liveState.targetX = null; liveState.targetY = null; liveState.clickRun = false;
+                  maybeSyncPos5m(now, true);
+                  if (liveState.pendingEnterDoor) {
+                    var enterD = liveState.pendingEnterDoor;
+                    liveState.pendingEnterDoor = null;
+                    onMoveNode(enterD.nodeId, liveState.x, liveState.y);
+                  } else if (liveState.pendingMoveNode) {
+                    var go = liveState.pendingMoveNode;
+                    liveState.pendingMoveNode = null;
+                    onMoveNode(go, liveState.x, liveState.y);
+                  } else if (liveState.pendingInspectProp) {
+                    var goP = liveState.pendingInspectProp;
+                    liveState.pendingInspectProp = null;
+                    onInspectProp(goP);
+                  }
+                } else {
+                  mx = dtx / dist; my = dty / dist;
                 }
               }
             }
-          }
+            if (mx !== 0 || my !== 0) {
+              var isRun = liveState.clickRun || keys.has('shift');
+              var speedMps = isRun ? 3.8 : 1.4;
+              var step = (speedMps / TILE_M) * dt;
+              var nx = liveState.x + mx * step, ny = liveState.y + my * step;
+              var moved = false;
+              if (canStandAt(nx, liveState.y)) { liveState.x = nx; moved = true; }
+              if (canStandAt(liveState.x, ny)) { liveState.y = ny; moved = true; }
+              // Gentle angular sidestep around single tree trunks/rocks while click-walking
+              if (!moved && liveState.targetX !== null) {
+                var baseAng = Math.atan2(my, mx);
+                var steerOffs = [0.65, -0.65, 1.25, -1.25];
+                for (var si2 = 0; si2 < steerOffs.length; si2++) {
+                  var sa = baseAng + steerOffs[si2];
+                  var sx2 = liveState.x + Math.cos(sa) * step;
+                  var sy2 = liveState.y + Math.sin(sa) * step;
+                  if (canStandAt(sx2, sy2)) {
+                    liveState.x = sx2;
+                    liveState.y = sy2;
+                    mx = Math.cos(sa);
+                    my = Math.sin(sa);
+                    moved = true;
+                    break;
+                  }
+                }
+              }
+              liveState.angle = Math.atan2(my, mx);
+              if (moved) {
+                liveState.walkPhase += dt * (isRun ? 12 : 6.5);
+                maybeSyncPos5m(now, false);
+              } else if (liveState.targetX !== null) {
+                liveState.targetX = null; liveState.targetY = null;
+                liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null; liveState.clickRun = false;
+                maybeSyncPos5m(now, true);
+              }
 
-          // Strict front-doorway prompt (NEVER triggers from back/side walls!)
-          var nd = detectActiveDoor();
-          liveState.activeDoor = nd;
+              // TRUE 1:1 WALKING SYNC: only transitions when feet physically reach the destination's TRUE 5m coordinate!
+              if (moved && now >= liveState.autoMoveCooldownUntil) {
+                for (var ei = 0; ei < liveState.sceneExits.length; ei++) {
+                  var ex = liveState.sceneExits[ei];
+                  var edx = ex.tx - liveState.x, edy = ex.ty - liveState.y;
+                  var edist = Math.hypot(edx, edy);
+                  var movingToward = (edx * mx + edy * my) > 0;
+                  if (edist <= (ex.radius || 1.45) && (movingToward || edist < 0.45)) {
+                    liveState.autoMoveCooldownUntil = now + 1200;
+                    liveState.pendingMoveNode = null;
+                    onMoveNode(ex.to, liveState.x, liveState.y);
+                    break;
+                  }
+                }
+              }
+            } else {
+              maybeSyncPos5m(now, true);
+            }
+
+            // Strict front-doorway prompt (NEVER triggers from back/side walls!)
+            var nd = detectActiveDoor();
+            liveState.activeDoor = nd;
+          }
         }
         var activeD = liveState.activeDoor;
-        if (activeD && cam.tilePx >= MICRO_THRESHOLD_PX) {
+        if (activeD && !liveState.transit && cam.tilePx >= MICRO_THRESHOLD_PX) {
           doorText.textContent = '推門進入【' + activeD.label + '】';
           doorPrompt.hidden = false;
         } else {
@@ -5762,6 +5901,49 @@
         cam.y = liveState.y;
         if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
         updateBtns();
+      },
+      walkToExit: function (nodeId, runFast) {
+        if (!shared.ready || !nodeId) return { ok: false, reason: 'not_ready' };
+        if (liveState.transit) return { ok: false, reason: 'in_transit' };
+        for (var di = 0; di < liveState.sceneDoors.length; di++) {
+          var d = liveState.sceneDoors[di];
+          if (d.nodeId === nodeId) {
+            var dv = DOOR_VEC[d.side];
+            var tx = d.tx + 0.5 + dv[0] * 0.72;
+            var ty = d.ty + 0.5 + dv[1] * 0.72;
+            liveState.clickRun = !!runFast;
+            liveState.targetX = tx;
+            liveState.targetY = ty;
+            liveState.pendingEnterDoor = d;
+            liveState.pendingMoveNode = null;
+            liveState.pendingInspectProp = null;
+            cam.follow = true;
+            if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
+            updateBtns();
+            return { ok: true, kind: 'door', label: d.label, distM: Math.round(Math.hypot(tx - liveState.x, ty - liveState.y) * TILE_M) };
+          }
+        }
+        for (var ei = 0; ei < liveState.sceneExits.length; ei++) {
+          var ex = liveState.sceneExits[ei];
+          if (ex.to === nodeId) {
+            liveState.clickRun = !!runFast;
+            liveState.targetX = ex.tx;
+            liveState.targetY = ex.ty;
+            liveState.pendingMoveNode = ex.isFar ? null : ex.to;
+            liveState.pendingEnterDoor = null;
+            liveState.pendingInspectProp = null;
+            cam.follow = true;
+            if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
+            updateBtns();
+            return {
+              ok: true,
+              kind: ex.isFar ? 'far_road' : 'near_exit',
+              label: ex.label,
+              distM: Math.round(Math.hypot(ex.tx - liveState.x, ex.ty - liveState.y) * TILE_M),
+            };
+          }
+        }
+        return { ok: false, reason: 'not_found' };
       },
       jumpTo: function (tx, ty, tilePx, label) {
         ensureLoaded().then(function () {

@@ -236,10 +236,51 @@ pub fn build_view_json(
 
     let transit_json = viewer.active_transit.as_ref().map(|tr| {
         let next_stop = super::transit_and_cargo::resolve_next_stop_name_zh(doc, delta, tr);
+        let mode_str = delta
+            .transit_vehicles
+            .iter()
+            .find(|v| !tr.vehicle_id.is_empty() && v.vehicle_id == tr.vehicle_id)
+            .map_or("carriage", |v| v.mode.as_str());
         json!({
             "line_name": tr.line_name,
+            "vehicle_id": tr.vehicle_id,
+            "mode": mode_str,
             "next_stop_name": next_stop,
             "alight_next_stop": tr.alight_next_stop,
+        })
+    });
+
+    let waiting_transit_json = viewer.waiting_transit.as_ref().map(|w| {
+        let mut nearest: Option<(String, String, usize, i64)> = None;
+        for v in &delta.transit_vehicles {
+            if v.line_id != w.line_id {
+                continue;
+            }
+            if let Some((stop_idx, _)) = v
+                .route_nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, rn)| rn.as_str() == w.stop_node.as_str())
+                .min_by_key(|(i, _)| v.route_idx.abs_diff(*i))
+            {
+                let dist = v.route_idx.abs_diff(stop_idx);
+                let cur_nid = v.route_nodes.get(v.route_idx).map_or("", String::as_str);
+                let cur_name = doc.nodes.get(cur_nid).map_or("途中", |n| n.name.as_str());
+                if nearest.as_ref().is_none_or(|n| dist < n.2) {
+                    nearest = Some((v.name_zh.clone(), cur_name.to_string(), dist, v.fare_copper));
+                }
+            }
+        }
+        let (vname, vloc, stops_away, fare) =
+            nearest.unwrap_or_else(|| (w.line_name.clone(), "途中".to_string(), 1, 2));
+        json!({
+            "line_id": w.line_id,
+            "line_name": w.line_name,
+            "stop_node": w.stop_node,
+            "nearest_vehicle_name": vname,
+            "nearest_vehicle_loc": vloc,
+            "stops_away": stops_away,
+            "fare_copper": fare,
         })
     });
 
@@ -411,6 +452,7 @@ pub fn build_view_json(
         "backpack": backpack_json,
         "inn_locker": locker_json,
         "languages": lang_summary,
+        "world_5m_xy": viewer.world_5m_xy,
     });
 
     json!({
@@ -473,6 +515,7 @@ pub fn build_view_json(
         "player": player_json,
         "skirmish": skirmish_json,
         "transit": transit_json,
+        "waiting_transit": waiting_transit_json,
         "live_vehicles": super::tread_paths::build_live_transit_vehicles_json(doc, delta),
     })
 }

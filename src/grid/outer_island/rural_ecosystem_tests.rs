@@ -419,13 +419,18 @@ fn bulk_anti_ant_carrying_embodied_vehicles_and_dock_haul_drop_conserve_copper()
         "",
     )
     .expect("request alight at next stop");
-    for step in 0..8 {
+    for step in 0..24 {
         tick_outer_island_world(&doc, &mut delta, &clk, 20_000 + step * 2_500);
-        if delta.actors.get(&aid).unwrap().active_transit.is_none() {
+        let st = delta.actors.get(&aid).unwrap();
+        if st.active_transit.is_none()
+            && st.waiting_transit.is_none()
+            && st.node_id != "oi:white_gull_harbor:plaza"
+        {
             break;
         }
     }
     assert!(delta.actors.get(&aid).unwrap().active_transit.is_none());
+    assert!(delta.actors.get(&aid).unwrap().waiting_transit.is_none());
     assert_ne!(
         delta.actors.get(&aid).unwrap().node_id,
         "oi:white_gull_harbor:plaza"
@@ -498,4 +503,157 @@ fn rural_v5_pg_upgrade_preserves_existing_674_bios_players_and_120805_copper() {
     );
     assert!(pre_delta.resolve_controller("live_human_player").is_some());
     prepare_commit_batch(&doc, &pre_delta, false).expect("commit batch conservation check passes");
+}
+
+#[test]
+fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
+    let doc = load_static_world_doc();
+    let mut delta = IslandWorldDelta {
+        genesis_total_copper: doc.ledger_genesis.total_conserved_copper,
+        municipal_treasury_copper: doc.ledger_genesis.municipal_treasury_copper,
+        silver_bank_reserve_copper: doc.ledger_genesis.silver_bank_reserve_copper,
+        ..IslandWorldDelta::default()
+    };
+    seed_genesis_actors_once(&doc, &mut delta, false);
+    let (epoch, _) = crate::game::game_time_cfg();
+    let clk = solar_clock_at(epoch + 1_200);
+    apply_setup_origin(
+        &doc,
+        &mut delta,
+        &clk,
+        "wait_rider",
+        "候車旅人",
+        "人類",
+        "smith_apprentice",
+        "短衫",
+    )
+    .expect("setup wait_rider");
+    let aid = delta.resolve_controller("wait_rider").unwrap();
+    let _ = delta.transfer_copper(
+        0,
+        3,
+        "test_stipend",
+        "municipal_treasury",
+        &aid,
+        20,
+        "候車旅資".to_string(),
+    );
+    delta.relocate_actor(&aid, "oi:white_gull_harbor:plaza", 4616, true);
+    super::transit_and_cargo::ensure_transit_vehicles_initialized(&doc, &mut delta);
+
+    // 將所有東西幹線馬車先移至離白鷗港 2 站外且朝白鷗港駛來（forward=false）
+    for v in &mut delta.transit_vehicles {
+        if v.line_id == "land_ew_express" {
+            v.route_idx = 2;
+            v.forward = false;
+            v.passengers.clear();
+        }
+    }
+    let copper_before = delta.actors[&aid].copper;
+
+    // 1. 車尚未進站時點候車：絕不瞬移拉車，進入 waiting_transit 且不先扣票
+    let msg = apply_world_action(
+        &doc,
+        &mut delta,
+        &clk,
+        "wait_rider",
+        "board_transit",
+        "land_ew_express",
+    )
+    .expect("enter waiting_transit");
+    assert!(msg.contains("候車待乘"), "got: {msg}");
+    assert!(delta.actors[&aid].active_transit.is_none());
+    assert!(delta.actors[&aid].waiting_transit.is_some());
+    assert_eq!(delta.actors[&aid].copper, copper_before);
+    assert!(
+        delta
+            .transit_vehicles
+            .iter()
+            .filter(|v| v.line_id == "land_ew_express")
+            .all(|v| v.route_idx == 2),
+        "remote vehicles MUST NOT teleport to stop_pos!"
+    );
+
+    // 2. 推進 2 拍直到馬車實際開進白鷗港（route_idx=0）：自動扣票登乘！
+    super::transit_and_cargo::tick_embodied_transit_vehicles(&doc, &mut delta, &clk);
+    assert!(
+        delta.actors[&aid].active_transit.is_none(),
+        "still 1 stop away after 1 tick"
+    );
+    super::transit_and_cargo::tick_embodied_transit_vehicles(&doc, &mut delta, &clk);
+    assert!(
+        delta.actors[&aid].active_transit.is_some(),
+        "must auto-board once vehicle physically reaches stop!"
+    );
+    assert!(delta.actors[&aid].waiting_transit.is_none());
+    assert!(delta.actors[&aid].copper < copper_before);
+    assert_eq!(delta.conservation_diff(&doc), 0);
+
+    // 3. 下車並測試 pos_5m 防瞬移速度閘門 ＋ 步行遠離站牌自動取消候車
+    apply_world_action(&doc, &mut delta, &clk, "wait_rider", "carriage_alight", "")
+        .expect("alight");
+    for v in &mut delta.transit_vehicles {
+        if v.line_id == "land_ew_express" {
+            v.route_idx = 3;
+            v.forward = true;
+        }
+    }
+    super::map_walk::handle_player_move_request(
+        &doc,
+        &mut delta,
+        &clk,
+        "wait_rider",
+        "",
+        Some(28256.5),
+        Some(18199.5),
+        "pos_5m",
+        None,
+        10_000,
+    )
+    .expect("seed 5m pos");
+    assert_eq!(delta.actors[&aid].world_5m_xy, Some([28256.5, 18199.5]));
+    // 反瞬移：1 秒內跨 500 格必須遭拒
+    assert!(
+        super::map_walk::handle_player_move_request(
+            &doc,
+            &mut delta,
+            &clk,
+            "wait_rider",
+            "",
+            Some(28756.5),
+            Some(18199.5),
+            "pos_5m",
+            None,
+            11_000,
+        )
+        .is_err()
+    );
+    apply_world_action(
+        &doc,
+        &mut delta,
+        &clk,
+        "wait_rider",
+        "board_transit",
+        "land_ew_express",
+    )
+    .expect("queue wait again");
+    assert!(delta.actors[&aid].waiting_transit.is_some());
+    // 徒步走出 10 格（50 公尺）自動取消候車
+    let walk_msg = super::map_walk::handle_player_move_request(
+        &doc,
+        &mut delta,
+        &clk,
+        "wait_rider",
+        "",
+        Some(28266.5),
+        Some(18199.5),
+        "pos_5m",
+        None,
+        15_000,
+    )
+    .expect("walk 50m away");
+    assert!(walk_msg.contains("取消候車"), "got: {walk_msg}");
+    assert!(delta.actors[&aid].waiting_transit.is_none());
+    assert_eq!(delta.actors[&aid].world_5m_xy, Some([28266.5, 18199.5]));
+    assert_eq!(delta.conservation_diff(&doc), 0);
 }

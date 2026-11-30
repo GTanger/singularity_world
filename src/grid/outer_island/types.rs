@@ -238,6 +238,20 @@ pub struct TransitState {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
+pub struct WaitingTransitState {
+    pub line_id: String,
+    pub line_name: String,
+    pub stop_node: String,
+    pub target_stop_node: Option<String>,
+    pub preferred_dir: Option<bool>,
+    pub alight_next_stop: bool,
+    pub coach_id: Option<String>,
+    pub started_unix: i64,
+    pub wait_xy: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct OngoingActivityState {
     pub kind: String,
     pub label_zh: String,
@@ -372,6 +386,8 @@ pub struct UnifiedMindBody {
     pub recent_breaths: VecDeque<String>,
     pub active_skirmish: Option<SkirmishState>,
     pub active_transit: Option<TransitState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_transit: Option<WaitingTransitState>,
     #[serde(default)]
     pub ongoing_activity: Option<OngoingActivityState>,
     #[serde(default)]
@@ -386,6 +402,8 @@ pub struct UnifiedMindBody {
     pub map_gx: f32,
     #[serde(default)]
     pub map_gy: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_5m_xy: Option<[f32; 2]>,
     #[serde(default)]
     pub walk_waypoints: VecDeque<[u16; 2]>,
     #[serde(default)]
@@ -460,6 +478,7 @@ impl Default for UnifiedMindBody {
             recent_breaths: VecDeque::new(),
             active_skirmish: None,
             active_transit: None,
+            waiting_transit: None,
             ongoing_activity: None,
             offline_policy: String::new(),
             offline_diary: VecDeque::new(),
@@ -467,6 +486,7 @@ impl Default for UnifiedMindBody {
             map_pos_seeded: false,
             map_gx: 0.0,
             map_gy: 0.0,
+            world_5m_xy: None,
             walk_waypoints: VecDeque::new(),
             walk_goal_enter_node: None,
             last_step_unix_ms: 0,
@@ -869,6 +889,15 @@ impl IslandWorldDelta {
             }
         }
         if let Some(a) = self.actors.get_mut(&aid) {
+            if old_node != new_node_id {
+                a.world_5m_xy = None;
+                if a.waiting_transit
+                    .as_ref()
+                    .is_some_and(|w| w.stop_node != new_node_id)
+                {
+                    a.waiting_transit = None;
+                }
+            }
             a.node_id = new_node_id.to_string();
             a.map_pos_seeded = false;
             a.record_step_visit(new_node_id, new_cell_id, knows_state);

@@ -890,14 +890,19 @@
     }
   }
 
-  function moveNodeTo(targetNid) {
+  function moveNodeTo(targetNid, w5x, w5y) {
     if (!targetNid || appState.moveInFlight) return;
     if (appState.view && appState.view.scene && appState.view.scene.node_id === targetNid) return;
     appState.moveInFlight = true;
-    apiJson('/api/island/move', 'POST', {
+    var payload = {
       to: targetNid,
       mode: 'node'
-    }).then(function (res) {
+    };
+    if (typeof w5x === 'number' && isFinite(w5x) && typeof w5y === 'number' && isFinite(w5y)) {
+      payload.gx = w5x;
+      payload.gy = w5y;
+    }
+    apiJson('/api/island/move', 'POST', payload).then(function (res) {
       appState.moveInFlight = false;
       if (res && res.view) {
         applyServerView(res.view, false);
@@ -909,6 +914,59 @@
       appState.moveInFlight = false;
       showToast('腳步略頓，請再點一次。');
     });
+  }
+
+  function syncPos5mToServer(tx, ty) {
+    if (!appState.authed || appState.moveInFlight) return;
+    if (typeof tx !== 'number' || !isFinite(tx) || typeof ty !== 'number' || !isFinite(ty)) return;
+    apiJson('/api/island/move', 'POST', {
+      to: '',
+      mode: 'pos_5m',
+      gx: tx,
+      gy: ty
+    }).then(function (res) {
+      if (res && res.msg && res.msg.indexOf('取消候車') >= 0) {
+        showToast(res.msg);
+        if (res.view) applyServerView(res.view, false);
+      }
+    }).catch(function () {});
+  }
+
+  function walkToOutdoorExit(targetNid) {
+    if (!targetNid) return;
+    if (appState.view && appState.view.transit) {
+      showToast('你正坐在車船座艙內，請先示意靠站下車再步行。');
+      return;
+    }
+    if (appState.mobileMapCollapsed) {
+      appState.mobileMapCollapsed = false;
+      renderDesktopMiniMap();
+    }
+    if (appState.asideMode === 'island') {
+      appState.asideMode = 'local';
+      renderDesktopMiniMap();
+    }
+    var eng = modalMap5m || miniMap5m;
+    if (!eng) {
+      renderDesktopMiniMap();
+      eng = miniMap5m;
+    }
+    var wres = eng && eng.walkToExit ? eng.walkToExit(targetNid, false) : null;
+    if (wres && wres.ok) {
+      if (wres.kind === 'far_road' && wres.distM >= 500) {
+        showToast('已朝【' + wres.label + '】方向靠雙腳徒步前行（實距 ' + (wres.distM / 1000).toFixed(1) + ' 公里，跨城建議至站牌候乘馬車／帆駁）。');
+      } else if (wres.kind === 'door' && wres.distM >= 12) {
+        showToast('正沿街步行前往【' + wres.label + '】門口（約 ' + wres.distM + 'm）。');
+      }
+      return;
+    }
+    var exits = (appState.view && appState.view.scene && appState.view.scene.exits) || [];
+    var matchedEx = exits.find(function (e) { return e && e.to === targetNid; });
+    if (matchedEx && matchedEx.kind === 'secret') {
+      moveNodeTo(targetNid);
+      return;
+    }
+    showToast('請在地圖上點選路線或使用 WASD 靠雙腳前行。');
   }
 
   function startGridWalk(opts) {
@@ -1184,6 +1242,20 @@
         '<button type="button" class="oi-deed-btn" data-act="carriage_alight"><strong>招呼就地停靠</strong><small>當場改為步行</small></button>' +
         '</div></div>'
       );
+    } else if (view.waiting_transit) {
+      var wt = view.waiting_transit;
+      var wtLoc = wt.nearest_vehicle_loc || '途中';
+      var wtSteps = typeof wt.stops_away === 'number' ? wt.stops_away : 1;
+      skWrap.hidden = false;
+      setHtmlIfChanged(
+        skWrap,
+        '<div class="oi-skirmish-card">' +
+        '<h3 class="oi-skirmish-title">站牌候車待乘：' + esc(wt.line_name || '班車') + '</h3>' +
+        '<div style="font-size:0.9rem;color:var(--ink-sub);">最近一班【' + esc(wt.nearest_vehicle_name || '班車') + '】現正行至【' + esc(wtLoc) + '】（距此 ' + esc(wtSteps) + ' 站）；實際進站將自動付票登乘，自行邁步離開站牌即取消候車。</div>' +
+        '<div class="oi-skirmish-grid">' +
+        '<button type="button" class="oi-deed-btn" data-act="cancel_waiting_transit"><strong>取消候車待乘</strong><small>離開站牌改為自行步行</small></button>' +
+        '</div></div>'
+      );
     } else if (view.overland_walk) {
       var ow = view.overland_walk;
       var destLabel = ow.target_cell_title || ow.target_name || '前方地界';
@@ -1323,7 +1395,10 @@
       return;
     }
     doorsEl.hidden = false;
-    var headLabel = unmapped.some(function (e) { return e.to_kind === 'inn_room'; }) ? '樓上客房' : '此處門戶';
+    var isOutdoor5m = !!(view.scene && !view.scene.indoor && !view.scene.dungeon && window.Island5mEngine);
+    var headLabel = unmapped.some(function (e) { return e.to_kind === 'inn_room'; })
+      ? '樓上客房'
+      : (isOutdoor5m ? '附近門戶與路標（點選步行前往）' : '此處門戶');
     setHtmlIfChanged(
       doorsEl,
       '<div class="oi-doors-head">' + headLabel + '</div>' +
@@ -1584,8 +1659,8 @@
           boardHtml =
             '<div style="margin-top:10px;">' +
             '<button type="button" class="oi-deed-btn" data-sheet-act="board_transit" data-sheet-param="' + esc(veh.line_id) + '" data-close-on-ok="1">' +
-            '<strong>' + (matchedSb.at_node_now ? '立即登乘【' + esc(veh.name_zh) + '】' : '候乘／招手攔搭此班線') + ' · ' + esc(veh.fare_copper || 2) + ' 枚銅幣</strong>' +
-            '<small>' + esc(matchedSb.status_zh || ('往' + (veh.dest_name || '終點') + '方向')) + '</small>' +
+            '<strong>' + (matchedSb.at_node_now ? '立即登乘【' + esc(veh.name_zh) + '】' : '站牌候車待乘此班線') + ' · ' + esc(veh.fare_copper || 2) + ' 枚銅幣</strong>' +
+            '<small>' + esc(matchedSb.at_node_now ? (matchedSb.status_zh || '正停靠本站') : ((matchedSb.status_zh || '行進中') + '（進站自動登乘，不瞬移拉車）')) + '</small>' +
             '</button></div>';
         }
         bodyEl.innerHTML =
@@ -2032,6 +2107,7 @@
           startOverview: appState.asideMode === 'island',
           initialView: v,
           onMoveNode: moveNodeTo,
+          onSyncPos5m: syncPos5mToServer,
           onTalkPerson: talkToPersonById,
           onInspectProp: inspectWorldProp,
         });
@@ -2078,12 +2154,13 @@
             appState.mapScaleMode = isOverview ? 'island' : 'local';
             setTextIfChanged(bannerEl, isOverview ? '銀鷗島・全島水彩輿圖' : ((appState.view && appState.view.scene && appState.view.scene.name) || '銀鷗島 5m×5m'));
           },
-          onMoveNode: function (nid) {
+          onMoveNode: function (nid, w5x, w5y) {
             appState.mapOpen = false;
             byId('oi-map-modal').hidden = true;
             destroyModalMap5m();
-            moveNodeTo(nid);
+            moveNodeTo(nid, w5x, w5y);
           },
+          onSyncPos5m: syncPos5mToServer,
           onTalkPerson: function (pid) {
             appState.mapOpen = false;
             byId('oi-map-modal').hidden = true;
@@ -2254,7 +2331,12 @@
       var moveBtn = ev.target.closest('[data-move-to]');
       if (moveBtn) {
         var dst = moveBtn.getAttribute('data-move-to');
-        moveNodeTo(dst);
+        var curSc = appState.view && appState.view.scene;
+        if (curSc && !curSc.indoor && !curSc.dungeon && window.Island5mEngine) {
+          walkToOutdoorExit(dst);
+        } else {
+          moveNodeTo(dst);
+        }
         return;
       }
     });

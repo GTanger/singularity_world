@@ -868,12 +868,12 @@ pub fn build_scene_presence_sockets(
             }));
             push_audit("board_transit", lid, &opt_label, st, "object", &oid);
         } else {
-            let hail_lbl = format!("候乘／招手攔搭【{lname}】 · {fare} 枚銅幣");
+            let hail_lbl = format!("站牌候車待乘【{lname}】 · {fare} 枚銅幣");
             remote_post_opts.push(json!({
                 "id": "board_transit",
                 "param": lid,
                 "label": hail_lbl,
-                "sub": st,
+                "sub": format!("{st}（車船實際進站自動登乘）"),
             }));
             push_audit(
                 "board_transit",

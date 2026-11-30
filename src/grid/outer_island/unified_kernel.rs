@@ -480,6 +480,19 @@ fn evaluate_autonomous_player_verb(
     {
         return None;
     }
+    if let Some(ref w) = a.waiting_transit {
+        if a.mind.stm.affect.hunger >= 55
+            || a.fatigue >= 80
+            || a.node_id != w.stop_node
+            || clock.real_unix.saturating_sub(w.started_unix) >= 120
+        {
+            return Some(AutoPlayerVerb::WorldAct(
+                "cancel_waiting_transit",
+                String::new(),
+            ));
+        }
+        return Some(AutoPlayerVerb::HoldAtGoal);
+    }
 
     let innate: InnatePersona = derive_innate_persona(a.soul_seed.max(1));
     let top_val = innate.top_value_axis(&a.drift);

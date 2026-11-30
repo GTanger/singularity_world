@@ -97,6 +97,8 @@ fn preserve_transient_leases(live: &IslandWorldDelta, working: &mut IslandWorldD
                         wa.walk_waypoints = live_a.walk_waypoints.clone();
                         wa.walk_goal_enter_node = live_a.walk_goal_enter_node.clone();
                     }
+                    wa.world_5m_xy = live_a.world_5m_xy;
+                    wa.waiting_transit = live_a.waiting_transit.clone();
                 }
             }
         }

@@ -11,7 +11,7 @@ use super::live_tide::derive_tide_clock_details;
 use super::movement::{add_carry_item, push_breath};
 use super::types::{
     CarryItem, IslandWorldDelta, SpatialNodeDef, TransitState, TransitVehicleState,
-    UnifiedMindBody, VehicleCargoCrate, WorldStaticDoc,
+    UnifiedMindBody, VehicleCargoCrate, WaitingTransitState, WorldStaticDoc,
 };
 
 /// 計算背包內大宗商貨總件數（跨物品格加總，拆箱或分堆絕不降低總量！）
@@ -575,11 +575,166 @@ pub fn tick_embodied_transit_vehicles(
                 }
             }
         }
+        auto_board_waiting_actors_at_stop(doc, delta, clock, v_idx);
         delta.extras_dirty = true;
     }
 }
 
-/// 統一處理乘車／搭船、站牌候車、途中招手攔乘、手動推進一步與「下一站下車／立即下車」
+#[expect(
+    clippy::too_many_arguments,
+    reason = "atomic vehicle boarding shared by immediate board and station auto-board"
+)]
+fn board_actor_onto_vehicle_now(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    clock: &SolarClockSnapshot,
+    aid: &str,
+    v_idx: usize,
+    stop_pos: usize,
+    stop_node: &str,
+    preferred_dir: Option<bool>,
+    target_stop: Option<String>,
+    coach_id: Option<&str>,
+    auto_arrived: bool,
+) -> Result<String, String> {
+    let fare = delta.transit_vehicles[v_idx].fare_copper;
+    let v_name = delta.transit_vehicles[v_idx].name_zh.clone();
+    let v_id = delta.transit_vehicles[v_idx].vehicle_id.clone();
+    let r_nodes = delta.transit_vehicles[v_idx].route_nodes.clone();
+    let payee = coach_id.unwrap_or("municipal_treasury");
+    if !delta.transfer_copper(
+        clock.game_days,
+        clock.bell_index,
+        "transit_fare",
+        aid,
+        payee,
+        fare,
+        format!("搭乘【{}】票資", v_name),
+    ) {
+        return Err(format!("搭乘【{}】需要 {} 枚銅幣。", v_name, fare));
+    }
+    if delta.transit_vehicles[v_idx].passengers.is_empty()
+        && let Some(pref_fwd) = preferred_dir
+    {
+        delta.transit_vehicles[v_idx].forward = pref_fwd;
+    }
+    delta.transit_vehicles[v_idx].passengers.insert(aid.to_string());
+    delta.extras_dirty = true;
+    let stop_cell = doc.nodes.get(stop_node).map_or(4616, |n| n.cell_id);
+    if delta
+        .actors
+        .get(aid)
+        .is_some_and(|a| a.node_id != stop_node)
+    {
+        delta.relocate_actor(aid, stop_node, stop_cell, true);
+    }
+    let co_riders: Vec<String> = delta.transit_vehicles[v_idx]
+        .passengers
+        .iter()
+        .filter(|id| id.as_str() != aid)
+        .filter_map(|id| delta.actors.get(id).map(|a| a.display_name.clone()))
+        .collect();
+    let co_note = if co_riders.is_empty() {
+        "艙內尚有寬敞空位，堆著幾隻封蠟鄉鎮貨箱。".to_string()
+    } else {
+        format!("同車船還坐著{}，彼此點頭致意。", co_riders.join("、"))
+    };
+    let a = delta.actors.get_mut(aid).ok_or("找不到旅人行蹤")?;
+    let pre_alight_next = a
+        .waiting_transit
+        .as_ref()
+        .is_some_and(|w| w.alight_next_stop);
+    a.route_plan.clear();
+    a.waiting_transit = None;
+    a.world_5m_xy = None;
+    a.active_transit = Some(TransitState {
+        line_name: v_name.clone(),
+        route_nodes: r_nodes,
+        step_idx: stop_pos,
+        started_unix: clock.real_unix,
+        vehicle_id: v_id,
+        alight_next_stop: pre_alight_next,
+        target_stop_node: target_stop,
+    });
+    let td = derive_tide_clock_details(clock);
+    let msg = if auto_arrived {
+        format!(
+            "〔{:02}:{:02}〕【{}】緩緩駛抵站口，你付了 {} 枚銅幣順利登乘上艙（半途可隨時示意「下一站下車」）。{}",
+            td.hour, td.minute, v_name, fare, co_note
+        )
+    } else {
+        format!(
+            "你付了 {} 枚銅幣穩穩登乘【{}】（隨背囊重貨一併安頓上艙，若半途想落腳可隨時向駕手示意「下一站下車」）。{}",
+            fare, v_name, co_note
+        )
+    };
+    push_breath(a, msg.clone());
+    a.mark_mutated();
+    Ok(msg)
+}
+
+fn auto_board_waiting_actors_at_stop(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    clock: &SolarClockSnapshot,
+    v_idx: usize,
+) {
+    let v_line = delta.transit_vehicles[v_idx].line_id.clone();
+    let stop_pos = delta.transit_vehicles[v_idx].route_idx;
+    let Some(cur_node) = delta.transit_vehicles[v_idx]
+        .route_nodes
+        .get(stop_pos)
+        .cloned()
+    else {
+        return;
+    };
+    let waiters: Vec<(String, WaitingTransitState)> = delta
+        .actors
+        .iter()
+        .filter_map(|(aid, a)| {
+            let w = a.waiting_transit.as_ref()?;
+            if a.alive
+                && a.active_skirmish.is_none()
+                && a.active_transit.is_none()
+                && a.node_id == cur_node
+                && w.line_id == v_line
+                && w.stop_node == cur_node
+            {
+                Some((aid.clone(), w.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    for (aid, w) in waiters {
+        if let Some(pref_fwd) = w.preferred_dir
+            && !delta.transit_vehicles[v_idx].passengers.is_empty()
+            && delta.transit_vehicles[v_idx].forward != pref_fwd
+        {
+            continue;
+        }
+        if let Err(err) = board_actor_onto_vehicle_now(
+            doc,
+            delta,
+            clock,
+            &aid,
+            v_idx,
+            stop_pos,
+            &cur_node,
+            w.preferred_dir,
+            w.target_stop_node.clone(),
+            w.coach_id.as_deref(),
+            true,
+        ) && let Some(a) = delta.actors.get_mut(&aid)
+        {
+            a.waiting_transit = None;
+            push_breath(a, format!("班車進站但無法登乘：{}", err));
+            a.mark_mutated();
+        }
+    }
+}
+
+/// 統一處理乘車／搭船、站牌候車待乘（零拉車瞬移）、取消候車與「下一站下車／立即下車」
 pub fn apply_carriage_action(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
@@ -611,7 +766,6 @@ pub fn apply_carriage_action(
                     "請先將肩上領籌扛送的本鎮港務貨箱送交鋪內或放下，再登乘遠行車船。".to_string(),
                 );
             }
-            // 尋找當前節點（或同城鎮廣場/碼頭站點）可搭乘之班線與最近車船
             let lookup_node = if node.name.contains("驛馬") || node.name.contains("車馬") {
                 doc.nodes
                     .values()
@@ -620,7 +774,6 @@ pub fn apply_carriage_action(
             } else {
                 node.id.as_str()
             };
-
             let preferred_line =
                 if action == "board_carriage_west" || action == "board_carriage_east" {
                     Some("land_ew_express")
@@ -629,10 +782,23 @@ pub fn apply_carriage_action(
                 } else {
                     None
                 };
+            let preferred_dir = if action == "board_carriage_west" {
+                Some(true)
+            } else if action == "board_carriage_east" {
+                Some(false)
+            } else {
+                None
+            };
+            let target_stop = if action == "board_carriage_west" {
+                Some("oi:west_strait_ferry:plaza".to_string())
+            } else if action == "board_carriage_east" {
+                Some("oi:white_gull_harbor:plaza".to_string())
+            } else {
+                None
+            };
 
-            let mut chosen_v_idx: Option<(usize, usize, usize)> = None;
-            let mut nearest_any: Option<(String, String, usize)> = None;
-            let is_major = is_major_stop_node(doc, lookup_node);
+            let mut arrived_v: Option<(usize, usize)> = None;
+            let mut nearest_any: Option<(String, String, String, String, usize, i64)> = None;
             for (idx, v) in delta.transit_vehicles.iter().enumerate() {
                 if let Some(pref) = preferred_line
                     && v.line_id != pref
@@ -647,137 +813,130 @@ pub fn apply_carriage_action(
                 let dist = v.route_idx.abs_diff(stop_pos);
                 let cur_v_nid = v.route_nodes.get(v.route_idx).map_or("", String::as_str);
                 let cur_v_name = doc.nodes.get(cur_v_nid).map_or("途中", |n| n.name.as_str());
-                if nearest_any.as_ref().is_none_or(|(_, _, bd)| dist < *bd) {
-                    nearest_any = Some((v.name_zh.clone(), cur_v_name.to_string(), dist));
+                let line_name = doc
+                    .transit_lines
+                    .iter()
+                    .find(|l| l.line_id == v.line_id)
+                    .map_or(v.name_zh.as_str(), |l| l.name_zh.as_str());
+                if nearest_any.as_ref().is_none_or(|n| dist < n.4) {
+                    nearest_any = Some((
+                        v.line_id.clone(),
+                        line_name.to_string(),
+                        v.name_zh.clone(),
+                        cur_v_name.to_string(),
+                        dist,
+                        v.fare_copper,
+                    ));
                 }
-                // 步車分軌＋幹道迎頭攔車：若車上有客限 dist <= 2，空車在幹道攔搭限 dist <= 3（主要大站空車限 dist <= 4）
-                let max_allow = if !v.passengers.is_empty() {
-                    2
-                } else if is_major {
-                    4
-                } else {
-                    3
-                };
-                if dist > max_allow {
-                    continue;
-                }
-                if chosen_v_idx.is_none_or(|(_, _, bd)| dist < bd) {
-                    chosen_v_idx = Some((idx, stop_pos, dist));
+                if dist == 0 && arrived_v.is_none() {
+                    arrived_v = Some((idx, stop_pos));
                 }
             }
 
-            let Some((v_idx, stop_pos, dist)) = chosen_v_idx else {
-                if let Some((vname, cur_loc, d_steps)) = nearest_any {
-                    return Err(format!(
-                        "最近一班【{}】現正行至【{}】（距此 {} 站）；無須原地乾等，你可直接沿官道邁步迎上前去半路招手攔車，或即刻改走山海小徑出發！",
-                        vname, cur_loc, d_steps
-                    ));
+            if let Some((v_idx, stop_pos)) = arrived_v {
+                if clock.is_night
+                    && delta.transit_vehicles[v_idx].mode == "carriage"
+                    && derive_tide_clock_details(clock).hour < 5
+                {
+                    return Err(
+                        "深夜山道露重昏暗，雙馬篷車正於總站歇馬，待五更破曉即刻發車。".to_string(),
+                    );
                 }
+                return board_actor_onto_vehicle_now(
+                    doc,
+                    delta,
+                    clock,
+                    &aid,
+                    v_idx,
+                    stop_pos,
+                    lookup_node,
+                    preferred_dir,
+                    target_stop,
+                    coach_id,
+                    false,
+                );
+            }
+
+            let Some((line_id, line_name, vname, cur_loc, d_steps, fare)) = nearest_any else {
                 return Err(
                     "此刻本路段無對應班車或貨駁經過；請至市集廣場或港務碼頭站牌候乘。".to_string(),
                 );
             };
-
-            if clock.is_night
-                && delta.transit_vehicles[v_idx].mode == "carriage"
-                && derive_tide_clock_details(clock).hour < 5
-            {
+            let is_carriage = doc
+                .transit_lines
+                .iter()
+                .find(|l| l.line_id == line_id)
+                .is_some_and(|l| l.mode == "carriage");
+            if clock.is_night && is_carriage && derive_tide_clock_details(clock).hour < 5 {
                 return Err(
                     "深夜山道露重昏暗，雙馬篷車正於總站歇馬，待五更破曉即刻發車。".to_string(),
                 );
             }
-
-            let fare = delta.transit_vehicles[v_idx].fare_copper;
-            let v_name = delta.transit_vehicles[v_idx].name_zh.clone();
-            let v_id = delta.transit_vehicles[v_idx].vehicle_id.clone();
-            let r_nodes = delta.transit_vehicles[v_idx].route_nodes.clone();
-            let payee = coach_id.unwrap_or("municipal_treasury");
-            if !delta.transfer_copper(
-                clock.game_days,
-                clock.bell_index,
-                "transit_fare",
-                &aid,
-                payee,
-                fare,
-                format!("搭乘【{}】票資", v_name),
-            ) {
-                return Err(format!("搭乘【{}】需要 {} 枚銅幣。", v_name, fare));
+            let cur_copper = delta.actors.get(&aid).map_or(0, |a| a.copper);
+            if cur_copper < fare {
+                return Err(format!("搭乘【{}】需要 {} 枚銅幣。", line_name, fare));
             }
-
-            // 僅在無其他乘客時才依上車指令調整空車發車方向，絕不逆轉同車其他乘客行程！
-            delta.transit_vehicles[v_idx].route_idx = stop_pos;
-            if delta.transit_vehicles[v_idx].passengers.is_empty() {
-                if action == "board_carriage_west" {
-                    delta.transit_vehicles[v_idx].forward = true;
-                } else if action == "board_carriage_east" {
-                    delta.transit_vehicles[v_idx].forward = false;
-                }
+            if node.id != lookup_node {
+                let stop_cell = doc.nodes.get(lookup_node).map_or(node.cell_id, |n| n.cell_id);
+                delta.relocate_actor(&aid, lookup_node, stop_cell, true);
             }
-            delta.transit_vehicles[v_idx].passengers.insert(aid.clone());
-            delta.extras_dirty = true;
-
-            let target_stop = if action == "board_carriage_west" {
-                Some("oi:west_strait_ferry:plaza".to_string())
-            } else if action == "board_carriage_east" {
-                Some("oi:white_gull_harbor:plaza".to_string())
-            } else {
-                None
-            };
-
-            let stop_cell = doc
+            let stop_name = doc
                 .nodes
                 .get(lookup_node)
-                .map_or(node.cell_id, |n| n.cell_id);
-            delta.relocate_actor(&aid, lookup_node, stop_cell, true);
-            let co_riders: Vec<String> = delta.transit_vehicles[v_idx]
-                .passengers
-                .iter()
-                .filter(|id| *id != &aid)
-                .filter_map(|id| delta.actors.get(id).map(|a| a.display_name.clone()))
-                .collect();
-            let co_note = if co_riders.is_empty() {
-                "艙內尚有寬敞空位，堆著幾隻封蠟鄉鎮貨箱。".to_string()
-            } else {
-                format!("同車船還坐著{}，彼此點頭致意。", co_riders.join("、"))
-            };
-
+                .map_or("本站", |n| n.name.as_str());
             let a = delta.actors.get_mut(&aid).ok_or("找不到旅人行蹤")?;
-            a.route_plan.clear();
-            a.active_transit = Some(TransitState {
-                line_name: v_name.clone(),
-                route_nodes: r_nodes,
-                step_idx: stop_pos,
-                started_unix: clock.real_unix,
-                vehicle_id: v_id,
-                alight_next_stop: false,
+            a.waiting_transit = Some(WaitingTransitState {
+                line_id,
+                line_name: line_name.clone(),
+                stop_node: lookup_node.to_string(),
                 target_stop_node: target_stop,
+                preferred_dir,
+                alight_next_stop: false,
+                coach_id: coach_id.map(str::to_string),
+                started_unix: clock.real_unix,
+                wait_xy: a.world_5m_xy,
             });
-            let hail_word = if dist == 0 {
-                "穩穩登乘"
-            } else {
-                "招手攔下進站的"
-            };
             let msg = format!(
-                "你付了 {} 枚銅幣{}【{}】（隨背囊重貨一併安頓上艙，若半途想落腳可隨時向駕手示意「下一站下車」）。{}",
-                fare, hail_word, v_name, co_note
+                "你站在【{}】站牌候車待乘【{}】（最近一班【{}】現正行至【{}】，距此 {} 站）；車船實際進站將自動付票登乘，若自行邁步離開站牌或點取消即可改回步行。",
+                stop_name, line_name, vname, cur_loc, d_steps
             );
+            push_breath(a, msg.clone());
+            a.mark_mutated();
+            Ok(msg)
+        }
+        "cancel_waiting_transit" => {
+            let a = delta.actors.get_mut(&aid).ok_or("找不到旅人行蹤")?;
+            let Some(w) = a.waiting_transit.take() else {
+                return Err("你目前並未在站牌候車。".to_string());
+            };
+            let msg = format!("你離開候車列，取消待乘【{}】改為自行步行。", w.line_name);
             push_breath(a, msg.clone());
             a.mark_mutated();
             Ok(msg)
         }
         "transit_alight_next" => {
             let a = delta.actors.get_mut(&aid).ok_or("找不到旅人行蹤")?;
-            let Some(ref mut tr) = a.active_transit else {
-                return Err("你目前並未搭乘任何車船。".to_string());
-            };
-            tr.alight_next_stop = true;
-            let msg = format!(
-                "你敲了敲木板向【{}】駕手示意：抵達前方最近一處聚落／碼頭站口即停靠下車。",
-                tr.line_name
-            );
-            push_breath(a, msg.clone());
-            a.mark_mutated();
-            Ok(msg)
+            if let Some(ref mut tr) = a.active_transit {
+                tr.alight_next_stop = true;
+                let msg = format!(
+                    "你敲了敲木板向【{}】駕手示意：抵達前方最近一處聚落／碼頭站口即停靠下車。",
+                    tr.line_name
+                );
+                push_breath(a, msg.clone());
+                a.mark_mutated();
+                return Ok(msg);
+            }
+            if let Some(ref mut w) = a.waiting_transit {
+                w.alight_next_stop = true;
+                let msg = format!(
+                    "你已記下待【{}】進站登乘後，抵達前方最近一處聚落／碼頭站口即停靠下車。",
+                    w.line_name
+                );
+                push_breath(a, msg.clone());
+                a.mark_mutated();
+                return Ok(msg);
+            }
+            Err("你目前並未搭乘任何車船。".to_string())
         }
         "carriage_next" => {
             // 相容單拍手動推進測試：僅推進自身所乘單一載具 1 站，絕不牽動全島其餘 10 具載具

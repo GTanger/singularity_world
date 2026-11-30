@@ -403,6 +403,7 @@ pub fn step_staggered_minute_routines(
                 && a.walk_waypoints.is_empty()
                 && a.active_skirmish.is_none()
                 && a.active_transit.is_none()
+                && a.waiting_transit.is_none()
                 && !doc.nodes.get(&a.node_id).is_some_and(|n| n.dungeon)
                 && !a.known_rumors.contains("pit_rumor")
                 && !a
