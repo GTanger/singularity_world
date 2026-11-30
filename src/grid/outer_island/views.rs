@@ -85,17 +85,21 @@ pub fn build_view_json(
         .iter()
         .map(|ex| {
             let dst_opt = doc.nodes.get(&ex.to);
-            let ambient_cue =
-                super::mesh_expedition::exit_gate_ambient_cue(ex, clock).or_else(|| {
+            let (tread_heat, tread_cue) =
+                super::tread_paths::build_exit_tread_cue(doc, delta, &node.id, &ex.to);
+            let ambient_cue = super::mesh_expedition::exit_gate_ambient_cue(ex, clock)
+                .map(str::to_string)
+                .or(tread_cue)
+                .or_else(|| {
                     dst_opt.and_then(|dst| {
                         if dst.kind == "wild" {
-                            Some("遠處傳來風吹林葉聲")
+                            Some("遠處傳來風吹林葉聲".to_string())
                         } else if dst.kind == "plaza" {
-                            Some("傳來市集人聲")
+                            Some("傳來市集人聲".to_string())
                         } else if dst.kind == "campfire_nook" {
-                            Some("石窩乾爽避風・宜歇腳回氣")
+                            Some("石窩乾爽避風・宜歇腳回氣".to_string())
                         } else if dst.kind == "summit_outlook" {
-                            Some("高處視野開闊・可眺望山海")
+                            Some("高處視野開闊・可眺望山海".to_string())
                         } else {
                             None
                         }
@@ -115,6 +119,7 @@ pub fn build_view_json(
                 "kind": ex.kind,
                 "milestone_zh": ex.milestone_zh,
                 "ambient_cue": ambient_cue,
+                "tread_heat": tread_heat,
                 "to_pos": dst_opt.map(|d| d.pos),
                 "to_cell_id": dst_opt.map(|d| d.cell_id),
                 "to_cell_title": dst_cell_opt.map(|c| c.title.as_str()),
@@ -467,6 +472,7 @@ pub fn build_view_json(
         "player": player_json,
         "skirmish": skirmish_json,
         "transit": transit_json,
+        "live_vehicles": super::tread_paths::build_live_transit_vehicles_json(doc, delta),
     })
 }
 

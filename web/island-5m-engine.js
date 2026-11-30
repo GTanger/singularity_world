@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r25';
+  var VER = '20261130r26';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -73,6 +73,9 @@
     roadBuckets: new Map(),
     treadTraces: [],
     treadBuckets: new Map(),
+    liveVehicles: new Map(),
+    bargeSeaAnchorCache: new Map(),
+    livePollTimer: null,
     riverBuckets: new Map(),
     propBuckets: new Map(),
     propsById: new Map(),
@@ -1965,6 +1968,401 @@
     shared.treadBuckets = buckets;
   }
 
+  function findNearestSeaTile(tx, ty, cacheKey) {
+    if (cacheKey && shared.bargeSeaAnchorCache.has(cacheKey)) {
+      return shared.bargeSeaAnchorCache.get(cacheKey);
+    }
+    var rx = Math.round(tx), ry = Math.round(ty);
+    var c0 = sampleTerrainAtTile(rx, ry).cls;
+    if (c0 === LUT_SHALLOW_SEA || c0 === LUT_DEEP_SEA) {
+      var res0 = [tx, ty];
+      if (cacheKey) shared.bargeSeaAnchorCache.set(cacheKey, res0);
+      return res0;
+    }
+    // Spiral search outward in 16 radial directions up to 2400 tiles (~12km) to anchor coastal barges strictly on real ocean water!
+    var step = 12;
+    for (var rad = step; rad <= 2600; rad += (rad < 200 ? 12 : (rad < 800 ? 32 : 72))) {
+      var dirs = rad < 120 ? 16 : 24;
+      for (var d = 0; d < dirs; d++) {
+        var ang = (d / dirs) * Math.PI * 2;
+        var sx = Math.round(rx + Math.cos(ang) * rad);
+        var sy = Math.round(ry + Math.sin(ang) * rad);
+        if (sx < 8 || sy < 8 || sx >= shared.worldTiles - 8 || sy >= shared.worldTiles - 8) continue;
+        var cls = sampleTerrainAtTile(sx, sy).cls;
+        if (cls === LUT_SHALLOW_SEA || cls === LUT_DEEP_SEA) {
+          // Push 14 tiles further into open water so the hull floats cleanly offshore instead of beaching on surf
+          var outX = sx + Math.cos(ang) * 14;
+          var outY = sy + Math.sin(ang) * 14;
+          var outCls = sampleTerrainAtTile(Math.round(outX), Math.round(outY)).cls;
+          var finalPt = (outCls === LUT_SHALLOW_SEA || outCls === LUT_DEEP_SEA) ? [outX, outY] : [sx, sy];
+          if (cacheKey) shared.bargeSeaAnchorCache.set(cacheKey, finalPt);
+          return finalPt;
+        }
+      }
+    }
+    var fallback = [tx, ty];
+    if (cacheKey) shared.bargeSeaAnchorCache.set(cacheKey, fallback);
+    return fallback;
+  }
+
+  function resolveVehicleAnchor(mode, nodeId, pos) {
+    var pt = resolveNodeAnchor(nodeId, pos);
+    if (!pt) return null;
+    if (mode === 'barge') {
+      return findNearestSeaTile(pt[0], pt[1], nodeId || (Math.round(pt[0]) + ',' + Math.round(pt[1])));
+    }
+    return pt;
+  }
+
+  function setLiveVehicles(rawList) {
+    if (!Array.isArray(rawList) || !shared.world) return;
+    var now = performance.now();
+    var seenIds = new Set();
+    for (var i = 0; i < rawList.length; i++) {
+      var r = rawList[i];
+      if (!r || !r.vehicle_id || !Array.isArray(r.pos)) continue;
+      var vid = String(r.vehicle_id);
+      seenIds.add(vid);
+      var pt = resolveVehicleAnchor(r.mode, r.node_id, r.pos);
+      var nextPt = (r.next_node_id || Array.isArray(r.next_pos))
+        ? resolveVehicleAnchor(r.mode, r.next_node_id, r.next_pos || r.pos)
+        : pt;
+      if (!pt) continue;
+      var tx = pt[0], ty = pt[1];
+      var ntx = nextPt ? nextPt[0] : tx, nty = nextPt ? nextPt[1] : ty;
+      var heading = (Math.hypot(ntx - tx, nty - ty) > 0.05) ? Math.atan2(nty - ty, ntx - tx) : 0;
+      var existing = shared.liveVehicles.get(vid);
+      if (existing) {
+        var curPos = sampleVehicleTilePos(existing, now);
+        var moved = Math.hypot(tx - curPos[0], ty - curPos[1]);
+        if (moved > 0.25 && moved < 3200) {
+          existing.fromTx = curPos[0];
+          existing.fromTy = curPos[1];
+          existing.toTx = tx;
+          existing.toTy = ty;
+          existing.moveStart = now;
+          existing.moveDur = 2350;
+          existing.heading = Math.atan2(ty - curPos[1], tx - curPos[0]);
+        } else {
+          existing.fromTx = tx;
+          existing.fromTy = ty;
+          existing.toTx = tx;
+          existing.toTy = ty;
+          existing.moveStart = now;
+          existing.moveDur = 0;
+          if (Math.hypot(ntx - tx, nty - ty) > 0.05) existing.heading = heading;
+        }
+        existing.raw = r;
+      } else {
+        shared.liveVehicles.set(vid, {
+          id: vid,
+          fromTx: tx,
+          fromTy: ty,
+          toTx: tx,
+          toTy: ty,
+          moveStart: now,
+          moveDur: 0,
+          heading: heading,
+          raw: r,
+        });
+      }
+    }
+    shared.liveVehicles.forEach(function (_, k) {
+      if (!seenIds.has(k)) shared.liveVehicles.delete(k);
+    });
+  }
+
+  function sampleVehicleTilePos(ve, now) {
+    if (!ve.moveDur || ve.moveDur <= 0) return [ve.toTx, ve.toTy];
+    var t = (now - ve.moveStart) / ve.moveDur;
+    if (t >= 1) return [ve.toTx, ve.toTy];
+    if (t <= 0) return [ve.fromTx, ve.fromTy];
+    var ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    return [
+      ve.fromTx + (ve.toTx - ve.fromTx) * ease,
+      ve.fromTy + (ve.toTy - ve.fromTy) * ease,
+    ];
+  }
+
+  function buildVehiclePropPayload(ve) {
+    var r = ve.raw || {};
+    var isBarge = r.mode === 'barge';
+    var parts = [];
+    parts.push('目前位置：' + (r.node_name || '途中'));
+    if (r.next_node_name && r.next_node_name !== r.node_name) {
+      parts.push('下一停靠：' + r.next_node_name + (r.dest_name ? '（往' + r.dest_name + '方向）' : ''));
+    } else if (r.dest_name) {
+      parts.push('航行方向：往' + r.dest_name);
+    }
+    parts.push('車船票價：' + (r.fare_copper || 2) + ' 枚銅幣');
+    if (r.cargo_crates > 0) {
+      parts.push('裝載貨箱：' + r.cargo_crates + ' 箱' + (r.cargo_summary ? '（' + r.cargo_summary + '）' : ''));
+    } else {
+      parts.push('裝載貨箱：空艙待載');
+    }
+    parts.push('乘客人數：' + (r.passenger_count || 0) + ' 位');
+    if (r.route_blocked) {
+      parts.push('路況警示：前方河谷木橋沖毀，車隊暫時受阻繞行');
+    }
+    return {
+      id: 'veh:' + ve.id,
+      label: r.name_zh || (isBarge ? '沿岸貨運帆駁' : '銀鷗島驛馬篷車'),
+      kind: 'live_vehicle',
+      kindLabel: isBarge ? '即時行駛・沿岸帆駁' : '即時行駛・陸路篷車',
+      desc: parts.join(' ｜ '),
+      vehicle: r,
+    };
+  }
+
+  function drawLiveVehicles(ctx, cam, viewW, viewH, now, outDrawn) {
+    if (!shared.liveVehicles || shared.liveVehicles.size === 0) return;
+    var s = cam.tilePx;
+    if (s < 0.015) return;
+    var slotTotals = new Map();
+    var slotCounts = new Map();
+    shared.liveVehicles.forEach(function (ve) {
+      if (!ve.raw) return;
+      var tp0 = sampleVehicleTilePos(ve, now);
+      if (ve.raw.mode === 'barge') tp0 = findNearestSeaTile(tp0[0], tp0[1], null);
+      var bk0 = Math.round(tp0[0]) + ',' + Math.round(tp0[1]);
+      slotTotals.set(bk0, (slotTotals.get(bk0) || 0) + 1);
+    });
+    ctx.save();
+    shared.liveVehicles.forEach(function (ve) {
+      var r = ve.raw;
+      if (!r) return;
+      var tp = sampleVehicleTilePos(ve, now);
+      if (r.mode === 'barge') {
+        tp = findNearestSeaTile(tp[0], tp[1], null);
+      }
+      var sx = (tp[0] - cam.x) * s + viewW * 0.5;
+      var sy = (tp[1] - cam.y) * s + viewH * 0.5;
+      if (sx < -60 || sx > viewW + 60 || sy < -60 || sy > viewH + 60) return;
+      var bucketKey = Math.round(tp[0]) + ',' + Math.round(tp[1]);
+      var slotIdx = slotCounts.get(bucketKey) || 0;
+      var slotTotal = slotTotals.get(bucketKey) || 1;
+      slotCounts.set(bucketKey, slotIdx + 1);
+      if (slotIdx > 0) {
+        var spreadR = s < 4.5 ? 14 : Math.max(18, Math.min(34, s * 1.1));
+        var spreadA = slotIdx * 2.15;
+        sx += Math.cos(spreadA) * spreadR;
+        sy += Math.sin(spreadA) * spreadR;
+      }
+      var isBarge = r.mode === 'barge';
+      var ang = ve.heading || 0;
+      var hitR = Math.max(15, Math.min(34, s * 0.42));
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (s < 4.5) {
+        // Macro / regional crisp cartographic vehicle token (carriage wagon or sailboat badge)
+        var rad = Math.max(6.5, Math.min(11.5, 5.8 + Math.log2(Math.max(1, s * 16)) * 1.15));
+        ctx.fillStyle = 'rgba(18, 22, 26, 0.30)';
+        ctx.beginPath();
+        ctx.arc(1.2, 2.0, rad, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = isBarge ? '#1d5b74' : '#7b4c24';
+        ctx.strokeStyle = r.route_blocked ? '#e85d4a' : '#f7ead0';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Directional pointer tick on rim
+        ctx.save();
+        ctx.rotate(ang);
+        ctx.fillStyle = '#fdf4df';
+        ctx.beginPath();
+        ctx.moveTo(rad + 4.2, 0);
+        ctx.lineTo(rad - 1.2, -3.2);
+        ctx.lineTo(rad - 1.2, 3.2);
+        ctx.closePath();
+        ctx.fill();
+
+        if (isBarge) {
+          // Miniature sailboat silhouette
+          ctx.fillStyle = '#fbf6ea';
+          ctx.beginPath();
+          ctx.moveTo(-rad * 0.35, -rad * 0.42);
+          ctx.lineTo(rad * 0.48, 0);
+          ctx.lineTo(-rad * 0.35, rad * 0.42);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          // Miniature covered wagon canopy
+          ctx.fillStyle = '#f5e8cc';
+          ctx.fillRect(-rad * 0.42, -rad * 0.32, rad * 0.84, rad * 0.64);
+          ctx.strokeStyle = '#5c391b';
+          ctx.lineWidth = 0.9;
+          ctx.strokeRect(-rad * 0.42, -rad * 0.32, rad * 0.84, rad * 0.64);
+        }
+        ctx.restore();
+
+        if (s >= 0.40) {
+          var shortTag = isBarge ? '帆駁' : '篷車';
+          if (r.dest_name) shortTag += '→' + String(r.dest_name).slice(0, 3);
+          ctx.font = '600 10.5px "Noto Sans TC", sans-serif';
+          ctx.textAlign = 'center';
+          var tw = ctx.measureText(shortTag).width + 10;
+          ctx.fillStyle = 'rgba(24, 20, 15, 0.80)';
+          ctx.beginPath();
+          ctx.roundRect(-tw * 0.5, rad + 4, tw, 16, 7);
+          ctx.fill();
+          ctx.fillStyle = '#f7ecd5';
+          ctx.fillText(shortTag, 0, rad + 15.2);
+        }
+        hitR = Math.max(15, rad + 6);
+        ctx.restore();
+      } else {
+        // Mid & micro zoom: hand-inked top-down physical carriage or sailboat with wake!
+        ctx.rotate(ang);
+        var u = Math.max(8, Math.min(44, s * 0.62));
+        if (isBarge) {
+          // Gentle V-shaped water wake trailing behind
+          ctx.strokeStyle = 'rgba(235, 250, 255, 0.52)';
+          ctx.lineWidth = Math.max(1.2, u * 0.08);
+          ctx.beginPath();
+          ctx.moveTo(-u * 0.72, -u * 0.20);
+          ctx.lineTo(-u * 1.65, -u * 0.62);
+          ctx.moveTo(-u * 0.72, u * 0.20);
+          ctx.lineTo(-u * 1.65, u * 0.62);
+          ctx.stroke();
+
+          // Soft hull water shadow
+          ctx.fillStyle = 'rgba(14, 42, 54, 0.30)';
+          ctx.beginPath();
+          ctx.ellipse(u * 0.06, u * 0.10, u * 0.96, u * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Pointed timber barge hull
+          ctx.fillStyle = '#8b5e36';
+          ctx.strokeStyle = '#3b2412';
+          ctx.lineWidth = Math.max(1.1, u * 0.07);
+          ctx.beginPath();
+          ctx.moveTo(u * 0.98, 0);
+          ctx.quadraticCurveTo(u * 0.42, u * 0.42, -u * 0.80, u * 0.34);
+          ctx.lineTo(-u * 0.92, 0);
+          ctx.lineTo(-u * 0.80, -u * 0.34);
+          ctx.quadraticCurveTo(u * 0.42, -u * 0.42, u * 0.98, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Deck planks & crates
+          ctx.fillStyle = '#b48758';
+          ctx.fillRect(-u * 0.62, -u * 0.22, u * 1.12, u * 0.44);
+          if (r.cargo_crates > 0) {
+            ctx.fillStyle = '#c89b52';
+            ctx.strokeStyle = '#4f3518';
+            ctx.lineWidth = 0.8;
+            ctx.fillRect(-u * 0.50, -u * 0.14, u * 0.28, u * 0.28);
+            ctx.strokeRect(-u * 0.50, -u * 0.14, u * 0.28, u * 0.28);
+          }
+          // Billowing cream canvas sail
+          ctx.fillStyle = '#faf3e2';
+          ctx.strokeStyle = '#5c4c36';
+          ctx.lineWidth = Math.max(1.0, u * 0.06);
+          ctx.beginPath();
+          ctx.moveTo(u * 0.16, -u * 0.50);
+          ctx.quadraticCurveTo(u * 0.48, 0, u * 0.16, u * 0.50);
+          ctx.quadraticCurveTo(u * 0.24, 0, u * 0.16, -u * 0.50);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          // Ground shadow
+          ctx.fillStyle = 'rgba(22, 18, 12, 0.28)';
+          ctx.beginPath();
+          ctx.ellipse(u * 0.04, u * 0.12, u * 0.96, u * 0.44, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Timber shafts & draft horse silhouette ahead
+          ctx.strokeStyle = '#4e351c';
+          ctx.lineWidth = Math.max(1.1, u * 0.07);
+          ctx.beginPath();
+          ctx.moveTo(u * 0.46, -u * 0.16); ctx.lineTo(u * 0.96, -u * 0.12);
+          ctx.moveTo(u * 0.46, u * 0.16); ctx.lineTo(u * 0.96, u * 0.12);
+          ctx.stroke();
+          ctx.fillStyle = '#6c492b';
+          ctx.strokeStyle = '#2d1c0e';
+          ctx.beginPath();
+          ctx.ellipse(u * 0.92, 0, u * 0.28, u * 0.14, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          // Four wooden wheels
+          ctx.fillStyle = '#3b2614';
+          ctx.fillRect(-u * 0.44, -u * 0.42, u * 0.26, u * 0.10);
+          ctx.fillRect(-u * 0.44, u * 0.32, u * 0.26, u * 0.10);
+          ctx.fillRect(u * 0.14, -u * 0.42, u * 0.26, u * 0.10);
+          ctx.fillRect(u * 0.14, u * 0.32, u * 0.26, u * 0.10);
+
+          // Ribbed cream canvas wagon canopy
+          ctx.fillStyle = '#efe1c2';
+          ctx.strokeStyle = '#4c351e';
+          ctx.lineWidth = Math.max(1.1, u * 0.07);
+          ctx.beginPath();
+          ctx.roundRect(-u * 0.62, -u * 0.34, u * 1.12, u * 0.68, u * 0.16);
+          ctx.fill();
+          ctx.stroke();
+          // Canopy ribs
+          ctx.strokeStyle = 'rgba(92, 68, 42, 0.45)';
+          ctx.lineWidth = Math.max(0.8, u * 0.045);
+          ctx.beginPath();
+          ctx.moveTo(-u * 0.24, -u * 0.32); ctx.lineTo(-u * 0.24, u * 0.32);
+          ctx.moveTo(u * 0.12, -u * 0.32); ctx.lineTo(u * 0.12, u * 0.32);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Compact floating tag below vehicle at mid/micro zoom (only 1 consolidated pill per stop to prevent label stacking!)
+        if (slotIdx === 0) {
+          ctx.save();
+          ctx.translate(sx, sy);
+          var vTag = (isBarge ? '⛵ ' : '🐎 ') + (r.dest_name ? '往' + r.dest_name : (r.name_zh || '班車'));
+          if (slotTotal > 1) vTag += ' ×' + slotTotal;
+          ctx.font = '600 10.5px "Noto Sans TC", sans-serif';
+          ctx.textAlign = 'center';
+          var vtw = ctx.measureText(vTag).width + 12;
+          ctx.fillStyle = 'rgba(24, 20, 15, 0.84)';
+          ctx.strokeStyle = r.route_blocked ? '#e85d4a' : 'rgba(232, 198, 128, 0.72)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(-vtw * 0.5, u * 0.56 + 4, vtw, 17, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8eed9';
+          ctx.fillText(vTag, 0, u * 0.56 + 15.8);
+          ctx.restore();
+        }
+        hitR = Math.max(18, u * 0.85);
+      }
+
+      if (outDrawn) {
+        outDrawn.push({ ve: ve, sx: sx, sy: sy, hitR: hitR });
+      }
+    });
+    ctx.restore();
+  }
+
+  function startLiveLayerPolling() {
+    if (shared.livePollTimer) return;
+    var pull = function () {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetch('/api/island/tread_traces')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d) return;
+          if (Array.isArray(d.tread_traces)) setTreadTraces(d.tread_traces);
+          if (Array.isArray(d.vehicles)) setLiveVehicles(d.vehicles);
+        })
+        .catch(function () {});
+    };
+    shared.livePollTimer = setInterval(pull, 3200);
+  }
+
   function drawDynamicTreadTraces(ctx, cam, viewW, viewH, minTx, minTy, maxTx, maxTy) {
     var s = cam.tilePx;
     if (s < 2.2 || !shared.treadBuckets || shared.treadBuckets.size === 0) return;
@@ -2123,10 +2521,13 @@
         shared.worldTiles = shared.world.world_tiles;
         shared.lutSize = shared.world.lut_size;
         shared.macroImg = res[2];
-        // Pull live server foot/cart tread traces (non-blocking; purely real footsteps & land carriages)
+        // Pull live server foot/cart tread traces + live transit vehicles (non-blocking)
         fetch('/api/island/tread_traces').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-          if (d && Array.isArray(d.tread_traces)) setTreadTraces(d.tread_traces);
+          if (!d) return;
+          if (Array.isArray(d.tread_traces)) setTreadTraces(d.tread_traces);
+          if (Array.isArray(d.vehicles)) setLiveVehicles(d.vehicles);
         }).catch(function () {});
+        startLiveLayerPolling();
         var manifest = res[3];
         shared.handAtlas.buildingsImg = res[4] || null;
         shared.handAtlas.meta = res[5] || null;
@@ -2265,6 +2666,9 @@
   function syncFromServerView(v) {
     if (!shared.ready || !v || !v.scene) return;
     liveState.lastView = v;
+    if (Array.isArray(v.live_vehicles)) {
+      setLiveVehicles(v.live_vehicles);
+    }
     var sc = v.scene;
     var me = v.player || v.me || {};
     var pName = String(me.display_name || me.name || '我').trim();
@@ -2526,6 +2930,7 @@
     var dragging = false, dragMoved = false, dragStartX = 0, dragStartY = 0, dragCamX = 0, dragCamY = 0;
     var pointers = new Map(), pinchDist0 = 0, pinchZoom0 = initNearPx;
     var lastTapTime = 0, lastTapX = 0, lastTapY = 0;
+    var drawnVehicles = [];
 
     function resize() {
       var rect = root.getBoundingClientRect();
@@ -2676,6 +3081,17 @@
         var awp = s2w(sx, sy);
         if (onMapClick) onMapClick(awp[0], awp[1], sx, sy, cam.tilePx);
         return;
+      }
+
+      // 0. Tap any live moving carriage or barge (works at ALL zoom levels: overview, 500m, 100m, 50m, 5m!)
+      if (!isDouble && drawnVehicles.length > 0) {
+        for (var dvi = drawnVehicles.length - 1; dvi >= 0; dvi--) {
+          var dvObj = drawnVehicles[dvi];
+          if (Math.hypot(sx - dvObj.sx, sy - dvObj.sy) <= dvObj.hitR) {
+            onInspectProp(buildVehiclePropPayload(dvObj.ve));
+            return;
+          }
+        }
       }
 
       if (cam.tilePx < MICRO_THRESHOLD_PX) {
@@ -4038,6 +4454,10 @@
         ctx.restore();
       }
 
+      // Live embodied carriages & harbor barges (all 11 real vehicles across all zoom scales)
+      drawnVehicles = [];
+      drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
+
       if (!isAtlas) {
         if (!isMicro) {
           drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
@@ -4075,6 +4495,7 @@
           azToTile: azToTile,
           tileToAz: tileToAz,
           resolveNodeAnchor: resolveNodeAnchor,
+    resolveVehicleAnchor: resolveVehicleAnchor,
           fullIslandTilePx: fullIslandTilePx,
         });
         ctx.restore();
@@ -4328,6 +4749,7 @@
     ensureLoaded: ensureLoaded,
     syncFromServerView: syncFromServerView,
     setTreadTraces: setTreadTraces,
+    setLiveVehicles: setLiveVehicles,
     getWorld: function () { return shared.world; },
     getTownBlueprint: function (slug) {
       if (!shared.ready || !slug) return null;
@@ -4344,6 +4766,7 @@
     azToTile: azToTile,
     tileToAz: tileToAz,
     resolveNodeAnchor: resolveNodeAnchor,
+    resolveVehicleAnchor: resolveVehicleAnchor,
     _debugState: function () { return liveState; },
     _canStandAt: canStandAt,
     _queryProps: queryPropsInRect,

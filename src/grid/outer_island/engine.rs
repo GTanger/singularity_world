@@ -1029,11 +1029,12 @@ impl IslandEngine {
 
     pub fn build_tread_traces_payload(&self) -> Value {
         let Ok(guard) = self.delta.read() else {
-            return json!({ "ok": false, "tread_traces": [] });
+            return json!({ "ok": false, "tread_traces": [], "vehicles": [] });
         };
         json!({
             "ok": true,
             "tread_traces": super::tread_paths::build_tread_traces_json(&self.doc, &guard),
+            "vehicles": super::tread_paths::build_live_transit_vehicles_json(&self.doc, &guard),
         })
     }
 

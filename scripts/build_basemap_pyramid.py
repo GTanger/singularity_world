@@ -297,17 +297,17 @@ def render_tile(args):
     f_noise = smooth_noise_vec(wx, wy, 11.0, 83) * 0.44 + smooth_noise_vec(wx, wy, 4.8, 91) * 0.28
     forest_score = forest_w * 0.68 + f_noise
     forest_mask = np.clip((forest_score - 0.48) / 0.20, 0.0, 1.0)
-    canopy_strength = 0.88 if z <= 4 else (0.58 if z == 5 else (0.36 if z == 6 else 0.22))
+    canopy_strength = 0.88 if z <= 4 else (0.58 if z <= 6 else (0.38 if z == 7 else 0.26))
     forest_a = (forest_mask * canopy_strength)[..., None]
     # Organic painterly woodland shade (multi-scale canopy dappling instead of grid repeats!)
-    f_dapple = (smooth_noise_vec(wx, wy, max(12.0, px_step_w * 9.0), 401) - 0.5) * 26.0
+    f_dapple = (smooth_noise_vec(wx, wy, 22.0 if z >= 5 else max(12.0, px_step_w * 9.0), 401) - 0.5) * 26.0
     forest_col = (
         tex_forest * 0.48
         + np.array([72.0, 102.0, 48.0], dtype=np.float32) * 0.52
         + f_dapple[..., None] * np.array([0.7, 0.9, 0.45], dtype=np.float32)
     )
     forest_col = np.clip(forest_col, 0, 255)
-    if z <= 5:
+    if z <= 6:
         _, _, _, _, fw_nw, _, _ = sample_lut_weights(wx - max(6.0, px_step_w * 2.2), wy - max(6.0, px_step_w * 2.2))
         edge_sh = np.clip((fw_nw - forest_w) * 1.6, 0.0, 0.36)[..., None]
         forest_col = forest_col * (1.0 - edge_sh * 0.48)
@@ -336,8 +336,8 @@ def render_tile(args):
         h_dx = ((e_e - e_w) * 1.2 + (m_e - m_w) * 0.70 + (ridge_h(wx + eps, wy) - ridge_h(wx - eps, wy)) * (0.35 + 0.65 * mtn_w)) / (2.0 * eps)
         h_dy = ((e_s - e_n) * 1.2 + (m_s - m_n) * 0.70 + (ridge_h(wx, wy + eps) - ridge_h(wx, wy - eps)) * (0.35 + 0.65 * mtn_w)) / (2.0 * eps)
 
-        # Crisp NW (315 deg) sunlight -> rich cartographic physical relief shading!
-        slope_gain = 260.0 if z <= 3 else (150.0 if z <= 5 else 68.0)
+        # Crisp NW (315 deg) sunlight -> rich cartographic physical relief shading (matched across z=5..6 for 0.00 seam!)
+        slope_gain = 260.0 if z <= 3 else (150.0 if z <= 6 else (112.0 if z == 7 else 88.0))
         shade = np.clip((-h_dx * 0.707 - h_dy * 0.707) * slope_gain, -0.78, 0.78)
         # Base warm alpine granite stone (midtone ~142, never chalk white!)
         stone_base = tex_mtn * 0.42 + np.array([148.0, 138.0, 122.0], dtype=np.float32) * 0.58
@@ -351,7 +351,7 @@ def render_tile(args):
             + np.array([235.0, 232.0, 224.0], dtype=np.float32) * (crest_tint * 0.45)
         )
         mtn_col = np.clip(mtn_col, 0, 255)
-        mtn_strength = 0.95 if z <= 5 else 0.78
+        mtn_strength = 0.95 if z <= 6 else 0.86
         ma = (rock_mask * mtn_strength)[..., None]
         rgb = rgb * (1.0 - ma) + mtn_col * ma
 

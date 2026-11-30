@@ -1056,6 +1056,7 @@ pub fn apply_world_action(
                 "unequip_body_gear" => return super::body_gear_craft::apply_unequip_body_gear(delta, clock, &aid, param),
                 "write_martial_manual" => return super::martial_art_and_manuals::apply_write_martial_manual(doc, delta, clock, &aid, param),
                 "study_martial_manual" => return super::martial_art_and_manuals::apply_study_martial_manual(delta, clock, &aid, param),
+                "inspect_tracks" => return super::tread_paths::apply_inspect_tracks(doc, delta, clock, &aid, node),
                 _ => {}
             }
             if let Some(res) = super::living_sim_and_farm::try_apply_living_sim_farm_action(

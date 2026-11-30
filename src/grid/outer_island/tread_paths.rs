@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::clock_and_lang::SolarClockSnapshot;
+use super::movement::push_breath;
 use super::types::{IslandWorldDelta, SpatialNodeDef, WorldStaticDoc};
 
 pub const TREAD_FOOT_STEP: u16 = 2;
@@ -178,10 +180,398 @@ pub fn build_tread_traces_json(doc: &WorldStaticDoc, delta: &IslandWorldDelta) -
     out
 }
 
+/// 輸出全島即時實體車船（11 具陸路篷車／海駁）供 5m 地圖活體渲染與候乘檢視（嚴守零玩家個資外洩）。
+pub fn build_live_transit_vehicles_json(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+) -> Vec<Value> {
+    let mut out = Vec::with_capacity(delta.transit_vehicles.len());
+    for v in &delta.transit_vehicles {
+        let rlen = v.route_nodes.len();
+        if rlen == 0 {
+            continue;
+        }
+        let cur_idx = v.route_idx.min(rlen - 1);
+        let cur_nid = &v.route_nodes[cur_idx];
+        let Some(cur_nd) = doc.nodes.get(cur_nid) else {
+            continue;
+        };
+        let next_idx = if rlen <= 1 {
+            cur_idx
+        } else if v.forward {
+            if cur_idx + 1 < rlen {
+                cur_idx + 1
+            } else {
+                cur_idx.saturating_sub(1)
+            }
+        } else if cur_idx > 0 {
+            cur_idx - 1
+        } else {
+            (cur_idx + 1).min(rlen - 1)
+        };
+        let next_nid = &v.route_nodes[next_idx];
+        let next_nd = doc.nodes.get(next_nid).unwrap_or(cur_nd);
+        let dest_nid = if v.forward {
+            v.route_nodes.last().map_or(cur_nid.as_str(), String::as_str)
+        } else {
+            v.route_nodes.first().map_or(cur_nid.as_str(), String::as_str)
+        };
+        let dest_name = doc
+            .nodes
+            .get(dest_nid)
+            .map_or("終點", |n| n.name.split('・').next().unwrap_or(&n.name));
+
+        let mut cargo_counts: BTreeMap<&str, u32> = BTreeMap::new();
+        for c in &v.cargo_hold {
+            if c.count > 0 {
+                *cargo_counts.entry(c.name_zh.as_str()).or_insert(0) += c.count;
+            }
+        }
+        let cargo_summary: String = cargo_counts
+            .into_iter()
+            .take(2)
+            .map(|(nm, cnt)| format!("{nm}×{cnt}"))
+            .collect::<Vec<_>>()
+            .join("、");
+
+        let route_blocked = v.mode == "carriage"
+            && super::live_land::is_bridge_washed_out(delta, next_nd.cell_id);
+
+        out.push(json!({
+            "vehicle_id": v.vehicle_id,
+            "line_id": v.line_id,
+            "name_zh": v.name_zh,
+            "mode": v.mode,
+            "fare_copper": v.fare_copper,
+            "node_id": cur_nd.id,
+            "node_name": cur_nd.name,
+            "pos": [
+                (cur_nd.pos[0] * 100.0).round() / 100.0,
+                (cur_nd.pos[1] * 100.0).round() / 100.0
+            ],
+            "next_node_id": next_nd.id,
+            "next_node_name": next_nd.name,
+            "next_pos": [
+                (next_nd.pos[0] * 100.0).round() / 100.0,
+                (next_nd.pos[1] * 100.0).round() / 100.0
+            ],
+            "dest_name": dest_name,
+            "cargo_crates": v.cargo_hold.len(),
+            "cargo_summary": cargo_summary,
+            "passenger_count": v.passengers.len(),
+            "route_blocked": route_blocked,
+        }));
+    }
+    out
+}
+
+/// 依真實 `tread_heat` 與即時車馬動向，回傳單一野外出口之 `(熱度, 體感踏痕提示)`。
+pub fn build_exit_tread_cue(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    from_id: &str,
+    to_id: &str,
+) -> (u16, Option<String>) {
+    if !is_wild_tread_segment(doc, from_id, to_id) {
+        return (0, None);
+    }
+    let key = canonical_tread_edge_key(from_id, to_id);
+    let heat = delta.tread_heat.get(&key).copied().unwrap_or(0);
+    let carriage_nearby = delta.transit_vehicles.iter().any(|v| {
+        if v.mode != "carriage" {
+            return false;
+        }
+        v.route_nodes
+            .get(v.route_idx)
+            .is_some_and(|nid| nid == to_id || nid == from_id)
+            && v.route_nodes.iter().any(|nid| nid == to_id)
+    });
+    let cue = if carriage_nearby && heat >= 60 {
+        Some("草地壓出新鮮雙輪車轍・隱約聽見前方車軸轆轆".to_string())
+    } else if heat >= 160 {
+        Some("重篷車反覆壓出清晰雙轍・地面微露泥痕".to_string())
+    } else if heat >= 60 {
+        Some("草葉倒伏踏出熟徑・往來腳印仍新".to_string())
+    } else if heat >= TREAD_VISIBLE_MIN {
+        Some("露草微折・留有一串淺淺行跡".to_string())
+    } else {
+        doc.nodes.get(to_id).and_then(|dst| {
+            matches!(dst.kind.as_str(), "wild" | "road")
+                .then(|| "荒草齊膝・未見近期人車踏痕".to_string())
+        })
+    };
+    (heat, cue)
+}
+
+fn is_trackable_outdoor_node(doc: &WorldStaticDoc, node: &SpatialNodeDef) -> bool {
+    if node.indoor || node.dungeon || is_major_town_paved_interior(node) {
+        return false;
+    }
+    matches!(
+        node.kind.as_str(),
+        "wild"
+            | "road"
+            | "gate"
+            | "village_gate"
+            | "campfire_nook"
+            | "summit_outlook"
+            | "quarantine_post"
+            | "tea_shed"
+    ) && node
+        .exits
+        .iter()
+        .any(|ex| is_wild_tread_segment(doc, &node.id, &ex.to))
+}
+
+/// 於野外／城門／村口附加真實地面踏痕檢視物件（`obj:ground_tracks`），提供「蹲身辨跡」實地追蹤行動。
+pub fn append_tread_track_scene_objects<F>(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    node: &SpatialNodeDef,
+    objects: &mut Vec<Value>,
+    push_audit: &mut F,
+) where
+    F: FnMut(&str, &str, &str, &str, &str, &str),
+{
+    if !is_trackable_outdoor_node(doc, node) {
+        return;
+    }
+    let mut max_heat: u16 = 0;
+    let mut trodden_exits = 0usize;
+    for ex in &node.exits {
+        if is_wild_tread_segment(doc, &node.id, &ex.to) {
+            let h = delta
+                .tread_heat
+                .get(&canonical_tread_edge_key(&node.id, &ex.to))
+                .copied()
+                .unwrap_or(0);
+            if h >= TREAD_VISIBLE_MIN {
+                trodden_exits += 1;
+            }
+            if h > max_heat {
+                max_heat = h;
+            }
+        }
+    }
+    let (name, cue, desc) = if max_heat >= 160 {
+        (
+            "地面深雙轍與草徑足跡",
+            format!("有 {trodden_exits} 處方向留有明顯車馬與行人踏痕"),
+            "泥地與草坡間留著重篷車輪輾過的雙道壓痕與雜沓腳印，俯身細看可辨車隊與行人去向。",
+        )
+    } else if max_heat >= TREAD_VISIBLE_MIN {
+        (
+            "草間新舊行跡",
+            format!("有 {trodden_exits} 處方向草葉倒伏、留有近期足跡"),
+            "野草順著行進方向微微伏倒，泥面上散落著深淺不一的鞋印與蹄印，可蹲身判讀動靜。",
+        )
+    } else {
+        (
+            "齊膝荒草與露土坡面",
+            "四周近期罕見人車踏痕・可細察周邊動靜".to_string(),
+            "眼前是未經踩踏的原始草坡與林緣，蹲身查驗泥面與風向，仍能辨出近鄰一帶有無人馬或營寨異動。",
+        )
+    };
+    objects.push(json!({
+        "object_id": "obj:ground_tracks",
+        "name": name,
+        "cue": cue,
+        "desc": desc,
+        "direct_action": Value::Null,
+        "options": [{
+            "id": "inspect_tracks",
+            "param": "",
+            "label": "蹲身辨跡（察看足跡、車馬與鄰近動靜）",
+            "sub": "依真實踏痕與在途車馬判讀去向",
+        }],
+    }));
+    push_audit(
+        "inspect_tracks",
+        "",
+        "蹲身辨跡",
+        "判讀足跡車轍與周邊動靜",
+        "object",
+        "obj:ground_tracks",
+    );
+}
+
+/// 實地「蹲身辨跡」行動：嚴格依據真實 `tread_heat`、即時陸路篷車、鄰格 NPC、遺落物與營寨實況回報情報。
+pub fn apply_inspect_tracks(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    clock: &SolarClockSnapshot,
+    aid: &str,
+    node: &SpatialNodeDef,
+) -> Result<String, String> {
+    if !is_trackable_outdoor_node(doc, node) {
+        return Err("此處是鋪設石板或室內空間，地面看不出野外泥土足跡與車轍。".to_string());
+    }
+    let cur_fatigue = delta.actors.get(aid).map_or(0, |a| a.fatigue);
+    if cur_fatigue >= 96 {
+        return Err("你已精疲力竭、眼前發花，無力蹲身細辨地面痕跡，請先歇口氣。".to_string());
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+
+    // 1. 逐一檢視各相連野外出口的真實踏痕熱度
+    let mut exit_tracks: Vec<(u16, String, String)> = Vec::new();
+    for ex in &node.exits {
+        if !is_wild_tread_segment(doc, &node.id, &ex.to) {
+            continue;
+        }
+        let h = delta
+            .tread_heat
+            .get(&canonical_tread_edge_key(&node.id, &ex.to))
+            .copied()
+            .unwrap_or(0);
+        exit_tracks.push((h, ex.dir.clone(), ex.to_name.clone()));
+    }
+    exit_tracks.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let active_tracks: Vec<String> = exit_tracks
+        .iter()
+        .filter(|(h, _, _)| *h >= TREAD_VISIBLE_MIN)
+        .take(3)
+        .map(|(h, dir, name)| {
+            let grade = if *h >= 160 {
+                "重車雙轍清晰"
+            } else if *h >= 60 {
+                "踩成明顯熟徑"
+            } else {
+                "留有淺淺新腳印"
+            };
+            format!("往【{name}】（{dir}）：{grade}")
+        })
+        .collect();
+    if active_tracks.is_empty() {
+        lines.push("四周野草齊膝、土面完整，近來幾乎沒有人車從這裡踩過去。".to_string());
+    } else {
+        lines.push(format!("你蹲身拂開草葉辨認地痕：{}。", active_tracks.join("；")));
+    }
+
+    // 2. 檢視 3 步內經過此處路線之真實陸路篷車
+    let mut near_carts: Vec<String> = Vec::new();
+    for v in &delta.transit_vehicles {
+        if v.mode != "carriage" {
+            continue;
+        }
+        let Some(my_idx) = v
+            .route_nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, rn)| rn.as_str() == node.id)
+            .min_by_key(|(i, _)| v.route_idx.abs_diff(*i))
+            .map(|(i, _)| i)
+        else {
+            continue;
+        };
+        let dist = v.route_idx.abs_diff(my_idx);
+        if dist <= 3 {
+            let dest_nid = if v.forward {
+                v.route_nodes.last().map_or("", String::as_str)
+            } else {
+                v.route_nodes.first().map_or("", String::as_str)
+            };
+            let dest_nm = doc
+                .nodes
+                .get(dest_nid)
+                .map_or("終點", |n| n.name.split('・').next().unwrap_or(&n.name));
+            let cargo_note = if v.cargo_hold.is_empty() {
+                "車斗較輕"
+            } else {
+                "輪轍吃土極深、似滿載貨箱"
+            };
+            if dist == 0 {
+                near_carts.push(format!(
+                    "【{}】此刻正好停在眼前，正準備開往{}（{}）",
+                    v.name_zh, dest_nm, cargo_note
+                ));
+            } else {
+                near_carts.push(format!(
+                    "【{}】距此僅 {} 步，正朝{}方向駛動（{}）",
+                    v.name_zh, dist, dest_nm, cargo_note
+                ));
+            }
+        }
+    }
+    if !near_carts.is_empty() {
+        lines.push(format!("貼耳細聽地脈震動：{}。", near_carts.join("；")));
+    }
+
+    // 3. 鄰格真實居民行蹤（僅限非玩家 NPC，嚴守不洩漏真人位置）＋ 遺落物資 ＋ 營寨異動
+    let mut adjacent_clues: Vec<String> = Vec::new();
+    for ex in &node.exits {
+        let Some(dst) = doc.nodes.get(&ex.to) else {
+            continue;
+        };
+        if dst.indoor || dst.dungeon {
+            continue;
+        }
+        let npc_cnt = delta
+            .node_occupants
+            .get(&dst.id)
+            .map(|occ| {
+                occ.iter()
+                    .filter(|oid| {
+                        delta.actors.get(*oid).is_some_and(|a| {
+                            a.alive && a.setup_done && a.controller_id.is_none() && a.node_id == dst.id
+                        })
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        if npc_cnt > 0 && adjacent_clues.len() < 2 {
+            adjacent_clues.push(format!(
+                "往【{}】方向似有 {} 名行旅剛走過，草梢猶在輕晃",
+                dst.name, npc_cnt
+            ));
+        }
+        if delta
+            .dropped_loot_by_node
+            .get(&dst.id)
+            .is_some_and(|bags| !bags.is_empty())
+            && adjacent_clues.len() < 3
+        {
+            adjacent_clues.push(format!("【{}】路畔似有翻落或遺留物資的拖痕", dst.name));
+        }
+        if let Some(band) = delta.live_wilds.bands.get(&dst.cell_id)
+            && band.headcount > 0
+            && clock.game_days >= band.suppressed_until_day
+            && adjacent_clues.len() < 3
+        {
+            adjacent_clues.push(format!(
+                "朝【{}】地界延伸著凌亂獸皮靴印，似是{}斥候出沒之跡",
+                dst.name, band.band_name_zh
+            ));
+        }
+        if let Some(sq) = delta.live_wilds.squatters_by_node.get(&dst.id)
+            && adjacent_clues.len() < 3
+        {
+            adjacent_clues.push(format!(
+                "【{}】破屋一帶留有柴煙餘味與生人踩痕（似有{}盤踞）",
+                dst.name, sq.foe_name_zh
+            ));
+        }
+    }
+    if !adjacent_clues.is_empty() {
+        lines.push(format!("周邊餘跡：{}。", adjacent_clues.join("；")));
+    }
+
+    let report = lines.join(" ");
+    if let Some(actor) = delta.actors.get_mut(aid) {
+        actor.fatigue = actor.fatigue.saturating_add(2).min(100);
+        push_breath(actor, report.clone());
+        actor.mark_mutated();
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::outer_island::clock_and_lang::current_solar_clock;
     use crate::grid::outer_island::engine::load_static_world_doc;
+    use crate::grid::outer_island::transit_and_cargo::ensure_transit_vehicles_initialized;
     use crate::grid::outer_island::types::IslandWorldDelta;
 
     #[test]
@@ -241,5 +631,61 @@ mod tests {
         }
         assert!(delta.tread_heat.is_empty(), "abandoned wild trail must regrow and vanish");
         assert!(build_tread_traces_json(&doc, &delta).is_empty());
+    }
+
+    #[test]
+    fn live_vehicles_and_track_inspection_reflect_real_world_state() {
+        let doc = load_static_world_doc();
+        let mut delta = IslandWorldDelta::default();
+        ensure_transit_vehicles_initialized(&doc, &mut delta);
+
+        // 1. 應完整輸出所有實體車船且附有座標與下一站方向（零玩家個資）
+        let vehicles = build_live_transit_vehicles_json(&doc, &delta);
+        assert!(!vehicles.is_empty(), "should serialize initialized live vehicles");
+        assert_eq!(vehicles.len(), delta.transit_vehicles.len());
+        assert!(vehicles.iter().any(|v| v["mode"] == "carriage"));
+        assert!(vehicles.iter().any(|v| v["mode"] == "barge"));
+        for v in &vehicles {
+            assert!(v["pos"].as_array().is_some_and(|a| a.len() == 2));
+            assert!(v["next_pos"].as_array().is_some_and(|a| a.len() == 2));
+            assert!(v.get("passengers").is_none(), "must not expose passenger IDs");
+        }
+
+        // 2. 野外出口踏痕體感隨熱度真實演化（未踩 -> 淺跡 -> 熟徑 -> 重轍）
+        let road_node = doc
+            .nodes
+            .values()
+            .find(|n| {
+                is_trackable_outdoor_node(&doc, n)
+                    && n.exits.iter().any(|e| is_wild_tread_segment(&doc, &n.id, &e.to))
+            })
+            .expect("trackable outdoor node");
+        let wild_exit = road_node
+            .exits
+            .iter()
+            .find(|e| is_wild_tread_segment(&doc, &road_node.id, &e.to))
+            .expect("wild exit");
+
+        let (h0, cue0) = build_exit_tread_cue(&doc, &delta, &road_node.id, &wild_exit.to);
+        assert_eq!(h0, 0);
+        assert!(cue0.as_deref().is_none_or(|s| s.contains("未見近期人車踏痕")));
+
+        record_tread_pass(&doc, &mut delta, &road_node.id, &wild_exit.to, 200);
+        let (h1, cue1) = build_exit_tread_cue(&doc, &delta, &road_node.id, &wild_exit.to);
+        assert_eq!(h1, 200);
+        assert!(
+            cue1.as_deref().is_some_and(|s| s.contains("雙轍") || s.contains("車轍")),
+            "heavy tread must report cart ruts, got: {:?}",
+            cue1
+        );
+
+        // 3. 實地「蹲身辨跡」回報剛壓出的真實方向與熱度
+        let clock = current_solar_clock();
+        let report = apply_inspect_tracks(&doc, &mut delta, &clock, "nonexistent_probe", road_node)
+            .expect("inspect_tracks should succeed on outdoor trackable node");
+        assert!(
+            report.contains(&wild_exit.to_name) && report.contains("重車雙轍"),
+            "inspect_tracks must truthfully describe the trodden exit, got: {report}"
+        );
     }
 }

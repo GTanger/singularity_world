@@ -987,6 +987,13 @@ pub fn build_scene_presence_sockets(
         &mut objects,
         &mut push_audit,
     );
+    super::tread_paths::append_tread_track_scene_objects(
+        doc,
+        delta,
+        node,
+        &mut objects,
+        &mut push_audit,
+    );
 
     (objects, body_cues, audit_actions)
 }

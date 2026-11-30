@@ -1361,9 +1361,17 @@
       if (ex.milestone_zh) {
         label += '〔' + ex.milestone_zh + '〕';
       }
+      var treadTag = '';
+      if (ex.tread_heat >= 160) {
+        treadTag = ' <small style="opacity:0.78;font-size:0.74em;">雙轍</small>';
+      } else if (ex.tread_heat >= 60) {
+        treadTag = ' <small style="opacity:0.74;font-size:0.74em;">熟徑</small>';
+      } else if (ex.tread_heat >= 14) {
+        treadTag = ' <small style="opacity:0.70;font-size:0.74em;">新跡</small>';
+      }
       var cls = ex.kind === 'secret' ? 'oi-exit-pill secret' : 'oi-exit-pill';
       return '<button type="button" class="' + cls + '" data-move-to="' + esc(ex.to) + '" title="' + esc(ex.ambient_cue || ex.to_name) + '">' +
-        esc(label) +
+        esc(label) + treadTag +
         '</button>';
     }).join(''));
   }
@@ -1551,6 +1559,38 @@
       }
       titleEl.textContent = curProp.label || '路邊物件';
       var kindTag = curProp.kindLabel || '地標物件';
+      if (curProp.vehicle) {
+        var veh = curProp.vehicle;
+        var signboards = (view.scene && view.scene.transit_signboards) || [];
+        var matchedSb = null;
+        for (var sbi = 0; sbi < signboards.length; sbi++) {
+          if (signboards[sbi] && signboards[sbi].line_id === veh.line_id) {
+            matchedSb = signboards[sbi];
+            break;
+          }
+        }
+        var boardHtml = '';
+        if (!view.transit && !view.skirmish && matchedSb) {
+          boardHtml =
+            '<div style="margin-top:10px;">' +
+            '<button type="button" class="oi-deed-btn" data-sheet-act="board_transit" data-sheet-param="' + esc(veh.line_id) + '">' +
+            '<strong>' + (matchedSb.at_node_now ? '立即登乘【' + esc(veh.name_zh) + '】' : '候乘／招手攔搭此班線') + ' · ' + esc(veh.fare_copper || 2) + ' 枚銅幣</strong>' +
+            '<small>' + esc(matchedSb.status_zh || ('往' + (veh.dest_name || '終點') + '方向')) + '</small>' +
+            '</button></div>';
+        }
+        bodyEl.innerHTML =
+          '<div class="oi-kv-list">' +
+          '<div class="oi-kv-card">' +
+          '<div style="font-size:0.82rem;color:var(--ink-sub);margin-bottom:6px;">' + esc(kindTag) + '</div>' +
+          '<div style="line-height:1.7;color:var(--ink-main);">' +
+          '<div><b>目前位置：</b>' + esc(veh.node_name || '途中') + '</div>' +
+          '<div><b>前行方向：</b>往' + esc(veh.dest_name || '終點') + (veh.next_node_name ? '（下一站：' + esc(veh.next_node_name) + '）' : '') + '</div>' +
+          '<div><b>裝載貨箱：</b>' + (veh.cargo_crates > 0 ? esc(veh.cargo_crates + ' 箱' + (veh.cargo_summary ? '・' + veh.cargo_summary : '')) : '空艙待載') + '</div>' +
+          '<div><b>在乘人數：</b>' + esc(veh.passenger_count || 0) + ' 位 ｜ <b>票價：</b>' + esc(veh.fare_copper || 2) + ' 枚銅幣</div>' +
+          (veh.route_blocked ? '<div style="margin-top:6px;color:var(--danger-ink);">前方河谷木橋沖毀，車隊暫時受阻</div>' : '') +
+          '</div>' + boardHtml + '</div></div>';
+        return;
+      }
       var descTxt = curProp.liveObjectCue || curProp.desc || '風化已久的石刻地標靜靜立在路畔。';
       bodyEl.innerHTML =
         '<div class="oi-kv-list">' +
