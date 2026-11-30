@@ -11,7 +11,13 @@
     themeOverride: null, // null = follow server clock, 'day' | 'night'
     selectedRace: '人類',
     selectedOrigin: 'smith_apprentice',
-    activeSheet: null, // 'talk' | 'self' | 'bag' | 'recap' | null
+    activeSheet: null, // 'here' | 'talk' | 'object' | 'world_prop' | 'self' | 'bag' | 'recap' | 'scroll' | null
+    hereTab: 'people', // 'people' | 'objects' | 'doors'
+    subtitleExpanded: false,
+    priorityOverride: null, // 'skirmish' | 'transit' | 'waiting_transit' | 'overland_walk' | null
+    nodeArrivedAt: 0,
+    happeningArchive: [], // [{ key, speaker, text, nodeName }]
+    spaceMode: 'outdoor_5m', // 'outdoor_5m' | 'indoor'
     talkNpc: null,
     talkHistory: {}, // npcId -> [{ kind: 'npc'|'me'|'overheard', text }]
     mapOpen: false,
@@ -339,8 +345,7 @@
           document.body.classList.add('oi-sky-glide');
         });
       });
-      renderDesktopMiniMap();
-      if (appState.mapOpen) renderFullscreenMap();
+      renderMapStage();
     } else if (prevDark === null) {
       requestAnimationFrame(function () {
         document.body.classList.add('oi-sky-glide');
@@ -702,8 +707,7 @@
         refreshMapData(false);
       }
     }
-    renderDesktopMiniMap();
-    if (appState.mapOpen) renderFullscreenMap();
+    renderMapStage();
   }
 
   function syncWalkStateFromMap(m, centerCamera) {
@@ -831,8 +835,7 @@
         wa.active = false;
       }
 
-      renderDesktopMiniMap();
-      if (appState.mapOpen) renderFullscreenMap();
+      renderMapStage();
     } else if (wa.segIdx + 1 >= wa.fullPath.length && wa.srvDone) {
       if (wa.pendingIndoor) {
         sub.in_indoor = !!wa.pendingIndoor.in_indoor;
@@ -842,8 +845,7 @@
       }
       sub.render_waypoints = [];
       wa.active = false;
-      renderDesktopMiniMap();
-      if (appState.mapOpen) renderFullscreenMap();
+      renderMapStage();
     }
 
     if (!wa.srvDone && !wa.inFlight && !wa.planInFlight && now - wa.lastSyncTs >= 220) {
@@ -938,21 +940,13 @@
       showToast('你正坐在車船座艙內，請先示意靠站下車再步行。');
       return;
     }
-    if (appState.mobileMapCollapsed) {
-      appState.mobileMapCollapsed = false;
-      renderDesktopMiniMap();
+    if (!outdoorMap5m) {
+      renderMapStage();
     }
-    if (appState.asideMode === 'island') {
-      appState.asideMode = 'local';
-      renderDesktopMiniMap();
-    }
-    var eng = modalMap5m || miniMap5m;
-    if (!eng) {
-      renderDesktopMiniMap();
-      eng = miniMap5m;
-    }
+    var eng = outdoorMap5m;
     var wres = eng && eng.walkToExit ? eng.walkToExit(targetNid, false) : null;
     if (wres && wres.ok) {
+      if (appState.activeSheet === 'here' && window.innerWidth < 960) closeSheet();
       if (wres.kind === 'far_road' && wres.distM >= 500) {
         showToast('已朝【' + wres.label + '】方向靠雙腳徒步前行（實距 ' + (wres.distM / 1000).toFixed(1) + ' 公里，跨城建議至站牌候乘馬車／帆駁）。');
       } else if (wres.kind === 'door' && wres.distM >= 12) {
@@ -967,6 +961,18 @@
       return;
     }
     showToast('請在地圖上點選路線或使用 WASD 靠雙腳前行。');
+  }
+
+  function walkToIndoorExit(targetNid) {
+    if (!targetNid) return;
+    if (indoorMap1m && indoorMap1m.walkToExit) {
+      var ires = indoorMap1m.walkToExit(targetNid, false);
+      if (ires && ires.ok) {
+        if (appState.activeSheet === 'here' && window.innerWidth < 960) closeSheet();
+        return;
+      }
+    }
+    moveNodeTo(targetNid);
   }
 
   function startGridWalk(opts) {
@@ -987,10 +993,7 @@
       if (window.Island5mEngine && window.Island5mEngine.setTreadTraces && m.substrate && Array.isArray(m.substrate.tread_traces)) {
         window.Island5mEngine.setTreadTraces(m.substrate.tread_traces);
       }
-      renderDesktopMiniMap();
-      if (appState.mapOpen) {
-        renderFullscreenMap();
-      }
+      renderMapStage();
     }).catch(function () {
       appState.terrainRefreshInFlight = false;
     });
@@ -1012,6 +1015,8 @@
     var nextNid = view && view.scene && view.scene.node_id;
     if (nextNid && nextNid !== prevNid) {
       appState.lastNodeId = nextNid;
+      appState.nodeArrivedAt = Date.now();
+      appState.subtitleExpanded = false;
       appState.crowdExpanded = false;
     }
     if (view && view.sync) {
@@ -1041,14 +1046,11 @@
 
     renderTopbar(view);
     renderSceneStage(view);
-    renderDesktopMiniMap();
-    renderPresenceDoors(view);
-    renderExitsStrip(view);
-    if (appState.mapOpen) {
-      renderFullscreenMap();
-    }
-    if (!isBackgroundSync && appState.activeSheet && appState.activeSheet !== 'talk') {
-      renderActiveSheet();
+    renderMapStage();
+    if (appState.activeSheet && appState.activeSheet !== 'talk') {
+      if (!isBackgroundSync || appState.activeSheet === 'here') {
+        renderActiveSheet();
+      }
     }
   }
 
@@ -1081,128 +1083,68 @@
     return sector + ' › ' + cleanCt;
   }
 
-  function renderSceneStage(view) {
+  function buildLeadHtml(view) {
+    if (!view || !view.scene || view.skirmish || view.transit || view.overland_walk) return '';
     var sc = view.scene || {};
     var p = view.player || {};
-    var crumbEl = byId('oi-region-crumb');
-    if (crumbEl) {
-      var crumb = deriveRegionBreadcrumb(sc);
-      if (crumb) {
-        crumbEl.hidden = false;
-        setTextIfChanged(crumbEl, crumb);
-      } else {
-        crumbEl.hidden = true;
-      }
+    var bag = p.backpack || [];
+    var hasCrate = bag.some(function (i) { return i.slug === 'dock_cargo_crate' && i.count > 0; });
+    var hasVoucher = bag.some(function (i) { return i.is_voucher && i.count > 0; });
+    var hasRubbing = bag.some(function (i) { return i.slug === 'stele_rubbing' && i.count > 0; });
+    var hc = p.hunt_clue || {};
+    if (hasCrate) {
+      return '<strong>肩頭貨箱</strong>：正扛著港務貨箱，送至指定鋪倉即可交差領取工錢。';
     }
-    setTextIfChanged(byId('oi-scene-title'), sc.name || '');
-
-    var cuesEl = byId('oi-body-cues');
-    var cues = p.body_cues || [];
-    if (cues.length > 0 && !view.skirmish && !view.transit && !view.overland_walk) {
-      cuesEl.hidden = false;
-      setHtmlIfChanged(
-        cuesEl,
-        cues.map(function (c) {
-          var rowCls = 'oi-body-cue-row' + (c.kind === 'wound' ? ' is-wound' : '');
-          var btnHtml = c.action
-            ? ('<button type="button" class="oi-body-cue-btn" data-act="' + esc(c.action.id) + '" data-param="' + esc(c.action.param || '') + '">' + esc(c.action.label) + '</button>')
-            : '';
-          return '<div class="' + rowCls + '"><span>' + esc(c.text) + '</span>' + btnHtml + '</div>';
-        }).join('')
-      );
-    } else {
-      cuesEl.hidden = true;
-      setHtmlIfChanged(cuesEl, '');
+    if (hc.active && hc.next_hint) {
+      return '<strong>荒野追獵</strong>：' + esc(hc.beast_title || '') + '【' + esc(hc.beast_name || '') + '】— ' + esc(hc.next_hint);
     }
+    if (hasVoucher && (p.inn_nights_left || 0) <= 0 && String(sc.node_id || '').indexOf('oi:white_gull_harbor:') === 0 && sc.node_id !== 'oi:white_gull_harbor:tavern' && sc.node_id !== 'oi:white_gull_harbor:rusty_anchor_tavern') {
+      return '<strong>隨身憑據</strong>：懷中收著【鏽錨酒館抵宿券】，自港務棧橋向南過臨津石拱橋即可到酒館兌宿。';
+    }
+    if (hasRubbing) {
+      return '<strong>古碑拓片</strong>：背囊藏著石碑拓片，可向城鎮掌櫃、旅人或長者開口出示打探來歷。';
+    }
+    if (sc.town_lead && sc.town_lead.text) {
+      return '<strong>' + esc(sc.town_lead.tag || '鎮上缺口') + '</strong>：' + esc(sc.town_lead.text);
+    }
+    return '';
+  }
 
-    setTextIfChanged(byId('oi-scene-desc'), sc.desc || '');
-
-    // 隨身記掛／在途真實線索（僅在持有憑據、扛貨、追獵巨獸或拓片時顯露單行溫和提醒，絕不生硬彈任務清單）
-    var leadEl = byId('oi-lead-ribbon');
-    if (leadEl) {
-      var leadHtml = '';
-      if (!view.skirmish && !view.transit && !view.overland_walk) {
-        var bag = p.backpack || [];
-        var hasCrate = bag.some(function (i) { return i.slug === 'dock_cargo_crate' && i.count > 0; });
-        var hasVoucher = bag.some(function (i) { return i.is_voucher && i.count > 0; });
-        var hasRubbing = bag.some(function (i) { return i.slug === 'stele_rubbing' && i.count > 0; });
-        var hc = p.hunt_clue || {};
-        if (hasCrate) {
-          leadHtml = '<strong>肩頭貨箱</strong>：正扛著港務貨箱，送至指定鋪倉即可交差領取工錢。';
-        } else if (hc.active && hc.next_hint) {
-          leadHtml = '<strong>荒野追獵</strong>：' + esc(hc.beast_title || '') + '【' + esc(hc.beast_name || '') + '】— ' + esc(hc.next_hint);
-        } else if (hasVoucher && (p.inn_nights_left || 0) <= 0 && String(sc.node_id || '').indexOf('oi:white_gull_harbor:') === 0 && sc.node_id !== 'oi:white_gull_harbor:tavern') {
-          leadHtml = '<strong>隨身憑據</strong>：懷中收著【鏽錨酒館抵宿券】，自港務棧橋向南過臨津石拱橋即可到酒館兌宿。';
-        } else if (hasRubbing) {
-          leadHtml = '<strong>古碑拓片</strong>：背囊藏著石碑拓片，可向城鎮掌櫃、旅人或長者開口出示打探來歷。';
-        } else if (sc.town_lead && sc.town_lead.text) {
-          leadHtml = '<strong>' + esc(sc.town_lead.tag || '鎮上缺口') + '</strong>：' + esc(sc.town_lead.text);
+  function archiveHappenings(sc) {
+    var haps = (sc && sc.happenings) || [];
+    if (!haps.length) return;
+    for (var i = 0; i < haps.length; i++) {
+      var hp = haps[i];
+      if (!hp || !hp.text) continue;
+      var k = (hp.speaker || '') + '|' + String(hp.text).slice(0, 48);
+      var exists = appState.happeningArchive.some(function (x) { return x.key === k; });
+      if (!exists) {
+        appState.happeningArchive.push({
+          key: k,
+          speaker: hp.speaker || '眼前動靜',
+          text: hp.text,
+          nodeName: sc.name || ''
+        });
+        if (appState.happeningArchive.length > 24) {
+          appState.happeningArchive.shift();
         }
       }
-      if (leadHtml) {
-        leadEl.hidden = false;
-        setHtmlIfChanged(leadEl, leadHtml);
-      } else {
-        leadEl.hidden = true;
-        setHtmlIfChanged(leadEl, '');
-      }
     }
+  }
 
-    // 離線期間自主經歷回顧（去數值化敘事，上線即見）
-    var recapEl = byId('oi-offline-recap');
-    if (recapEl) {
-      var offInfo = p.offline || {};
-      var offDiary = offInfo.diary || [];
-      if (offInfo.unread_recap && offDiary.length > 0 && !view.skirmish && !view.transit) {
-        recapEl.hidden = false;
-        setHtmlIfChanged(
-          recapEl,
-          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
-          '<strong style="font-size:0.9rem;color:var(--accent-jade);">你暫離期間的經歷回顧（' + esc(offInfo.current_label || '') + '）</strong>' +
-          '<button type="button" class="oi-happening-btn" data-act="dismiss_offline_recap" data-param="">收妥見聞</button>' +
-          '</div>' +
-          offDiary.slice(-3).map(function (ln) {
-            return '<div style="font-size:0.88rem;line-height:1.58;color:var(--ink-main);margin-top:4px;">' + esc(ln) + '</div>';
-          }).join('')
-        );
-      } else {
-        recapEl.hidden = true;
-        setHtmlIfChanged(recapEl, '');
-      }
-    }
+  function shortBodyCueTag(c) {
+    var t = String((c && c.text) || '');
+    if (c && c.kind === 'wound') return '傷';
+    if (/飢|餓|空腹/.test(t)) return '飢';
+    if (/疲|乏|累|倦/.test(t)) return '疲';
+    if (/渴/.test(t)) return '渴';
+    if (/寒|冷/.test(t)) return '寒';
+    return '異';
+  }
 
-    // 現場活群戲與人物主動搭話（去雜亂：同時僅呈現最聚焦的 1 則眼前動靜，維持書頁呼吸感）
-    var liveStageEl = byId('oi-live-stage');
-    if (liveStageEl) {
-      var haps = sc.happenings || [];
-      if (haps.length > 0 && !view.skirmish && !view.transit && !view.overland_walk) {
-        liveStageEl.hidden = false;
-        setHtmlIfChanged(
-          liveStageEl,
-          haps.slice(0, 1).map(function (hp) {
-            var cardCls = 'oi-happening-card' + (hp.kind === 'npc_duo_tension' ? ' is-tension' : '');
-            var optsHtml = (hp.options || []).map(function (op) {
-              if (op.act === 'open_talk') {
-                return '<button type="button" class="oi-happening-btn" data-open-talk-token="' + esc(op.param || '') + '">' + esc(op.label) + '</button>';
-              }
-              return '<button type="button" class="oi-happening-btn" data-act="' + esc(op.act || '') + '" data-param="' + esc(op.param || '') + '">' + esc(op.label) + '</button>';
-            }).join('');
-            return '<article class="' + cardCls + '">' +
-              '<div class="oi-happening-head">' + esc(hp.speaker || '眼前動靜') + '</div>' +
-              '<p class="oi-happening-text">' + esc(hp.text || '') + '</p>' +
-              (optsHtml ? ('<div class="oi-happening-actions">' + optsHtml + '</div>') : '') +
-              '</article>';
-          }).join('')
-        );
-      } else {
-        liveStageEl.hidden = true;
-        setHtmlIfChanged(liveStageEl, '');
-      }
-    }
-
-    // 短兵相接或車船行進狀態卡（零回合編號、零量化進度條、零連點催行勞作）
-    var skWrap = byId('oi-skirmish-wrap');
-    if (view.skirmish) {
+  function renderPriorityCardHtml(kind, view) {
+    var p = view.player || {};
+    if (kind === 'skirmish' && view.skirmish) {
       var sk = view.skirmish;
       var allMoves = sk.moves || [];
       var mainMovesHtml = allMoves.filter(function (mv) { return mv.id !== 'skirmish_retreat'; }).map(function (mv) {
@@ -1214,159 +1156,212 @@
       var retreatHtml = retreatMv
         ? ('<div class="oi-retreat-row"><button type="button" class="oi-deed-btn" data-act="skirmish_retreat" data-param=""><strong>' + esc(retreatMv.label) + '</strong><small>' + esc(retreatMv.hint || '') + '</small></button></div>')
         : '';
-      skWrap.hidden = false;
-      setHtmlIfChanged(
-        skWrap,
-        '<div class="oi-skirmish-card">' +
+      return '<div class="oi-skirmish-card">' +
         '<h3 class="oi-skirmish-title">短兵相接：' + esc(sk.foe_name) + '</h3>' +
-        '<div style="font-size:0.9rem;color:var(--ink-sub);">掌中器物：' + esc(p.weapon && p.weapon.name) +
-        (sk.staggered ? ' ｜ 換氣對峙空檔：對方氣息浮動，正可順勢定局' : ' ｜ 短兵相接：擇定臨陣步調迎敵') + '</div>' +
+        '<div style="font-size:0.86rem;color:var(--ink-sub);">掌中器物：' + esc(p.weapon && p.weapon.name) +
+        (sk.staggered ? ' ｜ 對方氣息浮動，正可順勢定局' : ' ｜ 擇定臨陣步調迎敵') + '</div>' +
         '<div class="oi-skirmish-grid">' + mainMovesHtml + '</div>' +
         retreatHtml +
-        '</div>'
-      );
-    } else if (view.transit) {
+        '</div>';
+    }
+    if (kind === 'transit' && view.transit) {
       var tr = view.transit;
       var nextStop = tr.next_stop_name || '前方站口';
       var transitCue = tr.alight_next_stop
         ? ('已向駕手示意：抵達前方【' + esc(nextStop) + '】即停靠落腳')
         : ('車船穩步前行，正朝前方【' + esc(nextStop) + '】駛去');
-      skWrap.hidden = false;
-      setHtmlIfChanged(
-        skWrap,
-        '<div class="oi-skirmish-card">' +
+      return '<div class="oi-skirmish-card">' +
         '<h3 class="oi-skirmish-title">' + esc(tr.line_name) + '</h3>' +
-        '<div style="font-size:0.9rem;color:var(--ink-sub);">' + transitCue + '</div>' +
+        '<div style="font-size:0.86rem;color:var(--ink-sub);">' + transitCue + '</div>' +
         '<div class="oi-skirmish-grid">' +
         '<button type="button" class="oi-deed-btn" data-act="transit_alight_next"><strong>下一站停靠下車</strong><small>抵前方站口落腳</small></button>' +
         '<button type="button" class="oi-deed-btn" data-act="carriage_alight"><strong>招呼就地停靠</strong><small>當場改為步行</small></button>' +
-        '</div></div>'
-      );
-    } else if (view.waiting_transit) {
+        '</div></div>';
+    }
+    if (kind === 'waiting_transit' && view.waiting_transit) {
       var wt = view.waiting_transit;
       var wtLoc = wt.nearest_vehicle_loc || '途中';
       var wtSteps = typeof wt.stops_away === 'number' ? wt.stops_away : 1;
-      skWrap.hidden = false;
-      setHtmlIfChanged(
-        skWrap,
-        '<div class="oi-skirmish-card">' +
+      return '<div class="oi-skirmish-card">' +
         '<h3 class="oi-skirmish-title">站牌候車待乘：' + esc(wt.line_name || '班車') + '</h3>' +
-        '<div style="font-size:0.9rem;color:var(--ink-sub);">最近一班【' + esc(wt.nearest_vehicle_name || '班車') + '】現正行至【' + esc(wtLoc) + '】（距此 ' + esc(wtSteps) + ' 站）；實際進站將自動付票登乘，自行邁步離開站牌即取消候車。</div>' +
+        '<div style="font-size:0.85rem;color:var(--ink-sub);">最近一班【' + esc(wt.nearest_vehicle_name || '班車') + '】現正行至【' + esc(wtLoc) + '】（距此 ' + esc(wtSteps) + ' 站）；進站自動付票登乘，離開站牌即取消。</div>' +
         '<div class="oi-skirmish-grid">' +
-        '<button type="button" class="oi-deed-btn" data-act="cancel_waiting_transit"><strong>取消候車待乘</strong><small>離開站牌改為自行步行</small></button>' +
-        '</div></div>'
-      );
-    } else if (view.overland_walk) {
+        '<button type="button" class="oi-deed-btn" data-act="cancel_waiting_transit"><strong>取消候車待乘</strong><small>離開站牌改回步行</small></button>' +
+        '</div></div>';
+    }
+    if (kind === 'overland_walk' && view.overland_walk) {
       var ow = view.overland_walk;
       var destLabel = ow.target_cell_title || ow.target_name || '前方地界';
-      skWrap.hidden = false;
-      setHtmlIfChanged(
-        skWrap,
-        '<div class="oi-overland-bar">' +
-          '<div class="oi-overland-info">' +
-            '<div class="oi-overland-title">徒步行旅：' + (ow.dir ? ('往' + esc(ow.dir) + ' · ') : '') + esc(destLabel) + '</div>' +
-            '<div class="oi-overland-cue">' + esc(ow.pace_cue || '正沿山海路途穩步前行') + '</div>' +
-          '</div>' +
-          '<button type="button" class="oi-overland-cancel" data-act="cancel_activity">停步折返</button>' +
-        '</div>'
-      );
-    } else {
-      skWrap.hidden = true;
-      setHtmlIfChanged(skWrap, '');
+      return '<div class="oi-overland-bar">' +
+        '<div class="oi-overland-info">' +
+          '<div class="oi-overland-title">徒步行旅：' + (ow.dir ? ('往' + esc(ow.dir) + ' · ') : '') + esc(destLabel) + '</div>' +
+          '<div class="oi-overland-cue">' + esc(ow.pace_cue || '正沿山海路途穩步前行') + '</div>' +
+        '</div>' +
+        '<button type="button" class="oi-overland-cancel" data-act="cancel_activity">停步折返</button>' +
+      '</div>';
+    }
+    return '';
+  }
+
+  function renderSceneStage(view) {
+    var sc = view.scene || {};
+    var p = view.player || {};
+    archiveHappenings(sc);
+
+    // 1. 左上極薄地名膠囊＋異常體感微徽（健康無異時隱藏）
+    var isIndoorNow = !!(sc.indoor || sc.dungeon);
+    var placeTagEl = byId('oi-place-tag');
+    if (placeTagEl) {
+      placeTagEl.hidden = !isIndoorNow;
+      if (isIndoorNow) {
+        setTextIfChanged(placeTagEl, sc.dungeon ? '坑道' : '室內');
+      }
+    }
+    setTextIfChanged(byId('oi-place-name'), sc.name || '銀鷗島');
+
+    var cuePill = byId('oi-cue-pill');
+    var cues = p.body_cues || [];
+    if (cuePill) {
+      if (cues.length > 0) {
+        var tags = [];
+        for (var ci = 0; ci < cues.length; ci++) {
+          var tg = shortBodyCueTag(cues[ci]);
+          if (tags.indexOf(tg) < 0) tags.push(tg);
+        }
+        cuePill.hidden = false;
+        setTextIfChanged(cuePill, tags.join('・'));
+      } else {
+        cuePill.hidden = true;
+      }
     }
 
-    // 眼前所見之人（精簡單行名牌膠囊 ＋ 自動收束重複職稱陌生人，拒絕洗版大方塊）
-    var npcs = sc.npcs || [];
-    var overflow = sc.crowd_overflow || [];
-    var npcSec = byId('oi-presence-people');
-    function renderPersonCard(n, extraTag) {
-      var isStrangerLabel = String(n.name || '').indexOf('陌生的') === 0;
-      var shortRole = isStrangerLabel
-        ? (extraTag || '')
-        : ((n.peer && n.peer.phase_badge) ? n.peer.phase_badge : (n.role || ''));
-      var subHtml = shortRole ? ('<span class="oi-person-tag">' + esc(shortRole) + '</span>') : '';
-      return '<button type="button" class="oi-person-btn' + (isStrangerLabel ? ' is-stranger' : '') + '" data-npc-id="' + esc(n.id) + '" data-npc-name="' + esc(n.name) + '" data-npc-role="' + esc(n.race + '・' + n.role) + '" data-is-player="' + (n.is_player ? '1' : '0') + '" title="' + esc(n.cue || '') + '">' +
-        '<span class="oi-person-dot"></span>' +
-        '<span class="oi-person-top">' + esc(n.name) + '</span>' +
-        subHtml +
-        '</button>';
-    }
-    if ((npcs.length > 0 || overflow.length > 0) && !view.skirmish && !view.transit && !view.overland_walk) {
-      npcSec.hidden = false;
-      var htmlParts = [];
-      var strangerCounts = {};
-      var strangerFirst = {};
-      for (var ni = 0; ni < npcs.length; ni++) {
-        var nm = String(npcs[ni].name || '');
-        if (nm.indexOf('陌生的') === 0) {
-          strangerCounts[nm] = (strangerCounts[nm] || 0) + 1;
-          if (!strangerFirst[nm]) strangerFirst[nm] = npcs[ni];
-        } else {
-          htmlParts.push(renderPersonCard(npcs[ni], ''));
+    // 2. 底欄微徽點（此處有活群戲或隨身線索；自身有未讀離線回顧）
+    var leadHtml = buildLeadHtml(view);
+    var haps = sc.happenings || [];
+    var dotHere = byId('oi-dot-here');
+    if (dotHere) dotHere.hidden = !(haps.length > 0 || !!leadHtml);
+    var offInfo = p.offline || {};
+    var offDiary = offInfo.diary || [];
+    var dotSelf = byId('oi-dot-self');
+    if (dotSelf) dotSelf.hidden = !(offInfo.unread_recap && offDiary.length > 0);
+
+    // 3. 高優先單槽狀態卡＋次態折疊膠囊（戰鬥 ＞ 乘車 ＞ 候車 ＞ 徒步）
+    var activeStates = [];
+    if (view.skirmish) activeStates.push({ kind: 'skirmish', label: '⚔ 戰鬥中' });
+    if (view.transit) activeStates.push({ kind: 'transit', label: '🐎 乘車操作' });
+    if (view.waiting_transit) activeStates.push({ kind: 'waiting_transit', label: '🚏 候車中' });
+    if (view.overland_walk) activeStates.push({ kind: 'overland_walk', label: '🚶 徒步中' });
+
+    var priSlot = byId('oi-priority-slot');
+    var subBar = byId('oi-subtitle-bar');
+    if (activeStates.length > 0) {
+      var primary = activeStates[0];
+      if (appState.priorityOverride) {
+        var foundOv = activeStates.find(function (s) { return s.kind === appState.priorityOverride; });
+        if (foundOv) primary = foundOv;
+        else appState.priorityOverride = null;
+      }
+      var secChips = activeStates.filter(function (s) { return s.kind !== primary.kind; }).map(function (s) {
+        return '<button type="button" class="oi-priority-chip" data-priority-pick="' + esc(s.kind) + '">切換：' + esc(s.label) + '</button>';
+      }).join('');
+      var secRow = secChips ? ('<div class="oi-priority-secondary-row">' + secChips + '</div>') : '';
+      priSlot.hidden = false;
+      setHtmlIfChanged(priSlot, secRow + renderPriorityCardHtml(primary.kind, view));
+      if (subBar) {
+        subBar.hidden = true;
+        setHtmlIfChanged(subBar, '');
+      }
+      requestAnimationFrame(function () {
+        var h = priSlot && !priSlot.hidden ? (priSlot.offsetHeight + 14) : 0;
+        document.documentElement.style.setProperty('--oi-priority-h', h + 'px');
+      });
+    } else {
+      appState.priorityOverride = null;
+      if (priSlot) {
+        priSlot.hidden = true;
+        setHtmlIfChanged(priSlot, '');
+      }
+      document.documentElement.style.setProperty('--oi-priority-h', '0px');
+
+      // 4. 底緣 1 行活字幕條（現場活群戲 ＞ 初抵地塊 1 句導語 ＞ 最新 1 筆氣息）
+      if (subBar) {
+        var rawBreaths = sc.breaths || [];
+        var latestBreath = '';
+        for (var bi = rawBreaths.length - 1; bi >= 0; bi--) {
+          var bl = String(rawBreaths[bi] || '').trim();
+          if (bl) { latestBreath = bl; break; }
         }
-      }
-      var sKeys = Object.keys(strangerFirst);
-      for (var ski = 0; ski < sKeys.length; ski++) {
-        var skName = sKeys[ski];
-        htmlParts.push(renderPersonCard(strangerFirst[skName], strangerCounts[skName] > 1 ? '數人' : ''));
-      }
-      if (overflow.length > 0) {
-        htmlParts.push(
-          '<button type="button" class="oi-person-btn is-more" data-toggle-crowd="1">' +
-          '<span class="oi-person-top">' +
-          (appState.crowdExpanded ? '收起後排 ▴' : '尚有幾道身影 ▾') +
-          '</span></button>'
-        );
-        if (appState.crowdExpanded) {
-          for (var oi = 0; oi < overflow.length; oi++) {
-            htmlParts.push(renderPersonCard(overflow[oi], ''));
+        var hp0 = haps.length > 0 ? haps[0] : null;
+        var justArrived = sc.desc && appState.nodeArrivedAt && (Date.now() - appState.nodeArrivedAt < 5500);
+        if (hp0) {
+          subBar.hidden = false;
+          subBar.classList.add('is-happening');
+          if (appState.subtitleExpanded) {
+            var optsHtml = (hp0.options || []).map(function (op) {
+              if (op.act === 'open_talk') {
+                return '<button type="button" class="oi-happening-btn" data-open-talk-token="' + esc(op.param || '') + '">' + esc(op.label) + '</button>';
+              }
+              return '<button type="button" class="oi-happening-btn" data-act="' + esc(op.act || '') + '" data-param="' + esc(op.param || '') + '">' + esc(op.label) + '</button>';
+            }).join('');
+            setHtmlIfChanged(
+              subBar,
+              '<div class="oi-subtitle-expanded">' +
+                '<div class="oi-subtitle-exp-head"><span>💬 ' + esc(hp0.speaker || '眼前動靜') + '</span><span data-subtitle-collapse="1" style="cursor:pointer;">收合 ▾</span></div>' +
+                '<div class="oi-subtitle-exp-body">' + esc(hp0.text || '') + '</div>' +
+                (optsHtml ? ('<div class="oi-subtitle-exp-actions">' + optsHtml + '</div>') : '') +
+              '</div>'
+            );
+          } else {
+            setHtmlIfChanged(
+              subBar,
+              '<span class="oi-subtitle-badge">💬 ' + esc(hp0.speaker || '動靜') + '</span>' +
+              '<span class="oi-subtitle-text">' + esc(hp0.text || '') + '</span>' +
+              '<span class="oi-subtitle-cta">展開</span>'
+            );
           }
+        } else if (justArrived) {
+          subBar.hidden = false;
+          subBar.classList.remove('is-happening');
+          var firstSent = String(sc.desc).split(/[。！？]/)[0] || String(sc.desc);
+          setHtmlIfChanged(
+            subBar,
+            '<span class="oi-subtitle-badge">初抵</span>' +
+            '<span class="oi-subtitle-text">' + esc(firstSent) + '。</span>' +
+            '<span class="oi-subtitle-cta">此處</span>'
+          );
+        } else if (latestBreath) {
+          subBar.hidden = false;
+          subBar.classList.remove('is-happening');
+          setHtmlIfChanged(
+            subBar,
+            '<span class="oi-subtitle-text">' + esc(latestBreath) + '</span>' +
+            '<span class="oi-subtitle-cta">近事</span>'
+          );
+        } else {
+          subBar.hidden = true;
+          setHtmlIfChanged(subBar, '');
         }
       }
-      setHtmlIfChanged(npcSec, htmlParts.join(''));
-    } else {
-      npcSec.hidden = true;
-      setHtmlIfChanged(npcSec, '');
     }
 
-    // 眼前所見之具名實物與停靠車船（輕透單行標籤，點擊後於抽屜展開詳情，消除滿屏大黑磚）
-    var objs = sc.objects || [];
-    var objSec = byId('oi-presence-objects');
-    if (objs.length > 0 && !view.skirmish && !view.transit && !view.overland_walk) {
-      objSec.hidden = false;
-      setHtmlIfChanged(objSec, objs.map(function (ob) {
-        var isNotice = /碑|木欄|站牌|告示|牌|急收/.test(ob.name || '');
-        return '<button type="button" class="oi-object-btn' + (isNotice ? ' is-notice' : '') + '" data-object-id="' + esc(ob.object_id) + '" title="' + esc(ob.cue || '') + '">' +
-          '<span class="oi-obj-lbl">' + esc(ob.name) + '</span>' +
-          '</button>';
-      }).join(''));
-    } else {
-      objSec.hidden = true;
-      setHtmlIfChanged(objSec, '');
-    }
+    syncNavHighlight();
+  }
 
-    // 當下呼吸紀錄（去重正規化；手機主畫面精選最新 2 筆防底部切字，完整紀錄於底欄「近事」查閱）
-    var rawBreaths = sc.breaths || [];
-    var cleanBreaths = [];
-    for (var bi = 0; bi < rawBreaths.length; bi++) {
-      var bl = String(rawBreaths[bi] || '').trim();
-      if (!bl) continue;
-      if (cleanBreaths.length === 0 || cleanBreaths[cleanBreaths.length - 1] !== bl) {
-        cleanBreaths.push(bl);
-      }
-    }
-    var maxMainBreaths = (window.innerWidth < 700 || window.innerHeight < 920) ? 5 : 6;
-    var recent = cleanBreaths.slice(-maxMainBreaths);
-    setHtmlIfChanged(byId('oi-breaths-box'), recent.map(function (line, idx) {
-      var cls = idx === recent.length - 1 ? 'oi-breath-item latest' : 'oi-breath-item';
-      return '<p class="' + cls + '">' + esc(line) + '</p>';
-    }).join(''));
+  function syncNavHighlight() {
+    var mapNav = {
+      here: byId('oi-nav-here'),
+      self: byId('oi-nav-self'),
+      bag: byId('oi-nav-bag'),
+      recap: byId('oi-nav-recap')
+    };
+    Object.keys(mapNav).forEach(function (k) {
+      if (mapNav[k]) mapNav[k].classList.toggle('active', appState.activeSheet === k);
+    });
   }
 
   function cleanExitPillLabel(ex) {
     var shortDest = String(ex.to_name || '').split('・').pop() || ex.to_name || '';
     var cleanDir = String(ex.dir || '').replace(/（[^）]*）/g, '').trim();
-    // 消除「訪赤爐莉亞家 · 赤爐莉亞家」「進一號房 · 一號客房」這類重覆前綴
     if (!cleanDir || cleanDir === shortDest || cleanDir.indexOf(shortDest) >= 0 || shortDest.indexOf(cleanDir) >= 0) {
       return shortDest;
     }
@@ -1376,91 +1371,33 @@
     return cleanDir + ' · ' + shortDest;
   }
 
-  function renderPresenceDoors(view) {
-    var doorsEl = byId('oi-presence-doors');
-    if (!doorsEl) return;
-    if (!view || !view.scene || view.skirmish || view.transit || view.overland_walk) {
-      doorsEl.hidden = true;
-      setHtmlIfChanged(doorsEl, '');
-      return;
+  function syncDrawerViewportInset() {
+    var open = !!appState.activeSheet;
+    var isDesktop = window.innerWidth >= 960;
+    document.body.classList.toggle('oi-drawer-open', open && isDesktop);
+    var inset = { right: 0, bottom: 0 };
+    if (open) {
+      if (isDesktop) {
+        var sheetEl = byId('oi-bottom-sheet');
+        inset.right = sheetEl ? Math.min(420, Math.max(320, sheetEl.offsetWidth || 380)) : 380;
+      } else {
+        var sheetMob = byId('oi-bottom-sheet');
+        var priH = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--oi-priority-h'), 10) || 0;
+        inset.bottom = (sheetMob ? (sheetMob.offsetHeight || Math.round(window.innerHeight * 0.45)) : Math.round(window.innerHeight * 0.45)) + priH;
+      }
     }
-    var mapped = appState.mappedExitIds || {};
-    var exits = view.scene.exits || [];
-    var unmapped = exits.filter(function (ex) {
-      return ex && ex.to && !mapped[ex.to];
-    });
-    if (!unmapped.length) {
-      doorsEl.hidden = true;
-      setHtmlIfChanged(doorsEl, '');
-      return;
-    }
-    doorsEl.hidden = false;
-    var isOutdoor5m = !!(view.scene && !view.scene.indoor && !view.scene.dungeon && window.Island5mEngine);
-    var headLabel = unmapped.some(function (e) { return e.to_kind === 'inn_room'; })
-      ? '樓上客房'
-      : (isOutdoor5m ? '附近門戶與路標（點選步行前往）' : '此處門戶');
-    setHtmlIfChanged(
-      doorsEl,
-      '<div class="oi-doors-head">' + headLabel + '</div>' +
-      '<div class="oi-doors-grid">' +
-      unmapped.map(function (ex) {
-        var lbl = cleanExitPillLabel(ex);
-        return '<button type="button" class="oi-door-chip" data-move-to="' + esc(ex.to) + '" title="' + esc(ex.ambient_cue || ex.to_name) + '">' +
-          esc(lbl) + '</button>';
-      }).join('') +
-      '</div>'
-    );
+    if (outdoorMap5m && outdoorMap5m.setViewportInset) outdoorMap5m.setViewportInset(inset);
+    if (indoorMap1m && indoorMap1m.setViewportInset) indoorMap1m.setViewportInset(inset);
   }
 
-  function renderExitsStrip(view) {
-    var strip = byId('oi-exits-strip');
-    if (!strip) return;
-    if (view.skirmish) {
-      strip.hidden = false;
-      setHtmlIfChanged(strip, '<span style="font-size:0.86rem;color:var(--accent-main);padding:4px 4px;">短兵相接中，請於上方選擇招式或虛晃退回</span>');
-      return;
-    }
-    if (view.transit) {
-      strip.hidden = false;
-      var tName = (view.transit && view.transit.line_name) ? ('【' + esc(view.transit.line_name) + '】') : '車船';
-      setHtmlIfChanged(strip, '<span style="font-size:0.86rem;color:var(--ink-sub);padding:4px 4px;">正在' + tName + '座艙內，抵達或下一站下車後即可自由邁步</span>');
-      return;
-    }
-    // 靜態手繪圖展開時，不重複顯示底部出口列（把高度讓給多文字區）；僅手機收合地圖或看全島總覽時才顯示備用出口列
-    var mapHiddenOrOverview = (appState.mobileMapCollapsed && window.innerWidth < 960) || appState.asideMode === 'island';
-    if (!mapHiddenOrOverview) {
-      strip.hidden = true;
-      setHtmlIfChanged(strip, '');
-      return;
-    }
-    strip.hidden = false;
-    var exits = (view.scene && view.scene.exits) || [];
-    setHtmlIfChanged(strip, exits.map(function (ex) {
-      var label = cleanExitPillLabel(ex);
-      if (ex.milestone_zh) {
-        label += '〔' + ex.milestone_zh + '〕';
-      }
-      var treadTag = '';
-      if (ex.tread_heat >= 160) {
-        treadTag = ' <small style="opacity:0.78;font-size:0.74em;">雙轍</small>';
-      } else if (ex.tread_heat >= 60) {
-        treadTag = ' <small style="opacity:0.74;font-size:0.74em;">熟徑</small>';
-      } else if (ex.tread_heat >= 14) {
-        treadTag = ' <small style="opacity:0.70;font-size:0.74em;">新跡</small>';
-      }
-      var cls = ex.kind === 'secret' ? 'oi-exit-pill secret' : 'oi-exit-pill';
-      return '<button type="button" class="' + cls + '" data-move-to="' + esc(ex.to) + '" title="' + esc(ex.ambient_cue || ex.to_name) + '">' +
-        esc(label) + treadTag +
-        '</button>';
-    }).join(''));
-  }
-
-  /* ═══ 抽屜面板（當面交談／自身／行囊木箱／近事） ═══ */
+  /* ═══ 抽屜面板（此處／當面交談／自身／行囊木箱／近事） ═══ */
   function openTalkSheet(npcId, npcName, npcRole, isPlayer) {
     appState.activeSheet = 'talk';
     appState.talkNpc = { id: npcId, name: npcName, role: npcRole, isPlayer: !!isPlayer };
     byId('oi-sheet-backdrop').hidden = false;
     renderActiveSheet();
+    syncNavHighlight();
+    requestAnimationFrame(syncDrawerViewportInset);
     if (!isPlayer && (!appState.talkHistory[npcId] || !appState.talkHistory[npcId].length)) {
       sendTalkRequest('greet', '');
     }
@@ -1471,6 +1408,8 @@
     appState.activeObjectId = objectId;
     byId('oi-sheet-backdrop').hidden = false;
     renderActiveSheet();
+    syncNavHighlight();
+    requestAnimationFrame(syncDrawerViewportInset);
   }
 
   function inspectWorldProp(prop) {
@@ -1483,17 +1422,27 @@
     appState.activeProp = prop;
     byId('oi-sheet-backdrop').hidden = false;
     renderActiveSheet();
+    syncNavHighlight();
+    requestAnimationFrame(syncDrawerViewportInset);
   }
 
   function openInfoSheet(kind) {
+    if (appState.activeSheet === kind) {
+      closeSheet();
+      return;
+    }
     appState.activeSheet = kind;
     byId('oi-sheet-backdrop').hidden = false;
     renderActiveSheet();
+    syncNavHighlight();
+    requestAnimationFrame(syncDrawerViewportInset);
   }
 
   function closeSheet() {
     appState.activeSheet = null;
     byId('oi-sheet-backdrop').hidden = true;
+    syncNavHighlight();
+    syncDrawerViewportInset();
   }
 
   function renderActiveSheet() {
@@ -1502,6 +1451,110 @@
     var view = appState.view;
     if (!view || !appState.activeSheet) return;
     var p = view.player || {};
+
+    if (appState.activeSheet === 'here') {
+      var scH = view.scene || {};
+      var crumbH = deriveRegionBreadcrumb(scH);
+      titleEl.textContent = scH.name || '此處風物';
+
+      // Body cues quick-action strip
+      var cuesH = p.body_cues || [];
+      var cuesHtmlH = cuesH.length > 0
+        ? ('<div class="oi-body-cues" style="margin-bottom:8px;">' + cuesH.map(function (c) {
+            var rowCls = 'oi-body-cue-row' + (c.kind === 'wound' ? ' is-wound' : '');
+            var btnHtml = c.action
+              ? ('<button type="button" class="oi-body-cue-btn" data-sheet-act="' + esc(c.action.id) + '" data-sheet-param="' + esc(c.action.param || '') + '">' + esc(c.action.label) + '</button>')
+              : '';
+            return '<div class="' + rowCls + '"><span>' + esc(c.text) + '</span>' + btnHtml + '</div>';
+          }).join('') + '</div>')
+        : '';
+
+      var leadHtmlH = buildLeadHtml(view);
+      var leadBlockH = leadHtmlH ? ('<div class="oi-lead-ribbon" style="margin-top:8px;">' + leadHtmlH + '</div>') : '';
+
+      var hapsH = scH.happenings || [];
+      var hapBlockH = (hapsH.length > 0 && !view.skirmish && !view.transit)
+        ? ('<div class="oi-live-stage" style="margin:8px 0 10px;">' + hapsH.slice(0, 1).map(function (hp) {
+            var cardCls = 'oi-happening-card' + (hp.kind === 'npc_duo_tension' ? ' is-tension' : '');
+            var optsHtml = (hp.options || []).map(function (op) {
+              if (op.act === 'open_talk') {
+                return '<button type="button" class="oi-happening-btn" data-open-talk-token="' + esc(op.param || '') + '">' + esc(op.label) + '</button>';
+              }
+              return '<button type="button" class="oi-happening-btn" data-sheet-act="' + esc(op.act || '') + '" data-sheet-param="' + esc(op.param || '') + '">' + esc(op.label) + '</button>';
+            }).join('');
+            return '<article class="' + cardCls + '">' +
+              '<div class="oi-happening-head">' + esc(hp.speaker || '眼前動靜') + '</div>' +
+              '<p class="oi-happening-text">' + esc(hp.text || '') + '</p>' +
+              (optsHtml ? ('<div class="oi-happening-actions">' + optsHtml + '</div>') : '') +
+              '</article>';
+          }).join('') + '</div>')
+        : '';
+
+      // 100% full people roster (visible npcs + crowd_overflow — NEVER drops NPC #15+)
+      var allPeople = (scH.npcs || []).concat(scH.crowd_overflow || []);
+      var allObjs = scH.objects || [];
+      var allExits = scH.exits || [];
+
+      var curTab = appState.hereTab || 'people';
+      if (curTab === 'people' && allPeople.length === 0 && allObjs.length > 0) curTab = 'objects';
+      else if (curTab === 'people' && allPeople.length === 0 && allObjs.length === 0 && allExits.length > 0) curTab = 'doors';
+
+      var tabContentHtml = '';
+      if (curTab === 'people') {
+        if (!allPeople.length) {
+          tabContentHtml = '<div class="oi-here-empty">四下暫無旁人。</div>';
+        } else {
+          tabContentHtml = '<div class="oi-presence-people" style="margin:0;">' + allPeople.map(function (n) {
+            var isStr = String(n.name || '').indexOf('陌生的') === 0;
+            var shortRole = isStr ? (n.role || '') : ((n.peer && n.peer.phase_badge) ? n.peer.phase_badge : (n.role || ''));
+            var subHtml = shortRole ? ('<span class="oi-person-tag">' + esc(shortRole) + '</span>') : '';
+            return '<button type="button" class="oi-person-btn' + (isStr ? ' is-stranger' : '') + '" data-npc-id="' + esc(n.id) + '" data-npc-name="' + esc(n.name) + '" data-npc-role="' + esc(n.race + '・' + n.role) + '" data-is-player="' + (n.is_player ? '1' : '0') + '" title="' + esc(n.cue || '') + '">' +
+              '<span class="oi-person-dot"></span>' +
+              '<span class="oi-person-top">' + esc(n.name) + '</span>' +
+              subHtml +
+              '</button>';
+          }).join('') + '</div>';
+        }
+      } else if (curTab === 'objects') {
+        if (!allObjs.length) {
+          tabContentHtml = '<div class="oi-here-empty">眼前沒有可細看的物件或站牌。</div>';
+        } else {
+          tabContentHtml = '<div class="oi-here-list">' + allObjs.map(function (ob) {
+            var isNotice = /碑|木欄|站牌|告示|牌|急收/.test(ob.name || '');
+            return '<button type="button" class="oi-deed-btn" data-object-id="' + esc(ob.object_id) + '" style="width:100%;' + (isNotice ? 'border-left-color:var(--accent-gold);' : '') + '">' +
+              '<strong>' + esc(ob.name) + '</strong>' +
+              '<small>' + esc(ob.cue || ob.desc || '點擊檢視互動') + '</small>' +
+              '</button>';
+          }).join('') + '</div>';
+        }
+      } else {
+        if (!allExits.length) {
+          tabContentHtml = '<div class="oi-here-empty">此處暫無可通行的門戶。</div>';
+        } else {
+          tabContentHtml = '<div class="oi-doors-grid">' + allExits.map(function (ex) {
+            var lbl = cleanExitPillLabel(ex);
+            return '<button type="button" class="oi-door-chip" data-move-to="' + esc(ex.to) + '" title="' + esc(ex.ambient_cue || ex.to_name) + '">' +
+              esc(lbl) + '</button>';
+          }).join('') + '</div>';
+        }
+      }
+
+      bodyEl.innerHTML =
+        '<div class="oi-here-summary">' +
+          (crumbH ? ('<div class="oi-here-crumb">' + esc(crumbH) + '</div>') : '') +
+          '<p class="oi-here-desc">' + esc(scH.desc || '') + '</p>' +
+          leadBlockH +
+        '</div>' +
+        cuesHtmlH +
+        hapBlockH +
+        '<div class="oi-here-tabs">' +
+          '<button type="button" class="oi-here-tab' + (curTab === 'people' ? ' active' : '') + '" data-here-tab="people">人物 (' + allPeople.length + ')</button>' +
+          '<button type="button" class="oi-here-tab' + (curTab === 'objects' ? ' active' : '') + '" data-here-tab="objects">物件 (' + allObjs.length + ')</button>' +
+          '<button type="button" class="oi-here-tab' + (curTab === 'doors' ? ' active' : '') + '" data-here-tab="doors">門戶 (' + allExits.length + ')</button>' +
+        '</div>' +
+        tabContentHtml;
+      return;
+    }
 
     if (appState.activeSheet === 'talk' && appState.talkNpc) {
       var npc = appState.talkNpc;
@@ -1702,8 +1755,21 @@
       var langsHtml = (p.languages || []).map(function (l) {
         return '<div class="oi-item-row"><span>' + esc(l.name) + '</span><span style="color:var(--ink-sub);">' + esc(l.tier) + '</span></div>';
       }).join('');
+      var offInfoS = p.offline || {};
+      var offDiaryS = offInfoS.diary || [];
+      var unreadRecapCard = (offInfoS.unread_recap && offDiaryS.length > 0)
+        ? ('<div class="oi-kv-card" style="border-left:3px solid var(--accent-jade);">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">' +
+          '<strong style="color:var(--accent-jade);">暫離期間經歷回顧（' + esc(offInfoS.current_label || '') + '）</strong>' +
+          '<button type="button" class="oi-happening-btn" data-sheet-act="dismiss_offline_recap" data-sheet-param="">收妥見聞</button>' +
+          '</div>' +
+          offDiaryS.slice(-3).map(function (ln) {
+            return '<div style="font-size:0.86rem;line-height:1.58;color:var(--ink-main);margin-top:4px;">' + esc(ln) + '</div>';
+          }).join('') + '</div>')
+        : '';
       bodyEl.innerHTML =
         '<div class="oi-kv-list">' +
+        unreadRecapCard +
         '<div class="oi-kv-card"><strong>外貌與體態</strong><div style="margin-top:4px;color:var(--ink-sub);">' + esc(p.appearance) + ' ｜ ' + esc(p.vibe) + '</div>' +
         (p.temper_cue ? '<div style="margin-top:4px;font-size:0.86rem;color:var(--ink-sub);">' + esc(p.temper_cue) + '</div>' : '') +
         (p.wound ? '<div style="margin-top:6px;color:var(--danger-ink);">傷勢：' + esc(p.wound) + '</div>' : '') +
@@ -1894,8 +1960,17 @@
             return '<div style="margin-top:6px;line-height:1.65;color:var(--ink-main);">' + esc(dline) + '</div>';
           }).join('') + '</div>')
         : '';
+      var hapArchiveHtml = appState.happeningArchive.length
+        ? ('<div class="oi-kv-card" style="margin-bottom:12px;border-left:3px solid var(--accent-gold);">' +
+          '<strong>沿途聽聞與現場群戲</strong>' +
+          appState.happeningArchive.slice().reverse().map(function (h) {
+            return '<div style="margin-top:7px;line-height:1.6;color:var(--ink-main);">' +
+              '<small style="color:var(--accent-main);font-weight:700;">' + esc(h.speaker) + (h.nodeName ? (' · ' + esc(h.nodeName)) : '') + '</small>' +
+              '<div>' + esc(h.text) + '</div></div>';
+          }).join('') + '</div>')
+        : '';
       var lines = ((view.scene && view.scene.breaths) || []).slice().reverse();
-      bodyEl.innerHTML = selfBioHtml + offDiaryHtml + lines.map(function (l) {
+      bodyEl.innerHTML = selfBioHtml + offDiaryHtml + hapArchiveHtml + lines.map(function (l) {
         return '<div class="oi-kv-card" style="margin-bottom:8px;line-height:1.6;">' + esc(l) + '</div>';
       }).join('');
       return;
@@ -2028,13 +2103,13 @@
     });
   }
 
-  var miniMap5m = null;
-  var modalMap5m = null;
+  var outdoorMap5m = null;
+  var indoorMap1m = null;
 
   function talkToPersonById(pid) {
     var v = appState.view;
     var sc = (v && v.scene) || {};
-    var people = Array.isArray(sc.npcs) ? sc.npcs : (Array.isArray(sc.people) ? sc.people : []);
+    var people = (Array.isArray(sc.npcs) ? sc.npcs : []).concat(Array.isArray(sc.crowd_overflow) ? sc.crowd_overflow : []);
     var found = people.find(function (p) { return String(p.id || p.resident_id) === String(pid); });
     if (found) {
       var roleText = (found.race ? (found.race + '・') : '') + (found.role || '');
@@ -2042,180 +2117,94 @@
     }
   }
 
-  function destroyMiniMap5m() {
-    if (miniMap5m) {
-      miniMap5m.destroy();
-      miniMap5m = null;
+  function openObjectById(oid) {
+    var sObjs = (appState.view && appState.view.scene && appState.view.scene.objects) || [];
+    var foundObj = null;
+    for (var oi2 = 0; oi2 < sObjs.length; oi2++) {
+      if (sObjs[oi2].object_id === oid) { foundObj = sObjs[oi2]; break; }
     }
+    if (!foundObj) return;
+    if (foundObj.direct_action && foundObj.direct_action.id) {
+      var daId = foundObj.direct_action.id;
+      if (daId === 'open_scroll_stele') {
+        openWorldScrollSheet('stele', '');
+        return;
+      }
+      if (daId === 'open_scroll_annals') {
+        openWorldScrollSheet('annals', '');
+        return;
+      }
+      apiJson('/api/island/act', 'POST', {
+        action: daId,
+        param: foundObj.direct_action.param || ''
+      }).then(function (res) {
+        if (res && res.view) applyServerView(res.view);
+        if (res && res.msg) showToast(res.msg);
+        refreshMapData(false);
+      });
+      return;
+    }
+    openObjectSheet(oid);
   }
 
-  function destroyModalMap5m() {
-    if (modalMap5m) {
-      modalMap5m.destroy();
-      modalMap5m = null;
-    }
-  }
-
-  function renderDesktopMiniMap() {
-    if (appState.mapOpen) return;
+  function renderMapStage() {
     var shell = byId('oi-shell');
     if (shell && shell.hidden) return;
-    var wrap = byId('oi-mini-map-frame');
-    var indoorBar = byId('oi-indoor-bar');
+    var outWrap = byId('oi-outdoor-stage');
+    var inWrap = byId('oi-indoor-stage');
     var v = appState.view;
-    if (!wrap || !v || !v.scene) return;
-    var aside = byId('oi-map-aside');
+    if (!outWrap || !inWrap || !v || !v.scene) return;
+
     var sc = v.scene;
-    var isIndoorCollapse = !!(sc.indoor && !sc.dungeon && appState.asideMode !== 'island');
+    var isIndoor = !!(sc.indoor || sc.dungeon);
+    appState.spaceMode = isIndoor ? 'indoor' : 'outdoor_5m';
 
-    if (aside) {
-      aside.classList.toggle('is-collapsed', !!appState.mobileMapCollapsed);
-      aside.classList.toggle('is-indoor-collapsed', isIndoorCollapse);
-    }
-    var toggleBtn = byId('oi-btn-toggle-map');
-    if (toggleBtn) {
-      setTextIfChanged(toggleBtn, appState.mobileMapCollapsed ? '展開地圖' : '收合');
-    }
-    Array.prototype.forEach.call(document.querySelectorAll('[data-aside-mode]'), function (btn) {
-      btn.classList.toggle('active', btn.getAttribute('data-aside-mode') === appState.asideMode);
-    });
-    if (appState.mobileMapCollapsed && window.innerWidth < 960) return;
-
-    if (isIndoorCollapse && indoorBar) {
+    if (isIndoor) {
       if (window.Island5mEngine) window.Island5mEngine.syncFromServerView(v);
-      destroyMiniMap5m();
-      wrap.hidden = true;
-      indoorBar.hidden = false;
-      var exits = Array.isArray(sc.exits) ? sc.exits : [];
-      var mappedIndoor = {};
-      var isBlocked = !!(v.skirmish || v.transit);
-      var btnsHtml = exits.filter(function (ex) {
-        return ex && ex.to && ex.to_kind !== 'inn_room';
-      }).slice(0, 3).map(function (ex) {
-        mappedIndoor[ex.to] = true;
-        var lbl = cleanExitPillLabel(ex);
-        return '<button type="button" class="oi-indoor-exit-btn" data-move-to="' + esc(ex.to) + '"' +
-          (isBlocked ? ' disabled' : '') + '>' + esc(lbl) + '</button>';
-      }).join('');
-      var placeShort = String(sc.name || '').split('・').pop() || '室內';
-      setHtmlIfChanged(
-        indoorBar,
-        '<div class="oi-indoor-meta"><span class="oi-indoor-tag">室內</span><span class="oi-indoor-place">' + esc(placeShort) + '</span></div>' +
-        '<div class="oi-indoor-actions">' + btnsHtml + '</div>'
-      );
-      appState.mappedExitIds = mappedIndoor;
-      return;
-    }
+      if (outdoorMap5m && outdoorMap5m.setFrozen) outdoorMap5m.setFrozen(true);
+      outWrap.hidden = true;
+      inWrap.hidden = false;
 
-    if (indoorBar) indoorBar.hidden = true;
-    wrap.hidden = false;
-
-    if (window.Island5mEngine) {
-      if (!miniMap5m) {
-        miniMap5m = window.Island5mEngine.mount(wrap, {
-          isModal: false,
-          startOverview: appState.asideMode === 'island',
-          initialView: v,
-          onMoveNode: moveNodeTo,
-          onSyncPos5m: syncPos5mToServer,
-          onTalkPerson: talkToPersonById,
-          onInspectProp: inspectWorldProp,
-        });
-      } else {
-        miniMap5m.updateView(v);
-      }
-      // Keep text exits accessible in the narrative door list alongside the interactive 5m map
-      appState.mappedExitIds = {};
-      return;
-    }
-
-    if (!window.StaticNodeMap) return;
-    var opts = { isNight: document.body.classList.contains('sw-night') };
-    if (appState.asideMode === 'island') {
-      window.StaticNodeMap.renderIslandOverview(wrap, v, appState.mapData, opts);
-      appState.mappedExitIds = {};
-    } else {
-      var res = window.StaticNodeMap.renderLocal(wrap, v, opts);
-      appState.mappedExitIds = (res && res.mappedExitIds) || {};
-      var localTab = document.querySelector('[data-aside-mode="local"]');
-      if (localTab && res && res.layerBadge) {
-        setTextIfChanged(localTab, res.layerBadge);
-      }
-    }
-  }
-
-  function renderFullscreenMap() {
-    var wrap = byId('oi-map-canvas');
-    var v = appState.view;
-    if (!wrap || !v || !v.scene) return;
-    Array.prototype.forEach.call(document.querySelectorAll('[data-map-scale]'), function (btn) {
-      btn.classList.toggle('active', btn.getAttribute('data-map-scale') === appState.mapScaleMode);
-    });
-    if (window.Island5mEngine) {
-      var bannerEl = byId('oi-map-banner');
-      var sceneLabel = (v.scene && v.scene.name) || '銀鷗島 5m×5m';
-      if (!modalMap5m) {
-        setTextIfChanged(bannerEl, appState.mapScaleMode === 'island' ? '銀鷗島・全島水彩輿圖' : sceneLabel);
-        modalMap5m = window.Island5mEngine.mount(wrap, {
-          isModal: true,
-          startOverview: appState.mapScaleMode === 'island',
-          initialView: v,
-          onZoomModeChange: function (isOverview) {
-            appState.mapScaleMode = isOverview ? 'island' : 'local';
-            setTextIfChanged(bannerEl, isOverview ? '銀鷗島・全島水彩輿圖' : ((appState.view && appState.view.scene && appState.view.scene.name) || '銀鷗島 5m×5m'));
-          },
-          onMoveNode: function (nid, w5x, w5y) {
-            var curExits = (appState.view && appState.view.scene && appState.view.scene.exits) || [];
-            var hitEx = curExits.find(function (e) { return e && e.to === nid; });
-            var isIndoorDst = !!(hitEx && hitEx.to_indoor);
-            if (isIndoorDst) {
-              appState.mapOpen = false;
-              byId('oi-map-modal').hidden = true;
-              destroyModalMap5m();
-            }
-            moveNodeTo(nid, w5x, w5y);
-          },
-          onSyncPos5m: syncPos5mToServer,
-          onTalkPerson: function (pid) {
-            appState.mapOpen = false;
-            byId('oi-map-modal').hidden = true;
-            destroyModalMap5m();
-            talkToPersonById(pid);
-          },
-          onInspectProp: function (prop) {
-            appState.mapOpen = false;
-            byId('oi-map-modal').hidden = true;
-            destroyModalMap5m();
-            inspectWorldProp(prop);
-          },
-        });
-      } else {
-        // NEVER force setOverview() on 2s heartbeat pulse — preserve user's zoom & pan!
-        modalMap5m.updateView(v);
-        if (appState.mapScaleMode !== 'island') {
-          setTextIfChanged(bannerEl, sceneLabel);
+      if (window.IslandIndoorEngine) {
+        if (!indoorMap1m) {
+          indoorMap1m = window.IslandIndoorEngine.mount(inWrap, {
+            initialView: v,
+            onMoveNode: function (nid) { moveNodeTo(nid); },
+            onTalkPerson: talkToPersonById,
+            onInspectObject: openObjectById
+          });
+        } else {
+          if (indoorMap1m.setFrozen) indoorMap1m.setFrozen(false);
+          indoorMap1m.updateView(v);
         }
       }
-      return;
-    }
-    if (!window.StaticNodeMap) return;
-    var opts = { isNight: document.body.classList.contains('sw-night') };
-    if (appState.mapScaleMode === 'island') {
-      setTextIfChanged(byId('oi-map-banner'), '銀鷗外島・輿圖');
-      window.StaticNodeMap.renderIslandOverview(wrap, v, appState.mapData, opts);
     } else {
-      var res = window.StaticNodeMap.renderLocal(wrap, v, opts);
-      var localBtn = document.querySelector('[data-map-scale="local"]');
-      if (localBtn && res && res.layerBadge) {
-        setTextIfChanged(localBtn, res.layerBadge);
+      if (indoorMap1m && indoorMap1m.setFrozen) indoorMap1m.setFrozen(true);
+      inWrap.hidden = true;
+      outWrap.hidden = false;
+
+      if (window.Island5mEngine) {
+        if (!outdoorMap5m) {
+          outdoorMap5m = window.Island5mEngine.mount(outWrap, {
+            isModal: false,
+            startOverview: false,
+            initialView: v,
+            onMoveNode: moveNodeTo,
+            onSyncPos5m: syncPos5mToServer,
+            onTalkPerson: talkToPersonById,
+            onInspectProp: inspectWorldProp
+          });
+        } else {
+          if (outdoorMap5m.setFrozen) outdoorMap5m.setFrozen(false);
+          outdoorMap5m.updateView(v);
+        }
       }
-      setTextIfChanged(byId('oi-map-banner'), (v.scene && v.scene.name) || '手繪輿圖');
     }
+    syncDrawerViewportInset();
   }
 
   /* ═══ 全域事件委派與手機虛擬鍵盤貼齊 ═══ */
   function bindMainEvents() {
-    // 跨地塊徒步期間加速脈動檢查，確保紅點平滑推進與抵達零延遲
     setInterval(tickLocalIslandClock, 500);
     setInterval(pollIslandPulse, 2000);
     document.addEventListener('visibilitychange', function () {
@@ -2230,85 +2219,43 @@
       }
     });
 
-    // 場景內人物與行動點擊
+    // 主舞台浮層與按鈕事件（地名膠囊、異常體感、單槽狀態卡、底緣活字幕條）
     byId('oi-shell').addEventListener('click', function (ev) {
-      var crowdBtn = ev.target.closest('[data-toggle-crowd]');
-      if (crowdBtn) {
-        appState.crowdExpanded = !appState.crowdExpanded;
+      var placeBtn = ev.target.closest('#oi-place-pill');
+      if (placeBtn) {
+        openInfoSheet('here');
+        return;
+      }
+      var cueBtn = ev.target.closest('#oi-cue-pill');
+      if (cueBtn) {
+        openInfoSheet('self');
+        return;
+      }
+      var priPick = ev.target.closest('[data-priority-pick]');
+      if (priPick) {
+        appState.priorityOverride = priPick.getAttribute('data-priority-pick');
         if (appState.view) renderSceneStage(appState.view);
         return;
       }
-
+      var subCollapse = ev.target.closest('[data-subtitle-collapse]');
+      if (subCollapse) {
+        ev.stopPropagation();
+        appState.subtitleExpanded = false;
+        if (appState.view) renderSceneStage(appState.view);
+        return;
+      }
       var openTalkBtn = ev.target.closest('[data-open-talk-token]');
       if (openTalkBtn) {
-        var tk = openTalkBtn.getAttribute('data-open-talk-token');
-        var allP = ((appState.view && appState.view.scene && appState.view.scene.npcs) || [])
-          .concat((appState.view && appState.view.scene && appState.view.scene.crowd_overflow) || []);
-        var foundP = null;
-        for (var pti = 0; pti < allP.length; pti++) {
-          if (allP[pti].id === tk) { foundP = allP[pti]; break; }
-        }
-        if (foundP) {
-          openTalkSheet(foundP.id, foundP.name, foundP.race + '・' + foundP.role, !!foundP.is_player);
-        }
+        ev.stopPropagation();
+        talkToPersonById(openTalkBtn.getAttribute('data-open-talk-token'));
         return;
       }
-
-      var personBtn = ev.target.closest('[data-npc-id]');
-      if (personBtn) {
-        openTalkSheet(
-          personBtn.getAttribute('data-npc-id'),
-          personBtn.getAttribute('data-npc-name'),
-          personBtn.getAttribute('data-npc-role'),
-          personBtn.getAttribute('data-is-player') === '1'
-        );
-        return;
-      }
-
-      var objBtn = ev.target.closest('[data-object-id]');
-      if (objBtn) {
-        var oid = objBtn.getAttribute('data-object-id');
-        var sObjs = (appState.view && appState.view.scene && appState.view.scene.objects) || [];
-        var foundObj = null;
-        for (var oi2 = 0; oi2 < sObjs.length; oi2++) {
-          if (sObjs[oi2].object_id === oid) { foundObj = sObjs[oi2]; break; }
-        }
-        if (!foundObj) return;
-        if (foundObj.direct_action && foundObj.direct_action.id) {
-          var daId = foundObj.direct_action.id;
-          if (daId === 'open_scroll_stele') {
-            openWorldScrollSheet('stele', '');
-            return;
-          }
-          if (daId === 'open_scroll_annals') {
-            openWorldScrollSheet('annals', '');
-            return;
-          }
-          apiJson('/api/island/act', 'POST', {
-            action: daId,
-            param: foundObj.direct_action.param || ''
-          }).then(function (res) {
-            if (res && res.view) applyServerView(res.view);
-            if (res && res.msg) showToast(res.msg);
-            refreshMapData(false);
-          });
-          return;
-        }
-        openObjectSheet(oid);
-        return;
-      }
-
       var actBtn = ev.target.closest('[data-act]');
       if (actBtn) {
+        ev.stopPropagation();
         var act = actBtn.getAttribute('data-act');
-        if (act === 'open_scroll_stele') {
-          openWorldScrollSheet('stele', '');
-          return;
-        }
-        if (act === 'open_scroll_annals') {
-          openWorldScrollSheet('annals', '');
-          return;
-        }
+        if (act === 'open_scroll_stele') { openWorldScrollSheet('stele', ''); return; }
+        if (act === 'open_scroll_annals') { openWorldScrollSheet('annals', ''); return; }
         var actParam = actBtn.getAttribute('data-param') || '';
         apiJson('/api/island/act', 'POST', { action: act, param: actParam }).then(function (res) {
           if (res && res.view) applyServerView(res.view);
@@ -2319,69 +2266,23 @@
         });
         return;
       }
-
-      var asideTab = ev.target.closest('[data-aside-mode]');
-      if (asideTab) {
-        appState.asideMode = asideTab.getAttribute('data-aside-mode');
-        if (appState.mobileMapCollapsed) appState.mobileMapCollapsed = false;
-        renderDesktopMiniMap();
-        if (appState.view) {
-          renderPresenceDoors(appState.view);
-          renderExitsStrip(appState.view);
-        }
-        return;
-      }
-
-      var nodeHopBtn = ev.target.closest('[data-node-hop]');
-      if (nodeHopBtn) {
-        var hopNid = nodeHopBtn.getAttribute('data-node-hop');
-        var curScHop = appState.view && appState.view.scene;
-        if (curScHop && !curScHop.indoor && !curScHop.dungeon && window.Island5mEngine) {
-          walkToOutdoorExit(hopNid);
+      var subBar = ev.target.closest('#oi-subtitle-bar');
+      if (subBar) {
+        var haps = (appState.view && appState.view.scene && appState.view.scene.happenings) || [];
+        if (haps.length > 0) {
+          appState.subtitleExpanded = !appState.subtitleExpanded;
+          if (appState.view) renderSceneStage(appState.view);
+        } else if (subBar.textContent.indexOf('初抵') >= 0) {
+          openInfoSheet('here');
         } else {
-          moveNodeTo(hopNid);
-        }
-        return;
-      }
-
-      var mapNode = ev.target.closest('[data-map-node]');
-      if (mapNode) {
-        var targetNid = mapNode.getAttribute('data-map-node');
-        var curScMap = appState.view && appState.view.scene;
-        if (curScMap && !curScMap.indoor && !curScMap.dungeon && window.Island5mEngine) {
-          walkToOutdoorExit(targetNid);
-        } else {
-          moveNodeTo(targetNid);
-        }
-        return;
-      }
-
-      var moveBtn = ev.target.closest('[data-move-to]');
-      if (moveBtn) {
-        var dst = moveBtn.getAttribute('data-move-to');
-        var curSc = appState.view && appState.view.scene;
-        if (curSc && !curSc.indoor && !curSc.dungeon && window.Island5mEngine) {
-          walkToOutdoorExit(dst);
-        } else {
-          moveNodeTo(dst);
+          openInfoSheet('recap');
         }
         return;
       }
     });
 
-    var toggleMapBtn = byId('oi-btn-toggle-map');
-    if (toggleMapBtn) {
-      toggleMapBtn.addEventListener('click', function () {
-        appState.mobileMapCollapsed = !appState.mobileMapCollapsed;
-        renderDesktopMiniMap();
-        if (appState.view) {
-          renderPresenceDoors(appState.view);
-          renderExitsStrip(appState.view);
-        }
-      });
-    }
-
-    // 底欄四鍵與展開全幅靜態輿圖
+    // 底欄五鍵（此處／自身／行囊／搜巡／近事）
+    byId('oi-nav-here').addEventListener('click', function () { openInfoSheet('here'); });
     byId('oi-nav-self').addEventListener('click', function () { openInfoSheet('self'); });
     byId('oi-nav-bag').addEventListener('click', function () { openInfoSheet('bag'); });
     byId('oi-nav-recap').addEventListener('click', function () { openInfoSheet('recap'); });
@@ -2392,54 +2293,63 @@
       });
     });
 
-    function openMapModal(preferredMode) {
-      appState.mapOpen = true;
-      appState.mapScaleMode = preferredMode || appState.asideMode || 'local';
-      destroyMiniMap5m();
-      byId('oi-map-modal').hidden = false;
-      renderFullscreenMap();
-    }
-    var navMapBtn = byId('oi-nav-map');
-    if (navMapBtn) {
-      navMapBtn.addEventListener('click', function () { openMapModal('island'); });
-    }
-    var expandMapBtn = byId('oi-btn-expand-map');
-    if (expandMapBtn) {
-      expandMapBtn.addEventListener('click', function () { openMapModal(appState.asideMode || 'local'); });
-    }
-    byId('oi-map-close').addEventListener('click', function () {
-      appState.mapOpen = false;
-      byId('oi-map-modal').hidden = true;
-      destroyModalMap5m();
-      renderDesktopMiniMap();
-    });
-
-    // 全螢幕靜態手繪圖：僅相連節點按鈕可點，點地圖空白處完全不移動
-    byId('oi-map-modal').addEventListener('click', function (ev) {
-      var scaleBtn = ev.target.closest('[data-map-scale]');
-      if (scaleBtn) {
-        appState.mapScaleMode = scaleBtn.getAttribute('data-map-scale') || 'local';
-        if (modalMap5m) modalMap5m.setOverview(appState.mapScaleMode === 'island');
-        else renderFullscreenMap();
-        return;
-      }
-      var hopBtn = ev.target.closest('[data-node-hop]');
-      if (hopBtn) {
-        moveNodeTo(hopBtn.getAttribute('data-node-hop'));
-        return;
-      }
-    });
-
     window.addEventListener('resize', function () {
-      renderDesktopMiniMap();
-      if (appState.mapOpen) renderFullscreenMap();
+      renderMapStage();
+      syncDrawerViewportInset();
     });
 
-    // 抽屜內部互動（關閉、對話送出、木箱存取、登出）
+    // 抽屜內部互動（關閉、吞掉手機背景手勢防誤走、此處頁籤與人物/物件/門戶、對話、木箱、登出）
     byId('oi-sheet-close').addEventListener('click', closeSheet);
+    byId('oi-sheet-backdrop').addEventListener('pointerdown', function (ev) {
+      if (ev.target === byId('oi-sheet-backdrop') && window.innerWidth < 960) {
+        ev.stopPropagation();
+        ev.preventDefault();
+      }
+    });
     byId('oi-sheet-backdrop').addEventListener('click', function (ev) {
       if (ev.target === byId('oi-sheet-backdrop')) {
+        ev.stopPropagation();
+        ev.preventDefault();
         closeSheet();
+        return;
+      }
+      var hereTabBtn = ev.target.closest('[data-here-tab]');
+      if (hereTabBtn) {
+        appState.hereTab = hereTabBtn.getAttribute('data-here-tab') || 'people';
+        renderActiveSheet();
+        return;
+      }
+      var openTalkBtn2 = ev.target.closest('[data-open-talk-token]');
+      if (openTalkBtn2) {
+        talkToPersonById(openTalkBtn2.getAttribute('data-open-talk-token'));
+        return;
+      }
+      var personBtn = ev.target.closest('[data-npc-id]');
+      if (personBtn) {
+        openTalkSheet(
+          personBtn.getAttribute('data-npc-id'),
+          personBtn.getAttribute('data-npc-name'),
+          personBtn.getAttribute('data-npc-role'),
+          personBtn.getAttribute('data-is-player') === '1'
+        );
+        return;
+      }
+      var objBtn = ev.target.closest('[data-object-id]');
+      if (objBtn) {
+        openObjectById(objBtn.getAttribute('data-object-id'));
+        return;
+      }
+      var moveBtn = ev.target.closest('[data-move-to]');
+      if (moveBtn) {
+        var dst = moveBtn.getAttribute('data-move-to');
+        var curSc = appState.view && appState.view.scene;
+        if (curSc && !curSc.indoor && !curSc.dungeon && window.Island5mEngine) {
+          walkToOutdoorExit(dst);
+        } else if (curSc && (curSc.indoor || curSc.dungeon) && window.IslandIndoorEngine) {
+          walkToIndoorExit(dst);
+        } else {
+          moveNodeTo(dst);
+        }
         return;
       }
       var topicBtn = ev.target.closest('[data-topic]');
@@ -2489,7 +2399,7 @@
           var curScB = appState.view && appState.view.scene;
           var dsB = window.Island5mEngine._debugState ? window.Island5mEngine._debugState() : null;
           if (curScB && !curScB.indoor && !curScB.dungeon && dsB && Math.hypot(dsB.x - dsB.anchorX, dsB.y - dsB.anchorY) > 12) {
-            var engB = modalMap5m || miniMap5m;
+            var engB = outdoorMap5m;
             var walkBack = engB && engB.walkToStopAnchor ? engB.walkToStopAnchor() : { distM: Math.round(Math.hypot(dsB.x - dsB.anchorX, dsB.y - dsB.anchorY) * 5) };
             closeSheet();
             showToast('你已走離站牌 ' + walkBack.distM + 'm，正靠雙腳走回站牌旁，抵達後即可候車登乘。');

@@ -3579,8 +3579,10 @@
 
     if (nodeChanged) {
       var prevId = liveState.nodeId;
+      var wasIndoorPrev = !!liveState.wasIndoor;
       liveState.prevNodeId = prevId;
       liveState.nodeId = sc.node_id;
+      liveState.wasIndoor = !!(sc.indoor || sc.dungeon);
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
 
@@ -3615,13 +3617,24 @@
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.clickRun = false;
-      } else if (!prevId && !liveState.transit && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
-        // Restore persisted continuous 5m footsteps across page reloads!
+      } else if (!liveState.transit && !sc.indoor && !sc.dungeon && (!prevId || wasIndoorPrev) && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
+        // Restore persisted continuous 5m footsteps across page reloads OR exiting ANY indoor building (houses, shrines, dungeons)!
         var savedPos = findNearestWalkable(me.world_5m_xy[0], me.world_5m_xy[1]);
-        liveState.x = savedPos[0];
-        liveState.y = savedPos[1];
-        liveState.lastSyncedX = savedPos[0];
-        liveState.lastSyncedY = savedPos[1];
+        if (!wasIndoorPrev || Math.hypot(savedPos[0] - anchor[0], savedPos[1] - anchor[1]) <= 36) {
+          liveState.x = savedPos[0];
+          liveState.y = savedPos[1];
+          liveState.lastSyncedX = savedPos[0];
+          liveState.lastSyncedY = savedPos[1];
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.clickRun = false;
+        } else {
+          liveState.x = anchor[0];
+          liveState.y = anchor[1];
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.clickRun = false;
+        }
       } else if (!liveState.transit) {
         var distToNew = Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]);
         // Only snap player on initial boot, exiting a vehicle, or truly disjoint indoor/node shift (> 20 tiles).
@@ -3849,7 +3862,8 @@
       follow: !opts.startOverview,
     };
     var viewW = 400, viewH = 300, dpr = 1;
-    var destroyed = false, rafId = 0;
+    var destroyed = false, rafId = 0, frozen = false;
+    var viewportInset = { right: 0, bottom: 0 };
     var keys = new Set();
     var dragging = false, dragMoved = false, dragStartX = 0, dragStartY = 0, dragCamX = 0, dragCamY = 0;
     var pointers = new Map(), pinchDist0 = 0, pinchZoom0 = initNearPx;
@@ -3870,15 +3884,20 @@
     }
 
     function fullIslandTilePx() {
-      return Math.min(viewW, viewH) * 0.90 / shared.worldTiles;
+      var availW = Math.max(120, viewW - viewportInset.right);
+      var availH = Math.max(120, viewH - viewportInset.bottom);
+      return Math.min(availW, availH) * 0.90 / shared.worldTiles;
     }
 
+    function centerX() { return Math.max(60, (viewW - viewportInset.right) * 0.5); }
+    function centerY() { return Math.max(60, (viewH - viewportInset.bottom) * 0.5); }
+
     function w2s(wx, wy) {
-      return [(wx - cam.x) * cam.tilePx + viewW * 0.5, (wy - cam.y) * cam.tilePx + viewH * 0.5];
+      return [(wx - cam.x) * cam.tilePx + centerX(), (wy - cam.y) * cam.tilePx + centerY()];
     }
 
     function s2w(sx, sy) {
-      return [(sx - viewW * 0.5) / cam.tilePx + cam.x, (sy - viewH * 0.5) / cam.tilePx + cam.y];
+      return [(sx - centerX()) / cam.tilePx + cam.x, (sy - centerY()) / cam.tilePx + cam.y];
     }
 
     function updateBtns() {
@@ -3896,8 +3915,8 @@
       var minZ = Math.max(0.012, fullIslandTilePx() * 0.85);
       var pt = s2w(sx, sy);
       cam.tilePx = Math.max(minZ, Math.min(MAX_TILE_PX, cam.tilePx * factor));
-      cam.x = pt[0] - (sx - viewW * 0.5) / cam.tilePx;
-      cam.y = pt[1] - (sy - viewH * 0.5) / cam.tilePx;
+      cam.x = pt[0] - (sx - centerX()) / cam.tilePx;
+      cam.y = pt[1] - (sy - centerY()) / cam.tilePx;
       updateBtns();
     }
 
@@ -4028,8 +4047,39 @@
         return;
       }
 
+      if (frozen) return;
+
       // Riding inside a live carriage or barge: foot movement is strictly locked until alighting!
       if (liveState.transit) {
+        return;
+      }
+
+      // Bird's-eye overview guard: NEVER set accidental cross-island walking targets when zoomed out!
+      // Instead, tapping focuses on the clicked settlement/spot; double-tap zooms in smoothly to inspect.
+      if (cam.tilePx < MICRO_THRESHOLD_PX) {
+        var owp = s2w(sx, sy);
+        var focusX = owp[0], focusY = owp[1];
+        if (shared.world && Array.isArray(shared.world.towns)) {
+          var bestT = null, bestD = 34;
+          for (var ti = 0; ti < shared.world.towns.length; ti++) {
+            var tw = shared.world.towns[ti];
+            if (!tw || !tw.tile) continue;
+            var tsp = w2s(tw.tile[0], tw.tile[1]);
+            var td = Math.hypot(sx - tsp[0], sy - tsp[1]);
+            if (td < bestD) { bestD = td; bestT = tw; }
+          }
+          if (bestT) {
+            focusX = bestT.tile[0];
+            focusY = bestT.tile[1];
+          }
+        }
+        cam.follow = false;
+        cam.x = focusX;
+        cam.y = focusY;
+        if (isDouble) {
+          cam.tilePx = Math.min(48, Math.max(cam.tilePx * 2.8, 12));
+        }
+        updateBtns();
         return;
       }
 
@@ -4127,7 +4177,7 @@
     }, { passive: false });
 
     function onKeyDown(e) {
-      if (destroyed || !isInputOwner()) return;
+      if (destroyed || frozen || !isInputOwner()) return;
       if (liveState.transit) return;
       var tag = e.target && e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -5862,7 +5912,7 @@
       var dt = Math.min(0.05, (now - lastT) / 1000);
       lastT = now;
 
-      if (shared.ready && viewW > 10 && viewH > 10) {
+      if (shared.ready && !frozen && viewW > 10 && viewH > 10) {
         if (isInputOwner()) {
           if (liveState.transit) {
             if (!wasRidingCam) {
@@ -6050,6 +6100,28 @@
         });
       },
       setOverview: setOverview,
+      setFrozen: function (on) {
+        frozen = !!on;
+        if (frozen) {
+          keys.clear();
+          dragging = false;
+          pointers.clear();
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.pendingMoveNode = null;
+          liveState.pendingEnterDoor = null;
+          liveState.pendingInspectProp = null;
+          liveState.clickRun = false;
+          liveState.activeDoor = null;
+          if (doorPrompt) doorPrompt.hidden = true;
+        } else {
+          resize();
+        }
+      },
+      setViewportInset: function (inset) {
+        viewportInset.right = Math.max(0, Number(inset && inset.right) || 0);
+        viewportInset.bottom = Math.max(0, Number(inset && inset.bottom) || 0);
+      },
       centerOnPlayer: function () {
         cam.follow = true;
         cam.x = liveState.x;

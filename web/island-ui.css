@@ -1864,9 +1864,9 @@ button, input, select {
 .m5-door-prompt {
   position: absolute;
   left: 50%;
-  bottom: 34px;
+  bottom: 58px;
   transform: translateX(-50%);
-  z-index: 8;
+  z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1895,7 +1895,7 @@ button, input, select {
 .m5-scale {
   position: absolute;
   left: 10px;
-  bottom: 8px;
+  bottom: 48px;
   z-index: 6;
   display: inline-flex;
   align-items: center;
@@ -1914,4 +1914,381 @@ button, input, select {
   height: 5px;
   border: 1.5px solid #f3ece0;
   border-top: none;
+}
+
+/* ═══ 全幅地圖主舞台（日期時間頂欄以下 100% 室外 5m / 室內 1m 逐格地圖） ═══ */
+.oi-map-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  background: var(--map-sea);
+}
+
+.oi-stage-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.oi-stage-layer canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* 左上極薄單行地名＋異常體感膠囊 */
+.oi-place-hud {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 118px);
+  pointer-events: none;
+}
+
+.oi-place-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 214, 146, 0.45);
+  background: rgba(24, 19, 14, 0.78);
+  backdrop-filter: blur(6px);
+  color: #f8f1e2;
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.32);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oi-place-pill:hover {
+  background: rgba(34, 27, 20, 0.90);
+  border-color: rgba(246, 214, 146, 0.82);
+}
+
+.oi-place-tag {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(200, 100, 59, 0.88);
+  color: #fff7eb;
+  font-weight: 700;
+}
+
+.oi-place-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oi-cue-pill {
+  pointer-events: auto;
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(235, 134, 104, 0.65);
+  background: rgba(138, 37, 27, 0.86);
+  backdrop-filter: blur(5px);
+  color: #fff4ef;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.34);
+  white-space: nowrap;
+}
+
+/* 底緣浮層（高優先單槽狀態卡 z-index:82 永不被抽屜遮蔽；1 行活字幕條 z-index:20 讓位於抽屜） */
+.oi-stage-bottom-hud {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.oi-priority-slot {
+  position: relative;
+  z-index: 82;
+  pointer-events: auto;
+  width: min(100%, 540px);
+}
+
+.oi-priority-slot .oi-skirmish-card {
+  margin: 0;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--bg-surface) 95%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(18, 12, 6, 0.32);
+}
+
+.oi-priority-secondary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  justify-content: flex-end;
+}
+
+.oi-priority-chip {
+  pointer-events: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(246, 214, 146, 0.65);
+  background: rgba(24, 19, 14, 0.88);
+  color: #fcebd0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+}
+
+.oi-subtitle-bar {
+  position: relative;
+  z-index: 20;
+  pointer-events: auto;
+  width: min(100%, 620px);
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(232, 206, 162, 0.35);
+  background: rgba(22, 17, 13, 0.78);
+  backdrop-filter: blur(6px);
+  color: #f6efe2;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.oi-subtitle-bar.is-happening {
+  border-color: rgba(232, 168, 86, 0.72);
+  background: rgba(34, 23, 15, 0.88);
+}
+
+.oi-subtitle-badge {
+  flex: 0 0 auto;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(214, 148, 66, 0.25);
+  color: #f7d294;
+}
+
+.oi-subtitle-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oi-subtitle-cta {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  color: #f4cb87;
+  font-weight: 700;
+}
+
+/* 活群戲點擊展開輕卡（浮於字幕條上方，可一鍵互動或收起） */
+.oi-subtitle-expanded {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oi-subtitle-exp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #f5cd8c;
+}
+
+.oi-subtitle-exp-body {
+  font-size: 0.86rem;
+  line-height: 1.55;
+  color: #fbf4e8;
+  white-space: normal;
+}
+
+.oi-subtitle-exp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.oi-subtitle-exp-actions .oi-happening-btn {
+  background: rgba(248, 240, 224, 0.14);
+  border-color: rgba(245, 205, 140, 0.52);
+  color: #fff5e3;
+}
+
+/* 底欄按鈕徽點 */
+.oi-nav-btn {
+  position: relative;
+}
+
+.oi-nav-dot {
+  position: absolute;
+  top: 7px;
+  right: calc(50% - 22px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-main);
+  box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+/* 「此處」抽屜分頁籤與摘要區 */
+.oi-here-summary {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-elevated);
+  margin-bottom: 10px;
+}
+
+.oi-here-crumb {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  margin-bottom: 3px;
+}
+
+.oi-here-desc {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.62;
+  color: var(--ink-main);
+}
+
+.oi-here-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.oi-here-tab {
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-line);
+  background: var(--bg-elevated);
+  color: var(--ink-sub);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.oi-here-tab.active {
+  background: var(--accent-main);
+  color: var(--accent-main-ink);
+  border-color: var(--accent-main);
+}
+
+.oi-here-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oi-here-empty {
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+  padding: 10px 4px;
+  text-align: center;
+}
+
+/* 雙端自適應抽屜：手機貼底 56dvh（保留上方地圖與狀態卡實高），桌機右側 380px 半透明側抽屜 */
+@media (max-width: 959px) {
+  .oi-sheet-backdrop {
+    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
+    background: rgba(15, 11, 7, 0.28);
+  }
+  .oi-bottom-sheet {
+    width: 100%;
+    max-height: calc(56dvh - var(--oi-priority-h, 0px));
+    margin-bottom: var(--oi-priority-h, 0px);
+    border-radius: 16px 16px 0 0;
+  }
+}
+
+@media (min-width: 960px) {
+  .oi-sheet-backdrop {
+    top: 46px;
+    bottom: 54px;
+    left: 0;
+    right: 0;
+    background: transparent;
+    justify-content: flex-end;
+    align-items: stretch;
+    pointer-events: none;
+  }
+  .oi-bottom-sheet {
+    pointer-events: auto;
+    width: 380px;
+    max-width: 42vw;
+    height: 100%;
+    max-height: none;
+    border-radius: 0;
+    border-top: none;
+    border-left: 1px solid var(--border-line);
+    background: color-mix(in srgb, var(--bg-surface) 93%, transparent);
+    backdrop-filter: blur(10px);
+    box-shadow: -8px 0 28px rgba(24, 16, 8, 0.16);
+    padding-bottom: 12px;
+  }
+  body.oi-drawer-open .oi-stage-bottom-hud {
+    right: 392px;
+  }
+  body.oi-drawer-open .m5-top-controls,
+  body.oi-drawer-open .in1m-top-controls {
+    right: 392px;
+  }
+}
+
+/* 室內 1m×1m 逐格地圖頂右控件（與室外 🗺️/📍 視覺一致） */
+.in1m-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.in1m-top-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 12;
+  display: flex;
+  gap: 8px;
 }

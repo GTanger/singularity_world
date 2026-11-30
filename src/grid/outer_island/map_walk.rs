@@ -649,25 +649,47 @@ pub fn handle_player_move_request(
     }
 
     if mode == "node" {
+        let prev_indoor = delta
+            .actors
+            .get(&aid)
+            .and_then(|a| doc.nodes.get(&a.node_id))
+            .is_some_and(|n| n.indoor || n.dungeon);
         let msg = apply_move_step(doc, delta, clock, &aid, target_node, now_ms)?;
         let sub = compiled_island_substrate(doc);
         if let Some(dst_nd) = doc.nodes.get(target_node) {
             let (tx, ty) = node_target_xy(doc, sub, dst_nd);
+            let dst_is_indoor = dst_nd.indoor || dst_nd.dungeon;
             if let Some(a) = delta.actors.get_mut(&aid) {
                 a.walk_waypoints.clear();
                 a.walk_goal_enter_node = None;
                 a.route_plan.clear();
                 a.map_gx = tx as f32 + 0.5;
                 a.map_gy = ty as f32 + 0.5;
-                if !dst_nd.indoor
-                    && !dst_nd.dungeon
-                    && let (Some(w5x), Some(w5y)) = (gx_opt, gy_opt)
+                if let (Some(w5x), Some(w5y)) = (gx_opt, gy_opt)
                     && w5x.is_finite()
                     && w5y.is_finite()
                     && (0.0..=38_425.0).contains(&w5x)
                     && (0.0..=38_425.0).contains(&w5y)
                 {
-                    a.world_5m_xy = Some([w5x, w5y]);
+                    if !dst_is_indoor {
+                        // Outdoor -> Outdoor walk arrival: persist true outdoor 5m feet.
+                        a.world_5m_xy = Some([w5x, w5y]);
+                    } else if !prev_indoor {
+                        // Outdoor -> Indoor doorway entry: snapshot exact doorstep 5m feet for return/reload.
+                        let within_step = a
+                            .world_5m_xy
+                            .map(|[px, py]| (w5x - px).hypot(w5y - py) <= 45.0)
+                            .unwrap_or(true);
+                        if within_step {
+                            a.world_5m_xy = Some([w5x, w5y]);
+                        }
+                    }
+                }
+                if dst_is_indoor && let Some(w) = a.waiting_transit.take() {
+                    push_breath(
+                        a,
+                        format!("你邁步入內，已取消站牌候車待乘【{}】。", w.line_name),
+                    );
                 }
                 a.mark_mutated();
             }
