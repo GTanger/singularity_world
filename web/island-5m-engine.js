@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r69';
+  var VER = '20261130r70';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -71,6 +71,7 @@
     peakSprites: [],
     boulderSprites: [],
     dirtTileCanvas: null,
+    darkCobbleTile: null,
     meadowCanvas: null,
     hillshadeCanvas: null,
     townSpatial: new Map(),
@@ -443,11 +444,10 @@
     // 2. Zeon River flowing continuously West -> East: smooth funnel from outer river into straight stone-banked 2-tile city canal & straight out to harbor sea at dx >= 15
     for (var rx = -28; rx <= 15; rx++) {
       if (rx < -14) {
-        // Claim bank margin dy=2..9 inside blueprint so outer 6-tile river cannot form a boxy bulge at the west wall
+        // Claim bank margin dy=2..9 inside blueprint so outer 6-tile river tapers smoothly into the 2-tile city watergate without a harsh 90-deg T-step
         for (var ryClr = 2; ryClr <= 9; ryClr++) setRec(cx + rx, cy + ryClr, { g: G_GRASS });
-        var tFun = Math.max(0, Math.min(1, (-18 - rx) / 10));
-        var topR = rx >= -18 ? 5 : (5 - Math.round(tFun * 1.1));
-        var botR = rx >= -18 ? 6 : (6 + Math.round(tFun * 1.1));
+        var topR = rx >= -20 ? 5 : 4;
+        var botR = rx >= -24 ? 6 : 7;
         for (var ryf = topR; ryf <= botR; ryf++) {
           setRec(cx + rx, cy + ryf, { g: G_GRASS, ov: OV_RIVER });
         }
@@ -994,8 +994,10 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -2; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    [[-3, 23], [5, 22]].forEach(function (pr) {
-      for (var psx = 6; psx <= pr[1]; psx++) b.setRec(cx - psx, cy + pr[0], { ov: OV_PIER });
+    [[-3, 24], [5, 23]].forEach(function (pr) {
+      // Stone harbor causeway across dry beachfront (dx=-6..-15) so wooden piers ONLY span over open strait water (dx<=-16)!
+      for (var cax = 6; cax <= 15; cax++) b.setRec(cx - cax, cy + pr[0], { ov: OV_ROAD_STONE });
+      for (var psx = 16; psx <= pr[1]; psx++) b.setRec(cx - psx, cy + pr[0], { ov: OV_PIER });
       for (var pwy = -1; pwy <= 1; pwy++) b.setRec(cx - pr[1], cy + pr[0] + pwy, { ov: OV_PIER });
     });
     b.placeShop('gale_carriage', -3, -3, DOOR_W, BLD_ROOF_SLATE, lm[3], 'strait_warehouse');
@@ -1012,8 +1014,8 @@
     b.shopCoords.set('ferry_row', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('rope_shed_ln', [cx - 4.5, cy + 7.5]);
     b.shopCoords.set('star_watch_ln', [cx + 4.5, cy + 6.5]);
-    b.placeDecor(-9.2, -3.80, 'harbor_crane_crates', 1.38, 2.55);
-    b.placeDecor(-9.2, 6.75, 'harbor_crane_crates', 1.35, -2.55);
+    b.placeDecor(-14.2, -4.35, 'harbor_crane_crates', 1.38, 2.55);
+    b.placeDecor(-14.2, 6.45, 'harbor_crane_crates', 1.35, -2.55);
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.45, 0.05);
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.35, -0.08);
     b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.35, 1.48);
@@ -1228,7 +1230,7 @@
             }
           }
         }
-        for (var jp = 3; jp <= 5; jp++) b.setRec(cx + bDirX * jp, cy + bDirY * jp, { ov: OV_PIER });
+        for (var jp = 4; jp <= 6; jp++) b.setRec(cx + bDirX * jp, cy + bDirY * jp, { ov: OV_PIER });
       }
       b.placeDecor(2.4 * flipX, 1.8 * flipY, 'fish_rack_yard', 1.30, 0.08 * flipX);
       b.placeDecor(-2.8 * flipX, 2.8 * flipY, 'boat_drydock', 1.25, -0.10 * flipX);
@@ -1244,17 +1246,18 @@
       }
       b.carvePath([[-6 * flipX, -2 * flipY], [-2 * flipX, 0], [0, 0], [3 * flipX, 1 * flipY], [6 * flipX, -1 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, -5 * flipY], [0, 0], [1 * flipX, 5 * flipY]], OV_ROAD_DIRT);
-      b.placeDecor(1.6 * flipX, 0.6 * flipY, 'campfire_wagon_yard', 1.40, 0.06 * flipX);
+      // Place campfire wagon yard in open grassy clearing beside crossroads (never blocking the dirt lane!)
+      b.placeDecor(2.4 * flipX, -2.5 * flipY, 'campfire_wagon_yard', 1.40, 0.06 * flipX);
       pool = ['pine_log_cabin', 'pine_lodge_long', 'pine_charcoal_hut', 'pine_horse_stable', 'house_wood_b'];
     } else if (ruralKind === 'keep') {
-      for (var kdy = -6; kdy <= 6; kdy++) {
-        for (var kdx = -6; kdx <= 6; kdx++) {
-          if (Math.abs(kdx) + Math.abs(kdy) <= 9) b.setRec(cx + kdx, cy + kdy, { g: G_COBBLE });
+      // Exact 45-degree symmetric stone keep octagon (ZERO diagonal wall gaps, ZERO stone floor poking outside walls!)
+      for (var kdy = -5; kdy <= 5; kdy++) {
+        for (var kdx = -5; kdx <= 5; kdx++) {
+          if (Math.abs(kdx) + Math.abs(kdy) <= 8) b.setRec(cx + kdx, cy + kdy, { g: G_COBBLE });
         }
       }
-      b.carvePath([[-6, -2], [-3, -6], [3, -6], [6, -2], [6, 3], [3, 6], [-3, 6], [-6, 3], [-6, -2]], OV_WALL);
-      b.setRec(cx, cy + 6, { clearOv: OV_WALL, ov: OV_ROAD_STONE });
-      b.setRec(cx + 1, cy + 6, { clearOv: OV_WALL, ov: OV_ROAD_STONE });
+      b.carvePath([[-6, -3], [-3, -6], [3, -6], [6, -3], [6, 3], [3, 6], [-3, 6], [-6, 3], [-6, -3]], OV_WALL);
+      b.setRec(cx, cy + 6, { clearOv: OV_WALL, g: G_COBBLE, ov: OV_ROAD_STONE });
       b.carvePath([[0, 6], [0, 0], [-3 * flipX, -1], [3 * flipX, -1]], OV_ROAD_STONE);
       for (var kpy = -1; kpy <= 1; kpy++) {
         for (var kpx = -1; kpx <= 1; kpx++) b.setRec(cx + kpx, cy + kpy, { g: G_COBBLE, ov: OV_ROAD_STONE });
@@ -1262,7 +1265,7 @@
       if (hasWorkshop) {
         b.placeShop('workshop', -2 * flipX, -2, DOOR_S, BLD_ROOF_RED, tName + '百工農具集坊', 'keep_stone_hall');
       }
-      b.placeDecor(3.2 * flipX, -3.2, 'north_watch_tower', 1.45, 0);
+      b.placeDecor(2.9 * flipX, -2.9, 'north_watch_tower', 1.45, 0);
       pool = ['keep_barracks', 'north_basalt_croft', 'keep_stone_hall', 'house_slate_b'];
     } else if (ruralKind === 'market') {
       b.carvePath([[-7 * flipX, 2 * flipY], [-3 * flipX, 0], [0, 0], [4 * flipX, -1 * flipY], [7 * flipX, -3 * flipY]], OV_ROAD_STONE);
@@ -2587,6 +2590,23 @@
     return 0; // DOOR_S
   }
 
+  // Pre-tinted opaque dark-granite stone tile (eliminates alpha-stacking triangles in 3×3 stone plazas & intersections!)
+  function getDarkCobbleTile() {
+    if (shared.darkCobbleTile) return shared.darkCobbleTile;
+    var src = shared.tiles.cobble;
+    if (!src) return null;
+    var w = src.naturalWidth || src.width || 160;
+    var h = src.naturalHeight || src.height || 160;
+    var c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    var g = c.getContext('2d');
+    g.drawImage(src, 0, 0, w, h);
+    g.fillStyle = 'rgba(42, 46, 54, 0.36)';
+    g.fillRect(0, 0, w, h);
+    shared.darkCobbleTile = c;
+    return c;
+  }
+
   function drawTileOverlay(ctx, tx, ty, sx, sy, s, ov) {
     if (ov & OV_RIVER) {
       var rm = neighborMask8(tx, ty, function (x, y) {
@@ -2634,15 +2654,14 @@
     if (ov & OV_ROAD_STONE) {
       var sm8 = rawMask8(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
       var oxC = sx - tx * s, oyC = sy - ty * s;
-      var cobPatMicro = shared.tiles.cobble ? getCachedPattern(ctx, shared.tiles.cobble) : null;
+      var darkCobSrc = getDarkCobbleTile() || shared.tiles.cobble;
+      var cobPatMicro = darkCobSrc ? getCachedPattern(ctx, darkCobSrc) : null;
       if (cobPatMicro && cobPatMicro.setTransform && typeof DOMMatrix !== 'undefined') {
-        var scCm = (s * 1.15) / (shared.tiles.cobble.naturalWidth || 160);
+        var scCm = (s * 1.15) / (darkCobSrc.naturalWidth || darkCobSrc.width || 160);
         cobPatMicro.setTransform(new DOMMatrix().translate(oxC, oyC).scale(scCm, scCm));
       }
-      // Dark stone ashlar avenue with crisp curb so main roads pop cleanly off light port flagstone blocks!
-      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.88, 'rgba(38, 34, 28, 0.42)');
-      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.82, cobPatMicro || '#9c9282');
-      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.82, 'rgba(42, 46, 54, 0.36)');
+      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.88, '#4a463f');
+      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.82, cobPatMicro || '#8c867a');
     }
     if (ov & OV_BRIDGE) {
       var bm = neighborMask(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE);
@@ -3484,23 +3503,23 @@
       if (preOv) drawTileOverlay(bctx, ovTiles[oi0], ovTiles[oi0 + 1], ovTiles[oi0 + 2], ovTiles[oi0 + 3], s, preOv);
     }
     if (stoneRoadTiles.length > 0) {
-      var cobPatRoad = shared.tiles.cobble ? getCachedPattern(bctx, shared.tiles.cobble) : null;
+      var darkRoadSrc = getDarkCobbleTile() || shared.tiles.cobble;
+      var cobPatRoad = darkRoadSrc ? getCachedPattern(bctx, darkRoadSrc) : null;
       if (cobPatRoad && cobPatRoad.setTransform && typeof DOMMatrix !== 'undefined') {
-        var scRd = (s * 1.15) / (shared.tiles.cobble.naturalWidth || 160);
+        var scRd = (s * 1.15) / (darkRoadSrc.naturalWidth || darkRoadSrc.width || 160);
         cobPatRoad.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scRd, scRd));
       }
-      // Pass 5a: unified outer dark stone curb (ZERO internal tile-border scallops!)
+      // Pass 5a: unified opaque outer dark stone curb (ZERO alpha-stacking or tile-border scallops!)
       for (var sri1 = 0; sri1 < stoneRoadTiles.length; sri1 += 4) {
         var rtx1 = stoneRoadTiles[sri1], rty1 = stoneRoadTiles[sri1 + 1], rsx1 = stoneRoadTiles[sri1 + 2], rsy1 = stoneRoadTiles[sri1 + 3];
         var rsm1 = rawMask8(rtx1, rty1, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
-        strokeOrganicRoadTile(bctx, rsx1, rsy1, s, rsm1, 0.88, 'rgba(38, 34, 28, 0.42)');
+        strokeOrganicRoadTile(bctx, rsx1, rsy1, s, rsm1, 0.88, '#5a554c');
       }
-      // Pass 5b: unified stone cobble fill + deep granite avenue wash
+      // Pass 5b: unified opaque pre-tinted granite avenue fill (100% uniform 3×3 plazas!)
       for (var sri2 = 0; sri2 < stoneRoadTiles.length; sri2 += 4) {
         var rtx2 = stoneRoadTiles[sri2], rty2 = stoneRoadTiles[sri2 + 1], rsx2 = stoneRoadTiles[sri2 + 2], rsy2 = stoneRoadTiles[sri2 + 3];
         var rsm2 = rawMask8(rtx2, rty2, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
-        strokeOrganicRoadTile(bctx, rsx2, rsy2, s, rsm2, 0.82, cobPatRoad || '#9c9282');
-        strokeOrganicRoadTile(bctx, rsx2, rsy2, s, rsm2, 0.82, 'rgba(42, 46, 54, 0.36)');
+        strokeOrganicRoadTile(bctx, rsx2, rsy2, s, rsm2, 0.82, cobPatRoad || '#8c867a');
       }
     }
     for (var oi1 = 0; oi1 < ovTiles.length; oi1 += 5) {
@@ -6923,14 +6942,14 @@
           strokeConnectedNetwork(townDirtPaths, 0.94, dirtPatM || 'rgba(202, 180, 138, 0.88)', 0.92);
         }
         if (townRoads.length > 0) {
-          var cobPat = getCachedPattern(ctx, shared.tiles.cobble);
+          var darkCobMid = getDarkCobbleTile() || shared.tiles.cobble;
+          var cobPat = getCachedPattern(ctx, darkCobMid);
           if (cobPat && cobPat.setTransform && typeof DOMMatrix !== 'undefined') {
-            var scCb = (s * 1.2) / (shared.tiles.cobble.naturalWidth || 160);
+            var scCb = (s * 1.2) / (darkCobMid.naturalWidth || darkCobMid.width || 160);
             cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCb, scCb));
           }
-          strokeConnectedNetwork(townRoads, 0.92, 'rgba(38, 34, 28, 0.40)', 1.0);
-          strokeConnectedNetwork(townRoads, 0.86, cobPat || '#9c9282', 1.0);
-          strokeConnectedNetwork(townRoads, 0.86, 'rgba(42, 46, 54, 0.36)', 1.0);
+          strokeConnectedNetwork(townRoads, 0.92, '#5a554c', 1.0);
+          strokeConnectedNetwork(townRoads, 0.86, cobPat || '#8c867a', 1.0);
         }
         if (townCanals.length > 0) {
           // Only draw procedural river/pond overlays OUTSIDE hand-painted town watercolor insets (keeps WGH's pure watercolor Zeon River untouched!)

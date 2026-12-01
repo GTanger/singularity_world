@@ -201,9 +201,10 @@
       g.addProp({ kind: 'rug', x: 6, y: 2.1, w: 4, h: 2, color: 'red', solid: false });
       g.addProp({ kind: 'hearth', x: 7, y: 1, w: 2, h: 1, dir: 'S' });
       g.addProp({ kind: 'cabinet', x: 3, y: 1, w: 2, h: 1, dir: 'S' });
-      // 西側一體成型 L 型橡木吧台（單一多邊形無接縫）＋ 酒桶與圓凳
+      // 西側一體成型 L 型橡木吧台（單一多邊形無接縫，南端 (2,8) 留酒保出入豁口）＋ 酒桶與圓凳
       g.addProp({ kind: 'bar_l', x: 2, y: 4, w: 3, h: 5, solid: false });
-      for (var bx = 2; bx <= 4; bx++) { g.solid[4 * g.w + bx] = 1; g.solid[8 * g.w + bx] = 1; }
+      for (var bx = 2; bx <= 4; bx++) { g.solid[4 * g.w + bx] = 1; }
+      g.solid[8 * g.w + 3] = 1; g.solid[8 * g.w + 4] = 1;
       for (var by = 5; by <= 7; by++) { g.solid[by * g.w + 4] = 1; }
       g.addProp({ kind: 'barrel', x: 1, y: 5 }); g.addProp({ kind: 'barrel', x: 1, y: 6 }); g.addProp({ kind: 'barrel', x: 1, y: 7 });
       g.addProp({ kind: 'barrel', x: 1, y: 10 }); g.addProp({ kind: 'barrel', x: 2, y: 10 }); g.addProp({ kind: 'crate', x: 1, y: 11 });
@@ -309,7 +310,7 @@
       }
       g.spawn = [7.5, 9.2];
       g.npcSpots = [[6.5, 4.5], [6.5, 7.5], [9.5, 7.5], [3.5, 5.5]];
-      g.objSpots = [[4.5, 3.5], [9.5, 8.5], [8.5, 8.5]];
+      g.objSpots = [[4.5, 3.5], [9.5, 7.2], [8.5, 8.5]];
     } else if (arch === 'carriage') {
       g = createRoom(14, 10, FL_COBBLE, ST_WALL_STONE);
       g.theme = 'stone';
