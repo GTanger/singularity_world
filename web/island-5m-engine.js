@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r53';
+  var VER = '20261130r54';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -501,10 +501,10 @@
       if ((rec.ov & OV_RIVER) && (rec.ov & (OV_ROAD_STONE | OV_ROAD_DIRT))) rec.ov |= OV_BRIDGE;
     });
 
-    // 7. Place the 6 Permanent Named Landmark Shops (1-tile standalone, NEVER move!)
+    // 7. Place the 6 Permanent Named Landmark Shops (1-tile standalone, natural harbor sand ground beneath!)
     WGH_PERMANENT_SHOPS.forEach(function (shop) {
       var stx = cx + shop.dx, sty = cy + shop.dy;
-      setRec(stx, sty, { g: G_COBBLE, bld: shop.bld, door: shop.door });
+      setRec(stx, sty, { bld: shop.bld, door: shop.door });
       labels.set(stx + ',' + sty, shop.label);
       permanentDoors.set(stx + ',' + sty, {
         tx: stx, ty: sty, side: shop.door, bld: shop.bld,
@@ -563,7 +563,7 @@
     var wghLimit = Math.min(wghTargetRes, wghCandidates.length);
     for (var wi = 0; wi < wghLimit; wi++) {
       var wc = wghCandidates[wi];
-      setRec(wc.htx, wc.hty, { g: G_COBBLE, bld: wc.bld, door: wc.door });
+      setRec(wc.htx, wc.hty, { bld: wc.bld, door: wc.door });
     }
 
     // 9. Irrigated Riverbank Wheat Farm outside the West Gate (nestled on fertile Zeon River meadow apron, connected directly to West Gate road — never floating on bare beach sand!)
@@ -602,7 +602,10 @@
         var htx = Number(spk[0]), hty = Number(spk[1]);
         houses.push({ tx: htx, ty: hty, bld: rec.bld, door: rec.door });
         var wPool = rec.bld === BLD_ROOF_SLATE ? WGH_RES_POOL_SLATE : WGH_RES_POOL_RED;
-        houseSprites.set(k, wPool[Math.floor(hash2(htx * 13 + 7, hty * 19 + 3, 911) * wPool.length) % wPool.length]);
+        var spPicked = wPool[Math.floor(hash2(htx * 13 + 7, hty * 19 + 3, 911) * wPool.length) % wPool.length];
+        // Directional sailcloth awning sprite only belongs on south-facing doors so the awning never points backwards!
+        if (spPicked === 'wgh_sailmaker' && rec.door !== DOOR_S) spPicked = 'house_slate_b';
+        houseSprites.set(k, spPicked);
       }
     });
     var decorProps = [
@@ -658,7 +661,7 @@
     function placeShop(subKey, dx, dy, door, bld, label, sprite) {
       var tx = cx + dx, ty = cy + dy;
       var k = tx + ',' + ty;
-      setRec(tx, ty, { g: G_COBBLE, clearOv: OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE, bld: bld, door: door });
+      setRec(tx, ty, { clearOv: OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE, bld: bld, door: door });
       labels.set(k, label);
       landmarkSprites.set(k, sprite);
       permanentDoors.set(k, { tx: tx, ty: ty, side: door, bld: bld, label: label });
@@ -2167,17 +2170,17 @@
     ctx.restore();
   }
 
-  // Anchor doorplate strictly outside the building's true rendered roof eaves on the street (ZERO roof overlap across all 34 towns!)
+  // Anchor doorplate strictly outside the building's full sprite bounding box on the street (mathematically ZERO roof overlap at any zoom!)
   function doorplateAnchorForTile(hsx, hsy, s, doorSide, bGeom, tx, ty, textLen) {
     var cx = bGeom ? bGeom.cx : (hsx + s * 0.5);
     var cy = bGeom ? bGeom.cy : (hsy + s * 0.5);
-    var roofHW = bGeom ? bGeom.halfW * 0.96 : s * 0.50;
-    var roofHH = bGeom ? bGeom.halfH * 0.96 : s * 0.50;
+    var roofHW = bGeom ? bGeom.halfW : s * 0.50;
+    var roofHH = bGeom ? bGeom.halfH : s * 0.50;
     if (doorSide === DOOR_N) {
-      return { x: cx, y: Math.min(cy - roofHH - 14, hsy - 14), align: 'center', clampX: null };
+      return { x: cx, y: Math.min(cy - roofHH - 16, hsy - 16), align: 'center', clampX: null };
     }
     if (doorSide === DOOR_S) {
-      return { x: cx, y: Math.max(cy + roofHH + 14, hsy + s + 14), align: 'center', clampX: null };
+      return { x: cx, y: Math.max(cy + roofHH + 16, hsy + s + 16), align: 'center', clampX: null };
     }
     if (doorSide === DOOR_E || doorSide === DOOR_W) {
       var isE = (doorSide === DOOR_E);
@@ -2225,9 +2228,9 @@
     var g = c.getContext('2d');
     g.fillStyle = active ? 'rgba(138, 88, 28, 0.24)' : 'rgba(34, 24, 14, 0.16)';
     g.beginPath(); g.roundRect(5, 8, w - 10, h - 12, 4); g.fill();
-    g.fillStyle = active ? '#e9d6a9' : 'rgba(208, 194, 168, 0.70)';
-    g.strokeStyle = active ? 'rgba(148, 92, 28, 0.78)' : 'rgba(72, 56, 38, 0.34)';
-    g.lineWidth = active ? 1.8 : 1.2;
+    g.fillStyle = active ? '#ebd8a8' : 'rgba(192, 176, 148, 0.90)';
+    g.strokeStyle = active ? 'rgba(148, 88, 22, 0.90)' : 'rgba(64, 48, 32, 0.62)';
+    g.lineWidth = active ? 1.8 : 1.4;
     g.beginPath(); g.roundRect(7, 6, w - 14, h - 12, 3.5); g.fill(); g.stroke();
     g.strokeStyle = active ? 'rgba(128, 80, 24, 0.32)' : 'rgba(68, 52, 36, 0.22)';
     g.lineWidth = 1.0;
@@ -2681,12 +2684,12 @@
       var rec = ha.meta[spriteKey];
       var sheetImg = resolveAtlasSheetImg(rec);
       if (rec && sheetImg) {
-        var scaleMul = isLandmark ? 1.36 : 1.14;
+        var scaleMul = isLandmark ? 1.24 : 1.04;
         var aspect = rec.w / Math.max(1, rec.h);
         var dw = drawSz * scaleMul, dh = drawSz * scaleMul;
         if (aspect > 1.0) dh = dw / aspect; else dw = dh * aspect;
-        var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.04;
-        var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.04;
+        var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.02;
+        var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.02;
         var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
         return {
           hasAtlas: true, spriteKey: spriteKey, rec: rec, sheetImg: sheetImg, isLandmark: isLandmark,
@@ -2703,8 +2706,8 @@
 
   function doorThresholdPos(bGeom, doorSide, doorH) {
     var dv = DOOR_VEC[doorSide];
-    var offX = dv[0] * (bGeom.halfW * 0.88 + doorH * 0.18);
-    var offY = dv[1] * (bGeom.halfH * 0.88 + doorH * 0.18);
+    var offX = dv[0] * (bGeom.halfW * 0.94 + doorH * 0.34);
+    var offY = dv[1] * (bGeom.halfH * 0.94 + doorH * 0.34);
     return [bGeom.cx + offX, bGeom.cy + offY];
   }
 
@@ -5739,6 +5742,17 @@
             ctx.restore();
           }
         }
+        // Update bottom-left metric scale bar on WebGL2 path too (previously skipped by early return!)
+        var pxPerMG = s / TILE_M;
+        var stepsMG = [1, 2, 5, 10, 20, 50, 100, 500, 1000, 5000, 20000];
+        var chosenG = 5;
+        for (var siG = 0; siG < stepsMG.length; siG++) {
+          var wpxG = stepsMG[siG] * pxPerMG;
+          if (wpxG >= 80 && wpxG <= 170) { chosenG = stepsMG[siG]; break; }
+          if (wpxG < 80) chosenG = stepsMG[siG];
+        }
+        scaleBar.style.width = Math.max(24, Math.min(170, Math.round(chosenG * pxPerMG))) + 'px';
+        scaleTxt.textContent = chosenG >= 1000 ? (chosenG / 1000) + ' km' : chosenG + ' m';
         return;
       }
 

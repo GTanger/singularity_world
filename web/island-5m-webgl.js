@@ -96,24 +96,24 @@
     g.beginPath();
     g.roundRect(7, 13, w - 14, h - 18, 6);
     g.fill();
-    // Flat weathered sandstone/limestone welcome flagstone slab
+    // Flat weathered slate-sandstone welcome flagstone slab (clearly legible on both sand & cobble while staying under roof eaves!)
     var grad = g.createLinearGradient(0, 8, 0, h - 8);
     if (active) {
-      grad.addColorStop(0, '#efe1bc');
-      grad.addColorStop(1, '#d8c18e');
+      grad.addColorStop(0, '#f3e3ba');
+      grad.addColorStop(1, '#d8bd84');
     } else {
-      grad.addColorStop(0, 'rgba(214, 200, 174, 0.72)');
-      grad.addColorStop(1, 'rgba(186, 170, 142, 0.64)');
+      grad.addColorStop(0, 'rgba(196, 180, 152, 0.92)');
+      grad.addColorStop(1, 'rgba(164, 148, 120, 0.88)');
     }
     g.fillStyle = grad;
-    g.strokeStyle = active ? 'rgba(148, 92, 28, 0.78)' : 'rgba(72, 56, 38, 0.36)';
-    g.lineWidth = active ? 2.4 : 1.6;
+    g.strokeStyle = active ? 'rgba(148, 88, 22, 0.90)' : 'rgba(64, 48, 32, 0.62)';
+    g.lineWidth = active ? 2.4 : 1.8;
     g.beginPath();
     g.roundRect(10, 9, w - 20, h - 18, 5);
     g.fill();
     g.stroke();
     // Subtle hand-inked stone flagstone seam lines
-    g.strokeStyle = active ? 'rgba(128, 80, 24, 0.34)' : 'rgba(68, 52, 36, 0.22)';
+    g.strokeStyle = active ? 'rgba(128, 80, 24, 0.40)' : 'rgba(64, 48, 32, 0.34)';
     g.lineWidth = 1.2;
     g.beginPath();
     g.moveTo(w * 0.36, 11); g.lineTo(w * 0.36, h - 11);
