@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r56';
+  var VER = '20261130r57';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -61,6 +61,8 @@
       regionalBImg: null,
       regionalCImg: null,
       regionalDImg: null,
+      packs: {},
+      packLoading: {},
       propsImg: null,
       meta: null,
     },
@@ -594,38 +596,49 @@
       }
     });
 
-    // Collect all real placed residential houses with neighborhood anti-repetition sprite selection across 36 distinct hand-inked roof artworks!
+    // Collect all real placed residential houses — 48 EXCLUSIVE Whitegull Harbor roofs (ZERO cross-town overlap) with min-usage balanced + neighborhood anti-repetition!
     var WGH_RES_POOL_RED = [
-      'wgh_villa_warm', 'wgh_courtyard_house', 'strait_guild_inn', 'house_terra_a',
-      'house_terra_b', 'house_wood_a', 'house_wood_b', 'coast_fish_shed',
+      'wgh_villa_warm', 'wgh_courtyard_house', 'house_terra_a', 'house_terra_b',
       'wgh_terrace_duplex', 'wgh_dormer_cottage', 'wgh_arch_courtyard', 'wgh_octagonal_bay',
       'wgh_cedar_gable', 'wgh_t_shape_cottage', 'wgh_balcony_house', 'wgh_split_level_red',
       'wgh_striped_awning_shop', 'wgh_cream_plaster_flat', 'town_hip_amber', 'town_garden_patio',
-      'town_mansard_ochre', 'town_twin_red_step', 'town_terracotta_lean', 'town_ochre_twin_chimney',
+      'town_twin_red_step', 'town_terracotta_lean', 'town_ochre_twin_chimney',
+      'wgh_bakery_oven_roof', 'wgh_clock_dormer_house', 'wgh_courtyard_well_villa', 'wgh_red_awning_mercer',
+      'wgh_patchwork_ochre', 'wgh_river_balcony_flat', 'wgh_twin_hearth_duplex', 'wgh_corner_shop_l',
+      'wgh_ropewalk_narrow', 'wgh_amber_hip_cupola',
     ];
     var WGH_RES_POOL_SLATE = [
-      'wgh_sailmaker', 'wgh_narrow_row', 'strait_teal_manor', 'house_slate_a',
-      'house_slate_b', 'coast_blue_tile', 'coast_net_house', 'coast_stilt_hut',
+      'wgh_sailmaker', 'wgh_narrow_row', 'house_slate_a', 'house_slate_b',
       'wgh_verdigris_manor', 'wgh_blue_dormer_row', 'wgh_slate_l_wing', 'wgh_skylight_atelier',
-      'wgh_mossy_slate_gable', 'wgh_twin_gable_timber', 'town_stone_slab_cottage', 'town_blue_cross_gable',
-      'town_teal_l_house', 'town_slate_courtyard', 'town_copper_cupola', 'town_blue_veranda',
+      'wgh_mossy_slate_gable', 'wgh_twin_gable_timber', 'town_blue_cross_gable', 'town_slate_courtyard',
+      'town_blue_veranda',
+      'wgh_coopery_longhouse', 'wgh_slate_oct_turret', 'wgh_chandler_canopy', 'wgh_sawtooth_workshop',
+      'wgh_herb_conservatory', 'wgh_slate_patio_u',
     ];
     var houseSprites = new Map();
     var houses = [];
     var placedVisuals = [];
+    var wghUsageCounts = {};
     function pickDiverseSprite(pool, htx, hty, seed) {
       var nearUsed = new Set();
       var closeUsed = new Set();
       for (var vi = 0; vi < placedVisuals.length; vi++) {
         var pv = placedVisuals[vi];
         var d = Math.hypot(pv.tx - htx, pv.ty - hty);
-        if (d <= 4.2) nearUsed.add(pv.sp);
-        if (d <= 2.4) closeUsed.add(pv.sp);
+        if (d <= 4.4) nearUsed.add(pv.sp);
+        if (d <= 2.6) closeUsed.add(pv.sp);
       }
       var avail = pool.filter(function (s) { return !nearUsed.has(s); });
       if (avail.length === 0) avail = pool.filter(function (s) { return !closeUsed.has(s); });
       if (avail.length === 0) avail = pool;
-      var pick = avail[Math.floor(hash2(htx * 13 + 7, hty * 19 + 3, seed) * avail.length) % avail.length];
+      var minUse = Infinity;
+      for (var ai = 0; ai < avail.length; ai++) {
+        var u = wghUsageCounts[avail[ai]] || 0;
+        if (u < minUse) minUse = u;
+      }
+      var leastUsed = avail.filter(function (s) { return (wghUsageCounts[s] || 0) === minUse; });
+      var pick = leastUsed[Math.floor(hash2(htx * 13 + 7, hty * 19 + 3, seed) * leastUsed.length) % leastUsed.length];
+      wghUsageCounts[pick] = (wghUsageCounts[pick] || 0) + 1;
       placedVisuals.push({ tx: htx, ty: hty, sp: pick });
       return pick;
     }
@@ -770,15 +783,23 @@
           var bld = bldFn ? bldFn(htx, hty) : (hash2(htx, hty, town.cell_id) < 0.48 ? BLD_ROOF_SLATE : BLD_ROOF_RED);
           var baseG = (tmap.get(htx + ',' + hty)?.g) || G_GRASS;
           setRec(htx, hty, { g: baseG, bld: bld, door: door });
-          // Neighborhood anti-repetition pick for regional towns & rural villages too
+          // Town-wide balanced min-usage + neighborhood anti-repetition pick (guarantees 0 duplicates whenever pool.length >= maxH!)
           var usedNearR = new Set();
+          var townUseCounts = {};
           houseSprites.forEach(function (usedSp, usedK) {
+            townUseCounts[usedSp] = (townUseCounts[usedSp] || 0) + 1;
             var uk = usedK.split(',');
-            if (Math.hypot(Number(uk[0]) - htx, Number(uk[1]) - hty) <= 3.6) usedNearR.add(usedSp);
+            if (Math.hypot(Number(uk[0]) - htx, Number(uk[1]) - hty) <= 4.2) usedNearR.add(usedSp);
           });
           var rAvail = spritePool.filter(function (s) { return !usedNearR.has(s); });
           if (rAvail.length === 0) rAvail = spritePool;
-          var sp = rAvail[Math.floor(hash2(htx * 11 + 3, hty * 17 + 5, town.cell_id + 41) * rAvail.length) % rAvail.length];
+          var minUseR = Infinity;
+          for (var ri = 0; ri < rAvail.length; ri++) {
+            var ru = townUseCounts[rAvail[ri]] || 0;
+            if (ru < minUseR) minUseR = ru;
+          }
+          var rLeast = rAvail.filter(function (s) { return (townUseCounts[s] || 0) === minUseR; });
+          var sp = rLeast[Math.floor(hash2(htx * 11 + 3, hty * 17 + 5, town.cell_id + 41) * rLeast.length) % rLeast.length];
           houseSprites.set(htx + ',' + hty, sp);
           placed++;
         }
@@ -864,11 +885,17 @@
     b.placeDecor(-9.2, 5.6, 'boat_drydock', 1.40, 0.14);
     b.placeDecor(8.4, 6.2, 'harbor_crane_crates', 1.35, -0.10);
     b.placeDecor(-1.0, -0.6, 'well_plaza_fountain', 1.15, 0);
+    // 36 EXCLUSIVE Gull Tail Port coastal fishing roofs (ZERO cross-town overlap)
     var gtpPool = [
       'coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'coast_fish_shed',
-      'house_wood_a', 'house_slate_a', 'wgh_mossy_slate_gable', 'wgh_twin_gable_timber',
-      'wgh_blue_dormer_row', 'wgh_slate_l_wing', 'town_teal_l_house', 'town_blue_veranda',
-      'wgh_cedar_gable', 'wgh_striped_awning_shop',
+      'gtp_driftwood_low_gable', 'gtp_seablue_patch_roof', 'gtp_smokehouse_twin_flue', 'gtp_net_awning_shack',
+      'gtp_salt_drying_terrace', 'gtp_boatyard_long_shed', 'gtp_oyster_slate_l', 'gtp_weighted_shingle_hip',
+      'gtp_cheese_cellar_roof', 'gtp_teal_dormer_cottage', 'gtp_double_fish_barn', 'gtp_tar_canvas_lean',
+      'gtp_kelp_thatch_hut', 'gtp_harbor_t_shack', 'gtp_courtyard_net_house', 'gtp_copper_salt_manor',
+      'gtp_b_sail_patch_gable', 'gtp_b_oyster_shell_hip', 'gtp_b_twin_net_lean', 'gtp_b_salt_brine_barn',
+      'gtp_b_cross_drift_shack', 'gtp_b_aqua_step_gable', 'gtp_b_curved_keel_shed', 'gtp_b_split_blue_wood',
+      'gtp_b_oct_fish_pavilion', 'gtp_b_rope_lashed_l', 'gtp_b_blue_awning_bakery', 'gtp_b_triple_gable_row',
+      'gtp_b_flat_tar_deck', 'gtp_b_courtyard_salt_inn', 'gtp_b_moss_kelp_t', 'gtp_b_lantern_wharf_hall',
     ];
     b.placeHouses(-13, 13, -9, 5, Math.max(1, town.roof_count || 60), gtpPool, null, function (dx, dy) {
       var wallY = -10 + Math.round((dx * dx) / 26);
@@ -925,11 +952,18 @@
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.45, 0.05);
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.35, -0.08);
     b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.35, 1.48);
+    // 38 EXCLUSIVE West Strait Ferry continental trade roofs (exceeds 30 houses -> 0 duplicates!)
     var wsfPool = [
-      'strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'wgh_sailmaker',
-      'wgh_narrow_row', 'house_slate_a', 'house_terra_b', 'wgh_verdigris_manor',
-      'wgh_skylight_atelier', 'wgh_terrace_duplex', 'wgh_balcony_house', 'town_mansard_ochre',
-      'town_slate_courtyard', 'town_copper_cupola', 'town_ochre_twin_chimney',
+      'strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'town_mansard_ochre',
+      'town_copper_cupola', 'town_teal_l_house',
+      'wsf_mansard_indigo', 'wsf_copper_dome_exchange', 'wsf_burgundy_guildhall', 'wsf_hoist_warehouse',
+      'wsf_ochre_mansard_l', 'wsf_twin_spire_inn', 'wsf_customs_u_court', 'wsf_striped_silk_arcade',
+      'wsf_diamond_slate_manor', 'wsf_verdigris_pavilion', 'wsf_amber_step_gable', 'wsf_glass_atrium_hall',
+      'wsf_slate_balcony_suite', 'wsf_dual_copper_warehouse', 'wsf_crimson_hip_turret', 'wsf_continental_row_trio',
+      'wsf_b_mansard_copper_cap', 'wsf_b_burgundy_l_exchange', 'wsf_b_oct_clock_hall', 'wsf_b_ochre_arcade_shop',
+      'wsf_b_twin_mansard_villa', 'wsf_b_glass_gallery_long', 'wsf_b_turret_t_manor', 'wsf_b_hanseatic_step_pair',
+      'wsf_b_verdigris_hip_rotunda', 'wsf_b_customs_ring_depot', 'wsf_b_plum_balcony_house', 'wsf_b_checkered_tile_hall',
+      'wsf_b_copper_u_guild', 'wsf_b_dormer_row_inn', 'wsf_b_amber_wing_manor', 'wsf_b_vaulted_copper_shed',
     ];
     b.placeHouses(-7, 9, -11, 11, Math.max(1, town.roof_count || 30), wsfPool, null, function (dx, dy) {
       return dx >= -5 && !(dx >= -2 && dx <= 1 && Math.abs(dy) <= 1);
@@ -980,10 +1014,17 @@
     b.shopCoords.set('moss_well_ln', [cx + 4.5, cy + 4.5]);
     b.placeDecor(-0.4, -1.2, 'campfire_wagon_yard', 1.65, 0.08);
     b.placeDecor(2.4, 7.2, 'market_tea_pavilion', 1.35, 0);
+    // 36 EXCLUSIVE Greypine Post woodland/elven-waystation roofs (exceeds 27 houses -> 0 duplicates!)
     var gpPool = [
       'pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut',
-      'house_wood_a', 'house_wood_b', 'rural_bark_cabin', 'rural_moss_gable',
-      'rural_stone_barn', 'wgh_cedar_gable', 'wgh_twin_gable_timber', 'town_copper_cupola',
+      'gp_cedar_moss_gable', 'gp_elven_leaf_pavilion', 'gp_bark_shingle_l', 'gp_herb_drying_lodge',
+      'gp_round_woodland_hut', 'gp_curved_eave_hall', 'gp_wheelwright_timber', 'gp_twin_pine_compound',
+      'gp_mossy_hip_lodge', 'gp_hex_forest_study', 'gp_ferns_veranda_house', 'gp_split_shingle_t',
+      'gp_arched_timber_barn', 'gp_u_courtyard_lodge', 'gp_three_leaf_cluster', 'gp_steep_chalet_pine',
+      'gp_b_twin_leaf_cottage', 'gp_b_pine_sawmill_long', 'gp_b_moss_domed_apothecary', 'gp_b_elven_porch_hall',
+      'gp_b_oct_ranger_lodge', 'gp_b_vine_arbor_l', 'gp_b_bark_cross_hall', 'gp_b_wagon_canopy_stable',
+      'gp_b_tiered_pagoda_wood', 'gp_b_round_bark_twin', 'gp_b_herb_skylight_gable', 'gp_b_courtyard_tree_inn',
+      'gp_b_steep_moss_t', 'gp_b_curved_deck_house', 'gp_b_charcoal_log_shed', 'gp_b_petal_pavilion_five',
     ];
     b.placeHouses(-10, 10, -9, 9, Math.max(1, town.roof_count || 27), gpPool, null, function (dx, dy) {
       return Math.hypot(dx, dy) >= 2.8 && Math.hypot(dx / 10.5, dy / 9.5) <= 0.96;
@@ -1032,10 +1073,17 @@
     b.placeDecor(7.4, -5.8, 'north_watch_tower', 1.65, 0);
     b.placeDecor(-3.8, -5.6, 'boat_drydock', 1.30, 0.12);
     b.placeDecor(3.6, -5.4, 'fish_rack_yard', 1.25, -0.06);
+    // 36 EXCLUSIVE North Cape Beacon basalt/turf highland roofs (exceeds 22 houses -> 0 duplicates!)
     var ncbPool = [
-      'north_basalt_croft', 'north_turf_hut', 'north_driftwood_hall', 'keep_barracks',
-      'house_slate_b', 'town_stone_slab_cottage', 'wgh_mossy_slate_gable', 'town_blue_cross_gable',
-      'wgh_slate_l_wing', 'town_slate_courtyard',
+      'north_basalt_croft', 'north_turf_hut', 'north_driftwood_hall', 'town_stone_slab_cottage',
+      'ncb_basalt_slab_croft', 'ncb_nordic_turf_long', 'ncb_rounded_blackhouse', 'ncb_storm_flagstone_l',
+      'ncb_turf_stone_split', 'ncb_beacon_keeper_keep', 'ncb_boulder_ridge_hut', 'ncb_driftwood_rib_hall',
+      'ncb_double_blackhouse', 'ncb_lichen_slate_hip', 'ncb_turf_l_croft', 'ncb_round_stone_broch',
+      'ncb_u_windbreak_yard', 'ncb_peat_smokehouse', 'ncb_cliff_step_slab', 'ncb_heather_ridge_t',
+      'ncb_b_turf_oval_croft', 'ncb_b_basalt_cross_keep', 'ncb_b_weighted_drift_shed', 'ncb_b_stone_porch_bunker',
+      'ncb_b_twin_turf_long', 'ncb_b_hex_cairn_tower', 'ncb_b_lichen_t_croft', 'ncb_b_heather_boulder_hip',
+      'ncb_b_courtyard_fort_o', 'ncb_b_stepped_sod_l', 'ncb_b_iron_strap_barracks', 'ncb_b_rounded_granite_hall',
+      'ncb_b_turf_u_shelter', 'ncb_b_split_slate_bunker', 'ncb_b_whalebone_drift_hut', 'ncb_b_brazier_parapet_hall',
     ];
     b.placeHouses(-9, 9, -4, 8, Math.max(1, town.roof_count || 22), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
       return Math.hypot(dx / 9.5, (dy - 1.5) / 7.5) <= 0.98 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
@@ -2756,14 +2804,29 @@
     return null;
   }
 
+  function ensureAtlasPackLoaded(sheetName) {
+    var ha = shared.handAtlas;
+    if (!ha || !sheetName) return null;
+    if (ha.packs[sheetName]) return ha.packs[sheetName];
+    if (!ha.packLoading[sheetName]) {
+      ha.packLoading[sheetName] = true;
+      loadImage('/maps/wgh_island_atlas/atlas_buildings_' + sheetName + '.webp?v=' + VER)
+        .then(function (img) { ha.packs[sheetName] = img; })
+        .catch(function () { ha.packLoading[sheetName] = false; });
+    }
+    return null;
+  }
+
   function resolveAtlasSheetImg(rec) {
     var ha = shared.handAtlas;
     if (!ha || !rec) return null;
-    if (rec.sheet === 'regional_a') return ha.regionalAImg || ha.buildingsImg;
-    if (rec.sheet === 'regional_b') return ha.regionalBImg || ha.buildingsImg;
-    if (rec.sheet === 'regional_c') return ha.regionalCImg || ha.buildingsImg;
-    if (rec.sheet === 'regional_d') return ha.regionalDImg || ha.buildingsImg;
-    return ha.buildingsImg;
+    if (rec.sheet === 'buildings') return ha.buildingsImg || null;
+    if (rec.sheet === 'regional_a') return ha.regionalAImg || null;
+    if (rec.sheet === 'regional_b') return ha.regionalBImg || null;
+    if (rec.sheet === 'regional_c') return ha.regionalCImg || null;
+    if (rec.sheet === 'regional_d') return ha.regionalDImg || null;
+    if (rec.sheet && rec.sheet.indexOf('pack_') === 0) return ensureAtlasPackLoaded(rec.sheet);
+    return ha.buildingsImg || null;
   }
 
   function findTownHouseSprite(tx, ty) {
@@ -2797,6 +2860,54 @@
     town_blue_veranda: 1,
     town_terracotta_lean: 1,
     rural_moss_gable: 1,
+    // Whitegull Harbor extra pack directional fronts
+    wgh_red_awning_mercer: 1,
+    wgh_chandler_canopy: 1,
+    wgh_river_balcony_flat: 1,
+    wgh_corner_shop_l: 1,
+    wgh_slate_patio_u: 1,
+    wgh_slate_oct_turret: 1,
+    // Gull Tail Port packs A & B directional fronts
+    gtp_net_awning_shack: 1,
+    gtp_tar_canvas_lean: 1,
+    gtp_courtyard_net_house: 1,
+    gtp_harbor_t_shack: 1,
+    gtp_oyster_slate_l: 1,
+    gtp_b_twin_net_lean: 1,
+    gtp_b_blue_awning_bakery: 1,
+    gtp_b_rope_lashed_l: 1,
+    gtp_b_moss_kelp_t: 1,
+    // West Strait Ferry packs A & B directional fronts
+    wsf_hoist_warehouse: 1,
+    wsf_customs_u_court: 1,
+    wsf_striped_silk_arcade: 1,
+    wsf_slate_balcony_suite: 1,
+    wsf_ochre_mansard_l: 1,
+    wsf_b_ochre_arcade_shop: 1,
+    wsf_b_plum_balcony_house: 1,
+    wsf_b_copper_u_guild: 1,
+    wsf_b_burgundy_l_exchange: 1,
+    wsf_b_turret_t_manor: 1,
+    // Greypine Post packs A & B directional fronts
+    gp_herb_drying_lodge: 1,
+    gp_ferns_veranda_house: 1,
+    gp_u_courtyard_lodge: 1,
+    gp_bark_shingle_l: 1,
+    gp_split_shingle_t: 1,
+    gp_b_elven_porch_hall: 1,
+    gp_b_wagon_canopy_stable: 1,
+    gp_b_curved_deck_house: 1,
+    gp_b_vine_arbor_l: 1,
+    gp_b_steep_moss_t: 1,
+    // North Cape Beacon packs A & B directional fronts
+    ncb_u_windbreak_yard: 1,
+    ncb_storm_flagstone_l: 1,
+    ncb_turf_l_croft: 1,
+    ncb_turf_stone_split: 1,
+    ncb_b_stone_porch_bunker: 1,
+    ncb_b_turf_u_shelter: 1,
+    ncb_b_stepped_sod_l: 1,
+    ncb_b_lichen_t_croft: 1,
   };
 
   function computeBuildingGeom(tx, ty, bld, sx, sy, drawSz, doorSide) {
@@ -4185,6 +4296,7 @@
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_b.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_c.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_d.webp?v=' + VER).catch(function () { return null; }),
+      loadImage('/maps/wgh_island_atlas/atlas_buildings_pack_wgh_extra.webp?v=' + VER).catch(function () { return null; }),
     ].concat(insetDefs.map(function (d) { return loadImage(d.url).catch(function () { return null; }); }))
      .concat(tileNames.map(function (n) { return loadImage('/maps/tiles5m/' + n + '.webp?v=' + VER); })))
       .then(function (res) {
@@ -4205,8 +4317,19 @@
         shared.handAtlas.regionalBImg = res[7] || null;
         shared.handAtlas.regionalCImg = res[8] || null;
         shared.handAtlas.regionalDImg = res[9] || null;
+        if (res[10]) {
+          shared.handAtlas.packs.pack_wgh_extra = res[10];
+          shared.handAtlas.packLoading.pack_wgh_extra = true;
+        }
+        // Non-blocking background warm-up of the 4 outer major towns' exclusive roof packs (8 sheets, 128 roofs)
+        [
+          'pack_gull_tail_a', 'pack_gull_tail_b',
+          'pack_west_strait_a', 'pack_west_strait_b',
+          'pack_greypine_a', 'pack_greypine_b',
+          'pack_north_cape_a', 'pack_north_cape_b',
+        ].forEach(ensureAtlasPackLoaded);
         shared.townGroundInsets = insetDefs.map(function (d, idx) {
-          return { slug: d.slug, img: res[10 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
+          return { slug: d.slug, img: res[11 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
         });
         shared.wghGroundInset = shared.townGroundInsets[0] ? shared.townGroundInsets[0].img : null;
         if (manifest && manifest.tiles) {
@@ -4222,7 +4345,7 @@
           requestBasemapTile(1, 0, 0); requestBasemapTile(1, 1, 0);
           requestBasemapTile(1, 0, 1); requestBasemapTile(1, 1, 1);
         }
-        var baseIdx = 10 + insetDefs.length;
+        var baseIdx = 11 + insetDefs.length;
         for (var i = 0; i < tileNames.length; i++) shared.tiles[tileNames[i]] = res[baseIdx + i];
         shared.treeSprites = [
           shared.tiles.tree_oak,

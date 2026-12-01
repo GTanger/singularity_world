@@ -670,5 +670,1013 @@
     "y": 1241.0,
     "w": 326.0,
     "h": 206.0
+  },
+  "wgh_bakery_oven_roof": {
+    "sheet": "pack_wgh_extra",
+    "x": 43,
+    "y": 41,
+    "w": 307,
+    "h": 311
+  },
+  "wgh_clock_dormer_house": {
+    "sheet": "pack_wgh_extra",
+    "x": 396,
+    "y": 84,
+    "w": 355,
+    "h": 233
+  },
+  "wgh_courtyard_well_villa": {
+    "sheet": "pack_wgh_extra",
+    "x": 801,
+    "y": 57,
+    "w": 318,
+    "h": 285
+  },
+  "wgh_red_awning_mercer": {
+    "sheet": "pack_wgh_extra",
+    "x": 1171,
+    "y": 83,
+    "w": 338,
+    "h": 239
+  },
+  "wgh_coopery_longhouse": {
+    "sheet": "pack_wgh_extra",
+    "x": 34,
+    "y": 434,
+    "w": 325,
+    "h": 286
+  },
+  "wgh_slate_oct_turret": {
+    "sheet": "pack_wgh_extra",
+    "x": 422,
+    "y": 444,
+    "w": 317,
+    "h": 269
+  },
+  "wgh_chandler_canopy": {
+    "sheet": "pack_wgh_extra",
+    "x": 801,
+    "y": 445,
+    "w": 318,
+    "h": 271
+  },
+  "wgh_sawtooth_workshop": {
+    "sheet": "pack_wgh_extra",
+    "x": 1184,
+    "y": 432,
+    "w": 315,
+    "h": 288
+  },
+  "wgh_patchwork_ochre": {
+    "sheet": "pack_wgh_extra",
+    "x": 39,
+    "y": 830,
+    "w": 315,
+    "h": 261
+  },
+  "wgh_river_balcony_flat": {
+    "sheet": "pack_wgh_extra",
+    "x": 424,
+    "y": 815,
+    "w": 315,
+    "h": 283
+  },
+  "wgh_twin_hearth_duplex": {
+    "sheet": "pack_wgh_extra",
+    "x": 790,
+    "y": 827,
+    "w": 341,
+    "h": 267
+  },
+  "wgh_corner_shop_l": {
+    "sheet": "pack_wgh_extra",
+    "x": 1186,
+    "y": 827,
+    "w": 316,
+    "h": 272
+  },
+  "wgh_herb_conservatory": {
+    "sheet": "pack_wgh_extra",
+    "x": 34,
+    "y": 1202,
+    "w": 324,
+    "h": 281
+  },
+  "wgh_ropewalk_narrow": {
+    "sheet": "pack_wgh_extra",
+    "x": 411,
+    "y": 1271,
+    "w": 335,
+    "h": 146
+  },
+  "wgh_slate_patio_u": {
+    "sheet": "pack_wgh_extra",
+    "x": 805,
+    "y": 1213,
+    "w": 309,
+    "h": 264
+  },
+  "wgh_amber_hip_cupola": {
+    "sheet": "pack_wgh_extra",
+    "x": 1181,
+    "y": 1210,
+    "w": 320,
+    "h": 264
+  },
+  "gtp_driftwood_low_gable": {
+    "sheet": "pack_gull_tail_a",
+    "x": 35,
+    "y": 78,
+    "w": 322,
+    "h": 236
+  },
+  "gtp_seablue_patch_roof": {
+    "sheet": "pack_gull_tail_a",
+    "x": 413,
+    "y": 71,
+    "w": 327,
+    "h": 253
+  },
+  "gtp_smokehouse_twin_flue": {
+    "sheet": "pack_gull_tail_a",
+    "x": 795,
+    "y": 70,
+    "w": 330,
+    "h": 254
+  },
+  "gtp_net_awning_shack": {
+    "sheet": "pack_gull_tail_a",
+    "x": 1179,
+    "y": 68,
+    "w": 326,
+    "h": 259
+  },
+  "gtp_salt_drying_terrace": {
+    "sheet": "pack_gull_tail_a",
+    "x": 38,
+    "y": 437,
+    "w": 312,
+    "h": 278
+  },
+  "gtp_boatyard_long_shed": {
+    "sheet": "pack_gull_tail_a",
+    "x": 413,
+    "y": 468,
+    "w": 328,
+    "h": 217
+  },
+  "gtp_oyster_slate_l": {
+    "sheet": "pack_gull_tail_a",
+    "x": 795,
+    "y": 443,
+    "w": 324,
+    "h": 274
+  },
+  "gtp_weighted_shingle_hip": {
+    "sheet": "pack_gull_tail_a",
+    "x": 1185,
+    "y": 441,
+    "w": 316,
+    "h": 270
+  },
+  "gtp_cheese_cellar_roof": {
+    "sheet": "pack_gull_tail_a",
+    "x": 33,
+    "y": 835,
+    "w": 324,
+    "h": 249
+  },
+  "gtp_teal_dormer_cottage": {
+    "sheet": "pack_gull_tail_a",
+    "x": 412,
+    "y": 836,
+    "w": 330,
+    "h": 248
+  },
+  "gtp_double_fish_barn": {
+    "sheet": "pack_gull_tail_a",
+    "x": 804,
+    "y": 831,
+    "w": 312,
+    "h": 260
+  },
+  "gtp_tar_canvas_lean": {
+    "sheet": "pack_gull_tail_a",
+    "x": 1176,
+    "y": 828,
+    "w": 334,
+    "h": 266
+  },
+  "gtp_kelp_thatch_hut": {
+    "sheet": "pack_gull_tail_a",
+    "x": 38,
+    "y": 1209,
+    "w": 315,
+    "h": 268
+  },
+  "gtp_harbor_t_shack": {
+    "sheet": "pack_gull_tail_a",
+    "x": 415,
+    "y": 1205,
+    "w": 324,
+    "h": 286
+  },
+  "gtp_courtyard_net_house": {
+    "sheet": "pack_gull_tail_a",
+    "x": 805,
+    "y": 1213,
+    "w": 312,
+    "h": 268
+  },
+  "gtp_copper_salt_manor": {
+    "sheet": "pack_gull_tail_a",
+    "x": 1179,
+    "y": 1222,
+    "w": 328,
+    "h": 245
+  },
+  "wsf_mansard_indigo": {
+    "sheet": "pack_west_strait_a",
+    "x": 38,
+    "y": 75,
+    "w": 322,
+    "h": 253
+  },
+  "wsf_copper_dome_exchange": {
+    "sheet": "pack_west_strait_a",
+    "x": 416,
+    "y": 44,
+    "w": 323,
+    "h": 314
+  },
+  "wsf_burgundy_guildhall": {
+    "sheet": "pack_west_strait_a",
+    "x": 797,
+    "y": 74,
+    "w": 326,
+    "h": 255
+  },
+  "wsf_hoist_warehouse": {
+    "sheet": "pack_west_strait_a",
+    "x": 1172,
+    "y": 83,
+    "w": 336,
+    "h": 269
+  },
+  "wsf_ochre_mansard_l": {
+    "sheet": "pack_west_strait_a",
+    "x": 41,
+    "y": 433,
+    "w": 322,
+    "h": 287
+  },
+  "wsf_twin_spire_inn": {
+    "sheet": "pack_west_strait_a",
+    "x": 408,
+    "y": 438,
+    "w": 339,
+    "h": 277
+  },
+  "wsf_customs_u_court": {
+    "sheet": "pack_west_strait_a",
+    "x": 799,
+    "y": 442,
+    "w": 323,
+    "h": 273
+  },
+  "wsf_striped_silk_arcade": {
+    "sheet": "pack_west_strait_a",
+    "x": 1173,
+    "y": 445,
+    "w": 334,
+    "h": 273
+  },
+  "wsf_diamond_slate_manor": {
+    "sheet": "pack_west_strait_a",
+    "x": 32,
+    "y": 821,
+    "w": 335,
+    "h": 284
+  },
+  "wsf_verdigris_pavilion": {
+    "sheet": "pack_west_strait_a",
+    "x": 420,
+    "y": 803,
+    "w": 316,
+    "h": 314
+  },
+  "wsf_amber_step_gable": {
+    "sheet": "pack_west_strait_a",
+    "x": 845,
+    "y": 798,
+    "w": 231,
+    "h": 319
+  },
+  "wsf_glass_atrium_hall": {
+    "sheet": "pack_west_strait_a",
+    "x": 1186,
+    "y": 817,
+    "w": 306,
+    "h": 297
+  },
+  "wsf_slate_balcony_suite": {
+    "sheet": "pack_west_strait_a",
+    "x": 43,
+    "y": 1202,
+    "w": 314,
+    "h": 281
+  },
+  "wsf_dual_copper_warehouse": {
+    "sheet": "pack_west_strait_a",
+    "x": 416,
+    "y": 1209,
+    "w": 326,
+    "h": 270
+  },
+  "wsf_crimson_hip_turret": {
+    "sheet": "pack_west_strait_a",
+    "x": 802,
+    "y": 1194,
+    "w": 321,
+    "h": 291
+  },
+  "wsf_continental_row_trio": {
+    "sheet": "pack_west_strait_a",
+    "x": 1178,
+    "y": 1225,
+    "w": 323,
+    "h": 238
+  },
+  "gp_cedar_moss_gable": {
+    "sheet": "pack_greypine_a",
+    "x": 40,
+    "y": 74,
+    "w": 311,
+    "h": 262
+  },
+  "gp_elven_leaf_pavilion": {
+    "sheet": "pack_greypine_a",
+    "x": 410,
+    "y": 39,
+    "w": 334,
+    "h": 313
+  },
+  "gp_bark_shingle_l": {
+    "sheet": "pack_greypine_a",
+    "x": 794,
+    "y": 60,
+    "w": 334,
+    "h": 284
+  },
+  "gp_herb_drying_lodge": {
+    "sheet": "pack_greypine_a",
+    "x": 1174,
+    "y": 71,
+    "w": 338,
+    "h": 275
+  },
+  "gp_round_woodland_hut": {
+    "sheet": "pack_greypine_a",
+    "x": 39,
+    "y": 420,
+    "w": 312,
+    "h": 312
+  },
+  "gp_curved_eave_hall": {
+    "sheet": "pack_greypine_a",
+    "x": 402,
+    "y": 450,
+    "w": 349,
+    "h": 253
+  },
+  "gp_wheelwright_timber": {
+    "sheet": "pack_greypine_a",
+    "x": 796,
+    "y": 442,
+    "w": 329,
+    "h": 281
+  },
+  "gp_twin_pine_compound": {
+    "sheet": "pack_greypine_a",
+    "x": 1176,
+    "y": 447,
+    "w": 332,
+    "h": 256
+  },
+  "gp_mossy_hip_lodge": {
+    "sheet": "pack_greypine_a",
+    "x": 40,
+    "y": 824,
+    "w": 312,
+    "h": 274
+  },
+  "gp_hex_forest_study": {
+    "sheet": "pack_greypine_a",
+    "x": 407,
+    "y": 806,
+    "w": 339,
+    "h": 308
+  },
+  "gp_ferns_veranda_house": {
+    "sheet": "pack_greypine_a",
+    "x": 795,
+    "y": 831,
+    "w": 330,
+    "h": 267
+  },
+  "gp_split_shingle_t": {
+    "sheet": "pack_greypine_a",
+    "x": 1179,
+    "y": 804,
+    "w": 329,
+    "h": 312
+  },
+  "gp_arched_timber_barn": {
+    "sheet": "pack_greypine_a",
+    "x": 26,
+    "y": 1227,
+    "w": 337,
+    "h": 233
+  },
+  "gp_u_courtyard_lodge": {
+    "sheet": "pack_greypine_a",
+    "x": 417,
+    "y": 1202,
+    "w": 319,
+    "h": 282
+  },
+  "gp_three_leaf_cluster": {
+    "sheet": "pack_greypine_a",
+    "x": 801,
+    "y": 1196,
+    "w": 319,
+    "h": 292
+  },
+  "gp_steep_chalet_pine": {
+    "sheet": "pack_greypine_a",
+    "x": 1170,
+    "y": 1183,
+    "w": 348,
+    "h": 320
+  },
+  "ncb_basalt_slab_croft": {
+    "sheet": "pack_north_cape_a",
+    "x": 28,
+    "y": 47,
+    "w": 336,
+    "h": 297
+  },
+  "ncb_nordic_turf_long": {
+    "sheet": "pack_north_cape_a",
+    "x": 408,
+    "y": 66,
+    "w": 339,
+    "h": 255
+  },
+  "ncb_rounded_blackhouse": {
+    "sheet": "pack_north_cape_a",
+    "x": 793,
+    "y": 77,
+    "w": 333,
+    "h": 248
+  },
+  "ncb_storm_flagstone_l": {
+    "sheet": "pack_north_cape_a",
+    "x": 1183,
+    "y": 70,
+    "w": 316,
+    "h": 255
+  },
+  "ncb_turf_stone_split": {
+    "sheet": "pack_north_cape_a",
+    "x": 38,
+    "y": 428,
+    "w": 325,
+    "h": 295
+  },
+  "ncb_beacon_keeper_keep": {
+    "sheet": "pack_north_cape_a",
+    "x": 420,
+    "y": 430,
+    "w": 315,
+    "h": 293
+  },
+  "ncb_boulder_ridge_hut": {
+    "sheet": "pack_north_cape_a",
+    "x": 791,
+    "y": 442,
+    "w": 337,
+    "h": 268
+  },
+  "ncb_driftwood_rib_hall": {
+    "sheet": "pack_north_cape_a",
+    "x": 1161,
+    "y": 446,
+    "w": 356,
+    "h": 262
+  },
+  "ncb_double_blackhouse": {
+    "sheet": "pack_north_cape_a",
+    "x": 33,
+    "y": 810,
+    "w": 327,
+    "h": 300
+  },
+  "ncb_lichen_slate_hip": {
+    "sheet": "pack_north_cape_a",
+    "x": 423,
+    "y": 819,
+    "w": 307,
+    "h": 283
+  },
+  "ncb_turf_l_croft": {
+    "sheet": "pack_north_cape_a",
+    "x": 796,
+    "y": 814,
+    "w": 327,
+    "h": 293
+  },
+  "ncb_round_stone_broch": {
+    "sheet": "pack_north_cape_a",
+    "x": 1181,
+    "y": 801,
+    "w": 322,
+    "h": 317
+  },
+  "ncb_u_windbreak_yard": {
+    "sheet": "pack_north_cape_a",
+    "x": 43,
+    "y": 1206,
+    "w": 306,
+    "h": 275
+  },
+  "ncb_peat_smokehouse": {
+    "sheet": "pack_north_cape_a",
+    "x": 426,
+    "y": 1200,
+    "w": 300,
+    "h": 288
+  },
+  "ncb_cliff_step_slab": {
+    "sheet": "pack_north_cape_a",
+    "x": 805,
+    "y": 1211,
+    "w": 310,
+    "h": 267
+  },
+  "ncb_heather_ridge_t": {
+    "sheet": "pack_north_cape_a",
+    "x": 1174,
+    "y": 1193,
+    "w": 337,
+    "h": 306
+  },
+  "gtp_b_sail_patch_gable": {
+    "sheet": "pack_gull_tail_b",
+    "x": 29,
+    "y": 80,
+    "w": 334,
+    "h": 229
+  },
+  "gtp_b_oyster_shell_hip": {
+    "sheet": "pack_gull_tail_b",
+    "x": 418,
+    "y": 75,
+    "w": 321,
+    "h": 242
+  },
+  "gtp_b_twin_net_lean": {
+    "sheet": "pack_gull_tail_b",
+    "x": 795,
+    "y": 71,
+    "w": 328,
+    "h": 276
+  },
+  "gtp_b_salt_brine_barn": {
+    "sheet": "pack_gull_tail_b",
+    "x": 1175,
+    "y": 78,
+    "w": 332,
+    "h": 235
+  },
+  "gtp_b_cross_drift_shack": {
+    "sheet": "pack_gull_tail_b",
+    "x": 30,
+    "y": 411,
+    "w": 333,
+    "h": 330
+  },
+  "gtp_b_aqua_step_gable": {
+    "sheet": "pack_gull_tail_b",
+    "x": 414,
+    "y": 445,
+    "w": 328,
+    "h": 263
+  },
+  "gtp_b_curved_keel_shed": {
+    "sheet": "pack_gull_tail_b",
+    "x": 776,
+    "y": 477,
+    "w": 356,
+    "h": 213
+  },
+  "gtp_b_split_blue_wood": {
+    "sheet": "pack_gull_tail_b",
+    "x": 1177,
+    "y": 443,
+    "w": 330,
+    "h": 275
+  },
+  "gtp_b_oct_fish_pavilion": {
+    "sheet": "pack_gull_tail_b",
+    "x": 32,
+    "y": 798,
+    "w": 326,
+    "h": 325
+  },
+  "gtp_b_rope_lashed_l": {
+    "sheet": "pack_gull_tail_b",
+    "x": 411,
+    "y": 811,
+    "w": 331,
+    "h": 299
+  },
+  "gtp_b_blue_awning_bakery": {
+    "sheet": "pack_gull_tail_b",
+    "x": 808,
+    "y": 831,
+    "w": 303,
+    "h": 270
+  },
+  "gtp_b_triple_gable_row": {
+    "sheet": "pack_gull_tail_b",
+    "x": 1180,
+    "y": 827,
+    "w": 327,
+    "h": 266
+  },
+  "gtp_b_flat_tar_deck": {
+    "sheet": "pack_gull_tail_b",
+    "x": 46,
+    "y": 1212,
+    "w": 298,
+    "h": 264
+  },
+  "gtp_b_courtyard_salt_inn": {
+    "sheet": "pack_gull_tail_b",
+    "x": 422,
+    "y": 1200,
+    "w": 309,
+    "h": 289
+  },
+  "gtp_b_moss_kelp_t": {
+    "sheet": "pack_gull_tail_b",
+    "x": 799,
+    "y": 1213,
+    "w": 322,
+    "h": 276
+  },
+  "gtp_b_lantern_wharf_hall": {
+    "sheet": "pack_gull_tail_b",
+    "x": 1184,
+    "y": 1214,
+    "w": 320,
+    "h": 262
+  },
+  "wsf_b_mansard_copper_cap": {
+    "sheet": "pack_west_strait_b",
+    "x": 33,
+    "y": 50,
+    "w": 324,
+    "h": 283
+  },
+  "wsf_b_burgundy_l_exchange": {
+    "sheet": "pack_west_strait_b",
+    "x": 406,
+    "y": 57,
+    "w": 342,
+    "h": 290
+  },
+  "wsf_b_oct_clock_hall": {
+    "sheet": "pack_west_strait_b",
+    "x": 783,
+    "y": 56,
+    "w": 353,
+    "h": 265
+  },
+  "wsf_b_ochre_arcade_shop": {
+    "sheet": "pack_west_strait_b",
+    "x": 1181,
+    "y": 55,
+    "w": 325,
+    "h": 274
+  },
+  "wsf_b_twin_mansard_villa": {
+    "sheet": "pack_west_strait_b",
+    "x": 13,
+    "y": 439,
+    "w": 365,
+    "h": 273
+  },
+  "wsf_b_glass_gallery_long": {
+    "sheet": "pack_west_strait_b",
+    "x": 467,
+    "y": 398,
+    "w": 218,
+    "h": 357
+  },
+  "wsf_b_turret_t_manor": {
+    "sheet": "pack_west_strait_b",
+    "x": 795,
+    "y": 420,
+    "w": 329,
+    "h": 313
+  },
+  "wsf_b_hanseatic_step_pair": {
+    "sheet": "pack_west_strait_b",
+    "x": 1165,
+    "y": 418,
+    "w": 355,
+    "h": 314
+  },
+  "wsf_b_verdigris_hip_rotunda": {
+    "sheet": "pack_west_strait_b",
+    "x": 26,
+    "y": 789,
+    "w": 338,
+    "h": 338
+  },
+  "wsf_b_customs_ring_depot": {
+    "sheet": "pack_west_strait_b",
+    "x": 410,
+    "y": 794,
+    "w": 332,
+    "h": 331
+  },
+  "wsf_b_plum_balcony_house": {
+    "sheet": "pack_west_strait_b",
+    "x": 811,
+    "y": 801,
+    "w": 299,
+    "h": 317
+  },
+  "wsf_b_checkered_tile_hall": {
+    "sheet": "pack_west_strait_b",
+    "x": 1169,
+    "y": 820,
+    "w": 349,
+    "h": 278
+  },
+  "wsf_b_copper_u_guild": {
+    "sheet": "pack_west_strait_b",
+    "x": 28,
+    "y": 1202,
+    "w": 333,
+    "h": 278
+  },
+  "wsf_b_dormer_row_inn": {
+    "sheet": "pack_west_strait_b",
+    "x": 385,
+    "y": 1229,
+    "w": 390,
+    "h": 226
+  },
+  "wsf_b_amber_wing_manor": {
+    "sheet": "pack_west_strait_b",
+    "x": 797,
+    "y": 1184,
+    "w": 331,
+    "h": 322
+  },
+  "wsf_b_vaulted_copper_shed": {
+    "sheet": "pack_west_strait_b",
+    "x": 1172,
+    "y": 1208,
+    "w": 344,
+    "h": 269
+  },
+  "gp_b_twin_leaf_cottage": {
+    "sheet": "pack_greypine_b",
+    "x": 12,
+    "y": 15,
+    "w": 367,
+    "h": 361
+  },
+  "gp_b_pine_sawmill_long": {
+    "sheet": "pack_greypine_b",
+    "x": 399,
+    "y": 14,
+    "w": 359,
+    "h": 356
+  },
+  "gp_b_moss_domed_apothecary": {
+    "sheet": "pack_greypine_b",
+    "x": 788,
+    "y": 63,
+    "w": 344,
+    "h": 264
+  },
+  "gp_b_elven_porch_hall": {
+    "sheet": "pack_greypine_b",
+    "x": 1163,
+    "y": 36,
+    "w": 359,
+    "h": 327
+  },
+  "gp_b_oct_ranger_lodge": {
+    "sheet": "pack_greypine_b",
+    "x": 19,
+    "y": 402,
+    "w": 346,
+    "h": 348
+  },
+  "gp_b_vine_arbor_l": {
+    "sheet": "pack_greypine_b",
+    "x": 404,
+    "y": 408,
+    "w": 351,
+    "h": 338
+  },
+  "gp_b_bark_cross_hall": {
+    "sheet": "pack_greypine_b",
+    "x": 784,
+    "y": 401,
+    "w": 352,
+    "h": 350
+  },
+  "gp_b_wagon_canopy_stable": {
+    "sheet": "pack_greypine_b",
+    "x": 1164,
+    "y": 414,
+    "w": 360,
+    "h": 324
+  },
+  "gp_b_tiered_pagoda_wood": {
+    "sheet": "pack_greypine_b",
+    "x": 33,
+    "y": 796,
+    "w": 318,
+    "h": 328
+  },
+  "gp_b_round_bark_twin": {
+    "sheet": "pack_greypine_b",
+    "x": 388,
+    "y": 779,
+    "w": 376,
+    "h": 370
+  },
+  "gp_b_herb_skylight_gable": {
+    "sheet": "pack_greypine_b",
+    "x": 812,
+    "y": 792,
+    "w": 296,
+    "h": 337
+  },
+  "gp_b_courtyard_tree_inn": {
+    "sheet": "pack_greypine_b",
+    "x": 1172,
+    "y": 800,
+    "w": 344,
+    "h": 342
+  },
+  "gp_b_steep_moss_t": {
+    "sheet": "pack_greypine_b",
+    "x": 15,
+    "y": 1175,
+    "w": 355,
+    "h": 338
+  },
+  "gp_b_curved_deck_house": {
+    "sheet": "pack_greypine_b",
+    "x": 395,
+    "y": 1192,
+    "w": 362,
+    "h": 326
+  },
+  "gp_b_charcoal_log_shed": {
+    "sheet": "pack_greypine_b",
+    "x": 781,
+    "y": 1205,
+    "w": 360,
+    "h": 283
+  },
+  "gp_b_petal_pavilion_five": {
+    "sheet": "pack_greypine_b",
+    "x": 1172,
+    "y": 1179,
+    "w": 345,
+    "h": 331
+  },
+  "ncb_b_turf_oval_croft": {
+    "sheet": "pack_north_cape_b",
+    "x": 25,
+    "y": 70,
+    "w": 347,
+    "h": 244
+  },
+  "ncb_b_basalt_cross_keep": {
+    "sheet": "pack_north_cape_b",
+    "x": 411,
+    "y": 28,
+    "w": 333,
+    "h": 332
+  },
+  "ncb_b_weighted_drift_shed": {
+    "sheet": "pack_north_cape_b",
+    "x": 794,
+    "y": 70,
+    "w": 332,
+    "h": 255
+  },
+  "ncb_b_stone_porch_bunker": {
+    "sheet": "pack_north_cape_b",
+    "x": 1176,
+    "y": 74,
+    "w": 331,
+    "h": 274
+  },
+  "ncb_b_twin_turf_long": {
+    "sheet": "pack_north_cape_b",
+    "x": 25,
+    "y": 437,
+    "w": 341,
+    "h": 277
+  },
+  "ncb_b_hex_cairn_tower": {
+    "sheet": "pack_north_cape_b",
+    "x": 425,
+    "y": 440,
+    "w": 302,
+    "h": 275
+  },
+  "ncb_b_lichen_t_croft": {
+    "sheet": "pack_north_cape_b",
+    "x": 794,
+    "y": 432,
+    "w": 332,
+    "h": 288
+  },
+  "ncb_b_heather_boulder_hip": {
+    "sheet": "pack_north_cape_b",
+    "x": 1178,
+    "y": 437,
+    "w": 331,
+    "h": 278
+  },
+  "ncb_b_courtyard_fort_o": {
+    "sheet": "pack_north_cape_b",
+    "x": 43,
+    "y": 817,
+    "w": 312,
+    "h": 286
+  },
+  "ncb_b_stepped_sod_l": {
+    "sheet": "pack_north_cape_b",
+    "x": 416,
+    "y": 819,
+    "w": 325,
+    "h": 284
+  },
+  "ncb_b_iron_strap_barracks": {
+    "sheet": "pack_north_cape_b",
+    "x": 794,
+    "y": 857,
+    "w": 332,
+    "h": 206
+  },
+  "ncb_b_rounded_granite_hall": {
+    "sheet": "pack_north_cape_b",
+    "x": 1172,
+    "y": 855,
+    "w": 342,
+    "h": 210
+  },
+  "ncb_b_turf_u_shelter": {
+    "sheet": "pack_north_cape_b",
+    "x": 31,
+    "y": 1197,
+    "w": 332,
+    "h": 291
+  },
+  "ncb_b_split_slate_bunker": {
+    "sheet": "pack_north_cape_b",
+    "x": 430,
+    "y": 1193,
+    "w": 313,
+    "h": 300
+  },
+  "ncb_b_whalebone_drift_hut": {
+    "sheet": "pack_north_cape_b",
+    "x": 791,
+    "y": 1236,
+    "w": 339,
+    "h": 216
+  },
+  "ncb_b_brazier_parapet_hall": {
+    "sheet": "pack_north_cape_b",
+    "x": 1188,
+    "y": 1189,
+    "w": 311,
+    "h": 309
   }
 }
