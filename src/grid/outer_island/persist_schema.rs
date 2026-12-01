@@ -52,6 +52,16 @@ CREATE TABLE IF NOT EXISTS oi_actors (
     state_json TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS oi_node_intern (
+    intern_id INTEGER PRIMARY KEY,
+    node_id TEXT UNIQUE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oi_actor_minds (
+    actor_id TEXT PRIMARY KEY,
+    ltm_rev BIGINT NOT NULL DEFAULT 1,
+    ltm_json TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS oi_contracts (
     contract_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -150,7 +160,15 @@ pub struct ActorCommitRow {
     pub state_json: String,
 }
 
-/// 離鎖提交批次快照（全服全體人物共用單一 `actor_rows` 結構，零玩家／NPC 雙表分流）
+#[derive(Debug, Clone)]
+pub struct ActorMindCommitRow {
+    pub actor_id: String,
+    pub ltm_rev_u64: u64,
+    pub ltm_rev_i64: i64,
+    pub ltm_json: String,
+}
+
+/// 離鎖提交批次快照（全服全體人物共用單一 `actor_rows` 結構，零玩家／NPC 雙表分流；`mind_rows` 僅增量提交有異動之長期記憶）
 pub struct CommitBatch {
     pub next_seq: u64,
     pub last_settled_bell: i64,
@@ -161,7 +179,9 @@ pub struct CommitBatch {
     pub mainland_clearing_copper: i64,
     pub ledger_seq_counter: u64,
     pub extras_json: String,
+    pub new_intern_nodes: Vec<(i32, String)>,
     pub actor_rows: Vec<ActorCommitRow>,
+    pub mind_rows: Vec<ActorMindCommitRow>,
     pub clean_dirty_keys: Vec<String>,
     pub obsolete_actor_ids: Vec<String>,
     pub tp_archives: Vec<(String, super::mind::LifeTurningPoint)>,

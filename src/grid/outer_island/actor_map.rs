@@ -63,7 +63,11 @@ impl ActorMap {
     }
 
     pub fn insert(&mut self, k: String, v: UnifiedMindBody) -> Option<UnifiedMindBody> {
-        if v.dirty || v.rev != v.flushed_rev || v.copper != v.flushed_copper {
+        if v.dirty
+            || v.rev != v.flushed_rev
+            || v.mind.ltm.rev() != v.flushed_ltm_rev
+            || v.copper != v.flushed_copper
+        {
             self.dirty_keys.insert(k.clone());
         } else {
             self.dirty_keys.remove(&k);

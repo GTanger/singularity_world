@@ -5,7 +5,9 @@
 //! - 睡眠整合遺忘 95% 平庸日常，將高張力事件依個人脾氣著色沉澱進情節 LTM，連續受阻 >=3 日升格慢思考。
 //! - 每位居民皆擁有獨立的個人世界探索迷霧（`known_nodes` / `known_cells`），無全知視角。
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -276,12 +278,128 @@ pub struct LongTermMemory {
     pub map_memory: super::map_memory::ActorMapMemory,
 }
 
+thread_local! {
+    static SKIP_LTM_HOT_SERIALIZE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// RAII 作用域守衛：僅於序列化 `oi_actors` 熱狀態列時暫時略去 `mind.ltm`，結束自動還原。
+pub(super) struct HotSerializeGuard {
+    prev: bool,
+}
+
+impl HotSerializeGuard {
+    pub(super) fn enter() -> Self {
+        let prev = SKIP_LTM_HOT_SERIALIZE.with(|c| {
+            let p = c.get();
+            c.set(true);
+            p
+        });
+        Self { prev }
+    }
+}
+
+impl Drop for HotSerializeGuard {
+    fn drop(&mut self) {
+        let prev = self.prev;
+        SKIP_LTM_HOT_SERIALIZE.with(|c| c.set(prev));
+    }
+}
+
+/// 透明 Copy-on-Write 長期記憶封裝：
+/// - 僅讀 `ltm` 或僅寫 `stm` 時零深拷貝、且 `ltm_rev` 維持不變（PG 寫入完全略過 `oi_actor_minds`）；
+/// - 唯有真正觸動 `ltm` 可變寫入時 `Arc::make_mut` 並遞增 `rev`。
+#[derive(Debug, Clone)]
+pub struct CowLtm {
+    inner: Arc<LongTermMemory>,
+    rev: u64,
+}
+
+impl Default for CowLtm {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(LongTermMemory::default()),
+            rev: 1,
+        }
+    }
+}
+
+impl CowLtm {
+    #[inline]
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    #[inline]
+    pub fn set_rev(&mut self, rev: u64) {
+        self.rev = rev.max(1);
+    }
+
+    #[inline]
+    pub fn set_loaded(&mut self, ltm: LongTermMemory, rev: u64) {
+        self.inner = Arc::new(ltm);
+        self.rev = rev.max(1);
+    }
+
+    #[inline]
+    pub fn should_skip_hot_serialize(&self) -> bool {
+        SKIP_LTM_HOT_SERIALIZE.with(Cell::get)
+    }
+
+    /// 僅清空已歸檔至 `oi_turning_points_archive` 的暫存 outbox，不觸發 `oi_actor_minds` 無謂重寫。
+    pub fn drain_cold_outbox_silent(&mut self, n: usize) {
+        if n == 0 || self.inner.cold_outbox.is_empty() {
+            return;
+        }
+        let inner = Arc::make_mut(&mut self.inner);
+        let take = n.min(inner.cold_outbox.len());
+        inner.cold_outbox.drain(..take);
+    }
+}
+
+impl std::ops::Deref for CowLtm {
+    type Target = LongTermMemory;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for CowLtm {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.rev = self.rev.saturating_add(1);
+        Arc::make_mut(&mut self.inner)
+    }
+}
+
+impl Serialize for CowLtm {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.inner.as_ref().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CowLtm {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        LongTermMemory::deserialize(deserializer).map(|ltm| Self {
+            inner: Arc::new(ltm),
+            rev: 1,
+        })
+    }
+}
+
 /// 玩家與全體居民 100% 共用之認知大腦結構
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CognitiveMind {
     pub stm: ShortTermMemory,
-    pub ltm: LongTermMemory,
+    #[serde(default, skip_serializing_if = "CowLtm::should_skip_hot_serialize")]
+    pub ltm: CowLtm,
     pub pending_slow_think_score: u32,
     pub slow_think_wait_bells: u16,
 }
@@ -303,8 +421,11 @@ impl CognitiveMind {
         }
     }
 
-    /// 踏足新節點時同步更新個人語義地圖迷霧（玩家與居民完全同一函式）
+    /// 踏足新節點時同步更新個人語義地圖迷霧（玩家與居民完全同一函式；已認識該節點與地塊時走唯讀快路徑零寫入）
     pub fn record_footstep(&mut self, node_id: &str, cell_id: u32) {
+        if self.ltm.known_nodes.contains(node_id) && self.ltm.known_cells.contains(&cell_id) {
+            return;
+        }
         self.ltm.known_nodes.insert(node_id.to_string());
         self.ltm.known_cells.insert(cell_id);
     }

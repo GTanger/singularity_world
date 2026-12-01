@@ -329,13 +329,42 @@ pub fn broadcast_scene_event(
         return;
     };
 
+    // 空間聽覺範圍與擁擠度閘門：
+    // - 玩家、當事人、同場熟人與高顯著大事（salience >= 60）100% 接收；
+    // - 擁擠街市之低顯著日常瑣事（salience < 60，如陌生人用餐／小酌）僅觸達鄰近最多 8 名陌生旁觀者，
+    //   符合真實聽覺物理並徹底消除萬人城市廣場之 O(N^2) 廣播與 STM 膨脹。
+    let crowd_cap_strangers = occupant_ids.len() > 16 && salience < 60;
+    let mut stranger_hits = 0usize;
+    let mut eligible_oids: Vec<String> = Vec::with_capacity(occupant_ids.len().min(32));
     for oid in occupant_ids {
+        let Some(obs_ro) = delta.actors.get(&oid) else {
+            continue;
+        };
+        if !obs_ro.alive || !obs_ro.setup_done || obs_ro.node_id != node_id {
+            continue;
+        }
+        let is_part = oid == subject_aid;
+        if publicity == EventPublicity::Covert && !is_part {
+            continue;
+        }
+        let is_priority = is_part
+            || obs_ro.controller_id.is_some()
+            || !crowd_cap_strangers
+            || obs_ro.is_acquainted_with(&subject_aid)
+            || obs_ro.work_node == node_id;
+        if !is_priority {
+            if stranger_hits >= 8 {
+                continue;
+            }
+            stranger_hits += 1;
+        }
+        eligible_oids.push(oid);
+    }
+
+    for oid in eligible_oids {
         let Some(observer) = delta.actors.get_mut(&oid) else {
             continue;
         };
-        if !observer.alive || !observer.setup_done || observer.node_id != node_id {
-            continue;
-        }
         let is_part = oid == subject_aid;
         let eff_salience = if observer.controller_id.is_none() && observer.work_node == node_id {
             salience.saturating_add(18).min(90)
@@ -820,7 +849,9 @@ pub fn tick_outer_island_world(
                     mutated = true;
                     None
                 } else if a.node_id != dec.target_node {
-                    if dec.kind == "forage_wild" {
+                    if dec.kind == "forage_wild"
+                        && !a.mind.ltm.known_nodes.contains(&dec.target_node)
+                    {
                         a.mind.ltm.known_nodes.insert(dec.target_node.clone());
                     }
                     Some((dec.kind, dec.target_node, dec.reason_zh))

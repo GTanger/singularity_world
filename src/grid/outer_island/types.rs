@@ -466,6 +466,8 @@ pub struct UnifiedMindBody {
     #[serde(skip)]
     pub flushed_rev: u64,
     #[serde(skip)]
+    pub flushed_ltm_rev: u64,
+    #[serde(skip)]
     pub flushed_copper: i64,
 }
 
@@ -547,6 +549,7 @@ impl Default for UnifiedMindBody {
             mind: CowMind::default(),
             dirty: true,
             flushed_rev: 0,
+            flushed_ltm_rev: 0,
             flushed_copper: i64::MIN,
         }
     }
@@ -716,6 +719,8 @@ pub struct IslandWorldDelta {
     pub extras_dirty: bool,
     #[serde(skip)]
     pub living_chronicle: super::living_chronicler::LivingChronicleState,
+    #[serde(skip)]
+    pub node_intern: super::persist_mind::NodeInternTable,
 }
 
 impl IslandWorldDelta {

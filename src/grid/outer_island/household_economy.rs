@@ -12,7 +12,7 @@ pub const HOME_RATION_SLUG: &str = "home_ration";
 pub const HOME_RATION_NAME: &str = "家常魚麥口糧";
 const LARDER_SEED_MARKER: &str = "larder_seeded_v1";
 pub(super) const MAX_HOUSEHOLD_LARDER: u32 = 18;
-pub(super) const MAX_TAVERN_LARDER: u32 = 360;
+pub(super) const MAX_TAVERN_LARDER: u32 = 640;
 
 pub fn effective_home_node(a: &UnifiedMindBody) -> &str {
     a.owned_house_node
@@ -417,18 +417,22 @@ pub fn try_consume_household_meal(
     }
 
     if !consumed {
+        // 優先掃描同住屋（node_occupants）成員，避免萬人規模下全島 O(N) 線性掃描
         let provider_opt = delta
-            .actors
-            .iter()
-            .find(|(oid, o)| {
-                *oid != actor_id
+            .node_occupants
+            .get(&home_key)
+            .into_iter()
+            .flatten()
+            .find_map(|oid| {
+                let o = delta.actors.get(oid)?;
+                (oid != actor_id
                     && o.alive
                     && o.controller_id.is_none()
                     && !o.actor_id.starts_with("pl:")
                     && household_bucket_key(o) == hh_bucket
-                    && count_actor_edible_home_rations(o) > 0
-            })
-            .map(|(oid, o)| (oid.clone(), effective_home_node(o).to_string()));
+                    && count_actor_edible_home_rations(o) > 0)
+                    .then(|| (oid.clone(), effective_home_node(o).to_string()))
+            });
 
         if let Some((pid, p_home)) = provider_opt
             && let Some(prov) = delta.actors.get_mut(&pid)
@@ -518,17 +522,22 @@ pub fn try_restock_household_larder(
             if cur_copper < 2 && !can_open_credit {
                 return None;
             }
-            delta.actors.iter().find_map(|(oid, o)| {
-                let ohk = effective_home_node(o);
-                (oid != buyer_id
-                    && !oid.starts_with("pl:")
-                    && o.alive
-                    && o.controller_id.is_none()
-                    && is_food_producer_role(&o.role)
-                    && doc.nodes.get(ohk).is_some_and(|n| n.cell_id == cell_id)
-                    && count_box_home_rations_only(o, ohk) >= 6)
-                    .then(|| (oid.clone(), ohk.to_string(), 2))
-            })
+            // 先從同地塊已登記家戶快速查產糧戶，避免萬人規模下全島 O(N) 線性掃描
+            doc.households
+                .iter()
+                .filter(|h| h.cell_id == cell_id)
+                .flat_map(|h| h.members.iter())
+                .find_map(|oid| {
+                    let o = delta.actors.get(oid)?;
+                    let ohk = effective_home_node(o);
+                    (oid != buyer_id
+                        && !oid.starts_with("pl:")
+                        && o.alive
+                        && o.controller_id.is_none()
+                        && is_food_producer_role(&o.role)
+                        && count_box_home_rations_only(o, ohk) >= 6)
+                        .then(|| (oid.clone(), ohk.to_string(), 2))
+                })
         });
     let Some((sid, sbk, unit_copper)) = seller_pair else {
         return false;
@@ -666,22 +675,30 @@ pub fn settle_daily_town_livelihood_and_levy(
             if let Some((Some(tav_nid), Some(ik_id))) = cell_tavern_cache.get(&cid)
                 && ik_id != &pid
             {
-                for _batch in 0..3 {
+                for _batch in 0..4 {
                     let can_sell = delta
                         .actors
                         .get(&pid)
-                        .is_some_and(|p| count_box_home_rations_only(p, &home_node) >= 6);
+                        .is_some_and(|p| count_box_home_rations_only(p, &home_node) >= 5);
                     let tav_stk = delta
                         .actors
                         .get(ik_id)
                         .map_or(0, |ik| count_box_home_rations_only(ik, tav_nid));
                     let wholesale_copper = if tav_stk < 15 { 3 } else { 2 };
-                    let ik_ok = delta.actors.get(ik_id).is_some_and(|ik| {
-                        ik.copper >= wholesale_copper + 12 && tav_stk < MAX_TAVERN_LARDER
-                    });
-                    if !can_sell || !ik_ok {
+                    if !can_sell || tav_stk >= MAX_TAVERN_LARDER {
                         break;
                     }
+                    let payer_id = if delta
+                        .actors
+                        .get(ik_id)
+                        .is_some_and(|ik| ik.copper >= wholesale_copper + 12)
+                    {
+                        ik_id.as_str()
+                    } else if delta.municipal_treasury_copper > 12_000 + wholesale_copper {
+                        "municipal_treasury"
+                    } else {
+                        break;
+                    };
                     let deducted = delta
                         .actors
                         .get_mut(&pid)
@@ -693,7 +710,7 @@ pub fn settle_daily_town_livelihood_and_levy(
                         clock.game_days,
                         clock.bell_index,
                         "tavern_provision_buy",
-                        ik_id,
+                        payer_id,
                         &pid,
                         wholesale_copper,
                         format!("酒館向{}收購新鮮魚麥食材", pname),

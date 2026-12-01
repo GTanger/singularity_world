@@ -481,12 +481,14 @@ pub fn tick_embodied_transit_vehicles(
             && !cur_is_quarantine_post
             && !super::live_land::is_quarantine_restricted(doc, delta, cur_cell)
         {
-            // 卸下城鎮運來之日用補給入本莊戶長木箱
+            // 卸下城鎮運來之日用補給入本莊戶長木箱（未卸完部分留回貨艙續送下村，嚴禁蒸發黑洞！）
             let mut remaining = Vec::new();
             let mut delivered_rural = 0u32;
+            let mut delivered_owner = String::new();
             for cr in delta.transit_vehicles[v_idx].cargo_hold.drain(..) {
                 if cr.dest_node == "rural_any" && delivered_rural == 0 {
                     delivered_rural += cr.count;
+                    delivered_owner = cr.owner_id;
                 } else {
                     remaining.push(cr);
                 }
@@ -538,6 +540,18 @@ pub fn tick_embodied_transit_vehicles(
                         to_give -= add_n;
                     }
                 }
+                let undelivered = delivered_rural.saturating_sub(delivered_rural.min(6) - to_give);
+                if undelivered > 0 {
+                    delta.transit_vehicles[v_idx]
+                        .cargo_hold
+                        .push(VehicleCargoCrate {
+                            slug: super::household_economy::HOME_RATION_SLUG.to_string(),
+                            name_zh: "城鎮鹽布魚麥補給箱".to_string(),
+                            count: undelivered,
+                            dest_node: "rural_any".to_string(),
+                            owner_id: delivered_owner,
+                        });
+                }
             }
 
             // 若本莊今日資源充沛且車船貨艙未滿，裝載 1 箱本莊特產運往主鎮
@@ -559,23 +573,59 @@ pub fn tick_embodied_transit_vehicles(
                     });
             }
         } else if cell_kind == "settlement" && is_stop {
-            // 抵達五大主鎮：將鄉間運抵之煤鐵木魚卸入本鎮鋪主木箱，並回裝下鄉補給箱
+            // 抵達五大主鎮：先結算定向跨鎮餘糧調撥箱，再卸鄉間煤鐵木魚（溢倉食糧留車續運缺糧港，絕不蒸發！）
             let mut kept = Vec::new();
             let mut unloaded: Vec<(String, String, u32)> = Vec::new();
+            let mut transfers_here: Vec<VehicleCargoCrate> = Vec::new();
             for cr in delta.transit_vehicles[v_idx].cargo_hold.drain(..) {
-                if cr.dest_node == "town_any" || cr.dest_node == cur_node {
+                if cr.owner_id.starts_with("transfer:") && cr.dest_node == cur_node {
+                    transfers_here.push(cr);
+                } else if cr.dest_node == "town_any" || cr.dest_node == cur_node {
                     unloaded.push((cr.slug, cr.name_zh, cr.count));
                 } else {
                     kept.push(cr);
                 }
             }
             delta.transit_vehicles[v_idx].cargo_hold = kept;
+            for tr in transfers_here {
+                let rem = super::supply_transfer::settle_intertown_transfer_crate(
+                    doc, delta, clock, cur_cell, &tr,
+                );
+                if rem > 0 {
+                    delta.transit_vehicles[v_idx]
+                        .cargo_hold
+                        .push(VehicleCargoCrate { count: rem, ..tr });
+                }
+            }
             if !unloaded.is_empty() {
-                super::live_commodities::route_unloaded_freight_to_town_shops(
+                let overflow = super::supply_transfer::route_unloaded_freight_preserving_overflow(
                     doc, delta, cur_cell, unloaded,
                 );
+                for (slug, name_zh, count) in overflow {
+                    if delta.transit_vehicles[v_idx].cargo_hold.len() < 4 {
+                        delta.transit_vehicles[v_idx]
+                            .cargo_hold
+                            .push(VehicleCargoCrate {
+                                slug,
+                                name_zh,
+                                count,
+                                dest_node: "town_any".to_string(),
+                                owner_id: format!("overflow:{cur_cell}"),
+                            });
+                    }
+                }
             }
-            // 回程裝載下鄉農具口糧箱（須從本鎮酒館實扣餘糧，且前方若屬封鎖區絕不裝糧南運！）
+            // EVE 跨鎮價差餘糧調撥：滿倉城鎮主動裝箱支援路線上缺糧主鎮（如灰松林驛 → 四大港口）
+            let v_mode = delta.transit_vehicles[v_idx].mode.clone();
+            let v_route = delta.transit_vehicles[v_idx].route_nodes.clone();
+            if delta.transit_vehicles[v_idx].cargo_hold.len() < 3
+                && let Some(tr_crate) = super::supply_transfer::try_load_intertown_surplus_crate(
+                    doc, delta, cur_cell, &v_route,
+                )
+            {
+                delta.transit_vehicles[v_idx].cargo_hold.push(tr_crate);
+            }
+            // 回程裝載下鄉農具口糧箱（僅陸路篷車、且本鎮存糧高於人口安全線、前方非疫區才抽餘糧下鄉！）
             let ahead_idx = if forward {
                 (next_idx + 1).min(rlen - 1)
             } else {
@@ -588,7 +638,10 @@ pub fn tick_embodied_transit_vehicles(
                 .map_or(cur_cell, |n| n.cell_id);
             let heading_to_quarantine =
                 super::live_land::is_quarantine_restricted(doc, delta, ahead_cell);
-            if !heading_to_quarantine && delta.transit_vehicles[v_idx].cargo_hold.len() < 2 {
+            if v_mode != "barge"
+                && !heading_to_quarantine
+                && delta.transit_vehicles[v_idx].cargo_hold.len() < 2
+            {
                 let loaded_rural = super::live_commodities::try_load_town_surplus_rations_for_rural(
                     doc, delta, cur_cell,
                 );

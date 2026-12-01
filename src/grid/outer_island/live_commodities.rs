@@ -702,20 +702,21 @@ pub fn route_unloaded_freight_to_town_shops(
     }
 }
 
-/// 城鎮酒館若存糧充裕（>= 24），從酒館實扣 2 份餘糧裝上回程下鄉篷車，絕不憑空印糧。
+/// 城鎮酒館若存糧高於本鎮人口安全線，從酒館實扣 2 份餘糧裝上回程下鄉篷車，絕不憑空印糧亦不自毀本鎮儲糧。
 pub fn try_load_town_surplus_rations_for_rural(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
     town_cell_id: u32,
 ) -> u32 {
     let town_cid = nearest_core_town_cell_id(doc, town_cell_id);
+    let safe_min = super::supply_transfer::town_safe_ration_reserve(doc, delta, town_cid);
     let (Some(tn), Some(kid)) = find_town_tavern_and_keeper(doc, delta, town_cid) else {
         return 0;
     };
     let Some(ik) = delta.actors.get_mut(&kid) else {
         return 0;
     };
-    if count_box_home_rations_only(ik, &tn) < 24 {
+    if count_box_home_rations_only(ik, &tn) < safe_min {
         return 0;
     }
     if deduct_box_home_rations(ik, &tn, 2) {
@@ -746,11 +747,11 @@ pub fn harvest_daily_producer_rations(
         .is_some_and(|c| c.is_coast);
     if let Some(c) = ll {
         if c.flood_level >= 2 {
-            // 臨海漁港於內陸河汛期仍可出海捕魚，保留 4 份漁獲底盤以免全港斷糧
-            return if is_coast { 4 } else { 2 };
+            // 沃土海洋原則：臨海漁港於內陸河汛期仍有近海魚汛，維持 6 份漁獲底盤以免大港斷糧
+            return if is_coast { 6 } else { 2 };
         }
         if c.flood_level == 1 {
-            return if is_coast { 5 } else { 4 };
+            return if is_coast { 7 } else { 4 };
         }
     }
     let reclaimed = ll.map_or(0, |c| c.reclaimed_plots);
@@ -764,7 +765,7 @@ pub fn harvest_daily_producer_rations(
             delta.extras_dirty = true;
         }
     }
-    6 + u32::from(reclaimed >= 1) + u32::from(reclaimed >= 3)
+    (if is_coast { 7 } else { 6 }) + u32::from(reclaimed >= 1) + u32::from(reclaimed >= 3)
 }
 
 /// BFS 核對鄉野產糧點是否可循未斷橋且未封鎖之陸路將餘糧運抵主鎮酒館（斷橋即中斷跨河供糧）。

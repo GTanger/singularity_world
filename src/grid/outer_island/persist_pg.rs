@@ -8,8 +8,8 @@ use crate::store::sql::DbPool;
 pub(crate) use super::persist_schema::WorldExtrasBlob;
 use super::persist_schema::purge_test_actors_and_sanitize_breaths;
 pub use super::persist_schema::{
-    ActorCommitRow, CREATE_NORMALIZED_ISLAND_SCHEMA, CommitBatch, NormalizedLoadOutcome,
-    purge_test_actor_conserving_copper,
+    ActorCommitRow, ActorMindCommitRow, CREATE_NORMALIZED_ISLAND_SCHEMA, CommitBatch,
+    NormalizedLoadOutcome, purge_test_actor_conserving_copper,
 };
 use super::persist_v1_migrate::{migrate_v1_player_json, migrate_v1_resident_json};
 use super::sim_tick::seed_genesis_actors_once;
@@ -128,6 +128,16 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         ..IslandWorldDelta::default()
     };
 
+    let (node_intern, mut external_minds) =
+        match super::persist_mind::load_node_intern_and_minds_pg(&mut conn, doc) {
+            Ok(pair) => pair,
+            Err(err) => {
+                tracing::error!("[outer_island] load oi_node_intern/oi_actor_minds failed: {err}");
+                return NormalizedLoadOutcome::Unavailable;
+            }
+        };
+    delta.node_intern = node_intern;
+
     let actor_rows = match conn.query(
         "SELECT actor_id, is_player, soul_seed, rev, copper_val, state_json FROM oi_actors",
         &[],
@@ -139,6 +149,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         }
     };
 
+    let mut migrated_mind_split = 0usize;
     if unified_v2 {
         for row in actor_rows {
             let aid: String = row.get(0);
@@ -155,9 +166,33 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
                     actor.soul_seed = u64::try_from(seed_col.max(1)).unwrap_or(1);
                     actor.rev = actor.rev.max(u64::try_from(rev_col.max(1)).unwrap_or(1));
                     actor.copper = cval;
-                    actor.dirty = false;
                     actor.flushed_rev = actor.rev;
                     actor.flushed_copper = cval;
+                    if let Some((ltm_rev, ltm_raw)) = external_minds.remove(&actor.actor_id) {
+                        match super::persist_mind::deserialize_compact_ltm_json(
+                            &ltm_raw,
+                            &delta.node_intern,
+                        ) {
+                            Ok(ltm) => {
+                                actor.mind.ltm.set_loaded(ltm, ltm_rev);
+                                actor.flushed_ltm_rev = ltm_rev;
+                                actor.dirty = false;
+                            }
+                            Err(err) => {
+                                tracing::error!(
+                                    "[outer_island] corrupt oi_actor_minds for {}: {err}",
+                                    actor.actor_id
+                                );
+                                return NormalizedLoadOutcome::Corrupt;
+                            }
+                        }
+                    } else {
+                        // 舊版存檔平滑升級：保留 state_json 原本內嵌之 mind.ltm，標記初次拆表寫入 oi_actor_minds
+                        actor.mind.ltm.set_rev(1);
+                        actor.flushed_ltm_rev = 0;
+                        actor.dirty = true;
+                        migrated_mind_split += 1;
+                    }
                     delta.upsert_actor(actor);
                 }
                 Err(err) => {
@@ -364,7 +399,15 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
     };
 
     let cleaned_test = purge_test_actors_and_sanitize_breaths(&mut delta);
-    if (seeded_commodities || cleaned_test)
+    let need_intern_or_split =
+        migrated_mind_split > 0 || !delta.node_intern.snapshot_pending_new().is_empty();
+    if need_intern_or_split {
+        tracing::info!(
+            "[outer_island] migrating {migrated_mind_split} actors to split oi_actor_minds + oi_node_intern ({} new interned nodes)",
+            delta.node_intern.snapshot_pending_new().len()
+        );
+    }
+    if (seeded_commodities || cleaned_test || need_intern_or_split)
         && let Err(err) = commit_delta_atomic(doc, pool, &mut delta, false)
     {
         tracing::error!("[outer_island] runtime init/cleanup commit failed: {err}");
@@ -440,7 +483,19 @@ pub fn prepare_commit_batch(
         doc.ledger_genesis.total_conserved_copper
     };
 
+    let mut new_intern_nodes = delta.node_intern.snapshot_pending_new();
+    let mut extra_intern: BTreeMap<String, u32> = BTreeMap::new();
+    let mut next_intern_id = super::persist_mind::next_intern_id_hint(&delta.node_intern);
+    if delta.node_intern.is_empty() {
+        for nid in doc.nodes.keys() {
+            let id = next_intern_id;
+            next_intern_id = next_intern_id.saturating_add(1);
+            extra_intern.insert(nid.clone(), id);
+        }
+    }
+
     let mut actor_rows = Vec::new();
+    let mut mind_rows = Vec::new();
     let mut clean_dirty_keys = Vec::new();
     let mut tp_archives = Vec::new();
     if flush_all_actors {
@@ -450,7 +505,7 @@ pub fn prepare_commit_batch(
             }
             let seed_i64 = ((a.soul_seed & ((1u64 << 63) - 1)).max(1)) as i64;
             let rev_i64 = i64::try_from(a.rev.max(1)).unwrap_or(1);
-            let state_json = serde_json::to_string(a).map_err(|e| e.to_string())?;
+            let state_json = super::persist_mind::serialize_hot_actor_json(a)?;
             actor_rows.push(ActorCommitRow {
                 actor_id: a.actor_id.clone(),
                 is_player: a.controller_id.is_some(),
@@ -461,6 +516,20 @@ pub fn prepare_commit_batch(
                 copper: a.copper,
                 cold_outbox_flushed: a.mind.ltm.cold_outbox.len(),
                 state_json,
+            });
+            let ltm_rev_u64 = a.mind.ltm.rev().max(1);
+            let ltm_rev_i64 = i64::try_from(ltm_rev_u64).unwrap_or(1);
+            let ltm_json = super::persist_mind::serialize_compact_ltm_json(
+                &a.mind.ltm,
+                &delta.node_intern,
+                &mut extra_intern,
+                &mut next_intern_id,
+            )?;
+            mind_rows.push(ActorMindCommitRow {
+                actor_id: a.actor_id.clone(),
+                ltm_rev_u64,
+                ltm_rev_i64,
+                ltm_json,
             });
         }
     } else {
@@ -472,17 +541,18 @@ pub fn prepare_commit_batch(
             for tp in &a.mind.ltm.cold_outbox {
                 tp_archives.push((a.actor_id.clone(), tp.clone()));
             }
-            if !a.dirty
-                && a.rev == a.flushed_rev
-                && a.copper == a.flushed_copper
-                && a.mind.ltm.cold_outbox.is_empty()
-            {
+            let ltm_needs_flush = a.flushed_ltm_rev == 0 || a.mind.ltm.rev() > a.flushed_ltm_rev;
+            let hot_needs_flush = a.dirty
+                || a.rev != a.flushed_rev
+                || a.copper != a.flushed_copper
+                || !a.mind.ltm.cold_outbox.is_empty();
+            if !hot_needs_flush && !ltm_needs_flush {
                 clean_dirty_keys.push(aid.clone());
                 continue;
             }
             let seed_i64 = ((a.soul_seed & ((1u64 << 63) - 1)).max(1)) as i64;
             let rev_i64 = i64::try_from(a.rev.max(1)).unwrap_or(1);
-            let state_json = serde_json::to_string(a).map_err(|e| e.to_string())?;
+            let state_json = super::persist_mind::serialize_hot_actor_json(a)?;
             actor_rows.push(ActorCommitRow {
                 actor_id: a.actor_id.clone(),
                 is_player: a.controller_id.is_some(),
@@ -494,6 +564,27 @@ pub fn prepare_commit_batch(
                 cold_outbox_flushed: a.mind.ltm.cold_outbox.len(),
                 state_json,
             });
+            if ltm_needs_flush {
+                let ltm_rev_u64 = a.mind.ltm.rev().max(1);
+                let ltm_rev_i64 = i64::try_from(ltm_rev_u64).unwrap_or(1);
+                let ltm_json = super::persist_mind::serialize_compact_ltm_json(
+                    &a.mind.ltm,
+                    &delta.node_intern,
+                    &mut extra_intern,
+                    &mut next_intern_id,
+                )?;
+                mind_rows.push(ActorMindCommitRow {
+                    actor_id: a.actor_id.clone(),
+                    ltm_rev_u64,
+                    ltm_rev_i64,
+                    ltm_json,
+                });
+            }
+        }
+    }
+    for (nid, id) in extra_intern {
+        if let Ok(id_i32) = i32::try_from(id) {
+            new_intern_nodes.push((id_i32, nid));
         }
     }
 
@@ -518,7 +609,9 @@ pub fn prepare_commit_batch(
         mainland_clearing_copper: delta.mainland_clearing_copper,
         ledger_seq_counter: delta.ledger_seq_counter,
         extras_json,
+        new_intern_nodes,
         actor_rows,
+        mind_rows,
         clean_dirty_keys,
         obsolete_actor_ids: delta.obsolete_actor_ids.clone(),
         tp_archives,
@@ -646,6 +739,13 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
             ));
         }
     }
+
+    super::persist_mind::flush_node_intern_and_minds_tx(
+        &mut tx,
+        &batch.new_intern_nodes,
+        &batch.obsolete_actor_ids,
+        &batch.mind_rows,
+    )?;
 
     for chunk in batch.tp_archives.chunks(UNNEST_CHUNK_ROWS) {
         let mut aids = Vec::with_capacity(chunk.len());
@@ -817,11 +917,22 @@ pub fn ack_commit_batch(delta: &mut IslandWorldDelta, batch: &CommitBatch) {
     }
     delta.obsolete_actor_ids.clear();
     delta.extras_dirty = false;
+    delta.node_intern.ack_committed_nodes(&batch.new_intern_nodes);
+
+    for mrow in &batch.mind_rows {
+        if let Some(a) = delta.actors.get_mut(&mrow.actor_id)
+            && mrow.ltm_rev_u64 > a.flushed_ltm_rev
+        {
+            a.flushed_ltm_rev = mrow.ltm_rev_u64;
+        }
+    }
 
     for ck in &batch.clean_dirty_keys {
         if delta.actors.get(ck).is_none_or(|a| {
             !a.dirty
                 && a.rev == a.flushed_rev
+                && a.flushed_ltm_rev > 0
+                && a.mind.ltm.rev() == a.flushed_ltm_rev
                 && a.copper == a.flushed_copper
                 && a.mind.ltm.cold_outbox.is_empty()
         }) {
@@ -835,12 +946,16 @@ pub fn ack_commit_batch(delta: &mut IslandWorldDelta, batch: &CommitBatch) {
             && a.rev >= row.rev_u64
         {
             if row.cold_outbox_flushed > 0 {
-                let n = row.cold_outbox_flushed.min(a.mind.ltm.cold_outbox.len());
-                a.mind.ltm.cold_outbox.drain(..n);
+                a.mind.ltm.drain_cold_outbox_silent(row.cold_outbox_flushed);
             }
             a.flushed_rev = row.rev_u64;
             a.flushed_copper = row.copper;
-            if a.rev == row.rev_u64 && a.copper == row.copper && a.mind.ltm.cold_outbox.is_empty() {
+            if a.rev == row.rev_u64
+                && a.copper == row.copper
+                && a.flushed_ltm_rev > 0
+                && a.mind.ltm.rev() == a.flushed_ltm_rev
+                && a.mind.ltm.cold_outbox.is_empty()
+            {
                 a.dirty = false;
                 can_unmark = true;
             }

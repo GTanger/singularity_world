@@ -277,8 +277,22 @@ fn r1_blind_audit_regressions_privacy_offline_guard_and_expedition_bfs() {
         .iter()
         .find(|r| r.actor_id == "pl:p_sleep")
         .unwrap();
-    let restored: super::types::UnifiedMindBody =
+    let sleep_mind = batch
+        .mind_rows
+        .iter()
+        .find(|r| r.actor_id == "pl:p_sleep")
+        .unwrap();
+    let mut restored: super::types::UnifiedMindBody =
         serde_json::from_str(&sleep_row.state_json).unwrap();
+    let mut intern_verify = delta.node_intern.clone();
+    intern_verify.ack_committed_nodes(&batch.new_intern_nodes);
+    let restored_ltm =
+        super::persist_mind::deserialize_compact_ltm_json(&sleep_mind.ltm_json, &intern_verify)
+            .unwrap();
+    restored
+        .mind
+        .ltm
+        .set_loaded(restored_ltm, sleep_mind.ltm_rev_u64);
     assert!(
         restored
             .mind

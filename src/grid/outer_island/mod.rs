@@ -86,6 +86,7 @@ pub mod offline_autonomy;
 pub mod ongoing_activity;
 pub mod pacts_and_peers;
 pub mod peer_interactions;
+pub mod persist_mind;
 pub mod persist_pg;
 pub mod persist_schema;
 pub mod persist_v1_migrate;
@@ -94,6 +95,8 @@ pub mod phase_and_vessels;
 pub mod place_registry;
 #[cfg(test)]
 mod rural_ecosystem_tests;
+#[cfg(test)]
+mod scale_benchmark_tests;
 pub mod rural_migrate;
 pub mod scene_objects;
 pub mod scene_sockets;
@@ -101,6 +104,7 @@ pub mod shop_leases;
 pub mod sim_tick;
 pub mod tread_paths;
 pub mod slow_think;
+pub mod supply_transfer;
 pub mod surface_cues;
 pub mod town_social_life;
 pub mod transit_and_cargo;

@@ -590,18 +590,33 @@ pub fn relocate_actor_at_xy_with_local_witness(
     let td = derive_tide_clock_details(clock);
     let stamp = format!("{:02}:{:02}", td.hour, td.minute);
 
-    // 1. 起點在場目擊者：先唯讀過濾避免無謂 CoW 深拷貝，寫入目擊記憶後確實標記 `mark_mutated()` 落盤！
+    // 1. 起點在場目擊者：先唯讀過濾（玩家與熟人 100% 接收；擁擠節點陌生路人離去最多觸達 4 名旁觀者，杜絕萬人廣場 O(N^2) 深拷貝與 STM 洗版）
     if let Some(leavers) = delta.node_occupants.get(from_nid).cloned() {
         let crowd_len = leavers.len();
+        let cap_strangers = crowd_len > 8;
+        let mut stranger_hits = 0usize;
+        let mut eligible_leavers: Vec<String> = Vec::with_capacity(leavers.len().min(16));
         for oid in leavers {
-            if oid == actor_id
-                || !delta
-                    .actors
-                    .get(&oid)
-                    .is_some_and(|o| o.alive && o.setup_done)
-            {
+            if oid == actor_id {
                 continue;
             }
+            let Some(obs_ro) = delta.actors.get(&oid) else {
+                continue;
+            };
+            if !obs_ro.alive || !obs_ro.setup_done {
+                continue;
+            }
+            let is_player = obs_ro.controller_id.is_some();
+            let is_known = obs_ro.is_acquainted_with(actor_id);
+            if !is_player && !is_known && cap_strangers {
+                if stranger_hits >= 4 {
+                    continue;
+                }
+                stranger_hits += 1;
+            }
+            eligible_leavers.push(oid);
+        }
+        for oid in eligible_leavers {
             let Some(obs) = delta.actors.get_mut(&oid) else {
                 continue;
             };

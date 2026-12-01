@@ -265,6 +265,7 @@ pub(super) fn migrate_v1_player_json(
         venue_cooldown: None,
         dirty: true,
         flushed_rev: 0,
+        flushed_ltm_rev: 0,
         flushed_copper: i64::MIN,
     })
 }
@@ -405,6 +406,7 @@ pub(super) fn migrate_v1_resident_json(
         venue_cooldown: None,
         dirty: true,
         flushed_rev: 0,
+        flushed_ltm_rev: 0,
         flushed_copper: i64::MIN,
     })
 }
