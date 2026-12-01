@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r79';
+  var VER = '20261130r80';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -5910,6 +5910,25 @@
     var root = container.querySelector('.m5-root');
     var glCanvas = container.querySelector('.m5-webgl-canvas');
     var canvas = container.querySelector('.m5-canvas');
+    // Structural stacking invariant: keep WebGL2 canvas pinned behind the interactive 2D/input canvas
+    // even if a host page omits or caches an older stylesheet lacking `.m5-webgl-canvas`.
+    if (root) {
+      root.style.position = 'relative';
+      root.style.overflow = 'hidden';
+    }
+    if (glCanvas) {
+      glCanvas.style.position = 'absolute';
+      glCanvas.style.inset = '0';
+      glCanvas.style.width = '100%';
+      glCanvas.style.height = '100%';
+      glCanvas.style.pointerEvents = 'none';
+      glCanvas.style.zIndex = '0';
+    }
+    if (canvas) {
+      canvas.style.position = 'relative';
+      canvas.style.zIndex = '1';
+      canvas.style.background = 'transparent';
+    }
     var ctx = canvas.getContext('2d', { alpha: true });
     var initRect = root.getBoundingClientRect();
     var gl = (window.Island5mWebGL && glCanvas)
