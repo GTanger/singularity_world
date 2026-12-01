@@ -239,19 +239,19 @@ pub(super) fn build_town_ecological_arc(
             }
         }
 
-        // ── 西峽渡口（海峽雙桅渡輪、關稅稽查、湍急水道、跨海纜繩）──
+        // ── 西峽渡口（西岸環島帆駁、近海貨單查驗、湍急水道、暗流纜繩）──
         ("west_strait_ferry", 0 | 3) => CanonicalArcFact {
             arc_id,
             solar_year: ev_year,
             season_zh: "金秋",
             town_slug: town_slug.to_string(),
-            place_zh: format!("{town_zh}雙桅渡輪棧橋"),
+            place_zh: format!("{town_zh}環島帆駁棧橋"),
             benefactor_id: a_id.to_string(),
             benefactor_name: a_name.to_string(),
             recipient_id: b_id.to_string(),
             recipient_name: b_name.to_string(),
             crisis_setup_zh: format!(
-                "太陽曆{yr_zh}年秋潮暴漲，西峽水道暗流突變，滿載重貨靠岸的雙桅渡輪崩斷副纜，棧橋上的{b_name}被橫掃的斷纜擦傷險些墜入急流"
+                "太陽曆{yr_zh}年秋潮暴漲，西峽水道暗流突變，滿載林材與黑煤靠岸的環島帆駁崩斷副纜，棧橋上的{b_name}被橫掃的斷纜擦傷險些墜入急流"
             ),
             action_climax_zh: format!(
                 "在場的{a_name}眼疾手快飛身探出木樁，一把死死拽住{b_name}後腰皮帶，再用備用麻纜繞樁三圈硬剎住偏擺的船頭"
@@ -261,10 +261,10 @@ pub(super) fn build_town_ecological_arc(
                 "{b_name}手臂留下一道麻纜灼出的淺疤，從此把{a_name}視作渡頭上最信得過的過命交情"
             ),
             ep_benefactor_zh: format!(
-                "太陽曆 {ev_year} 年秋西峽渡輪斷纜橫掃棧橋，我一把拽住險些落海的{b_name}並繞樁剎住船頭。"
+                "太陽曆 {ev_year} 年秋西峽環島帆駁斷纜橫掃棧橋，我一把拽住險些落海的{b_name}並繞樁剎住船頭。"
             ),
             ep_recipient_zh: format!(
-                "太陽曆 {ev_year} 年秋潮渡輪崩斷副纜險將我掃下海峽急流，全靠{a_name}飛身拽住皮帶救回這條命。"
+                "太陽曆 {ev_year} 年秋潮環島帆駁崩斷副纜險將我掃下海峽急流，全靠{a_name}飛身拽住皮帶救回這條命。"
             ),
             note_benefactor_zh: "渡輪斷纜那回在棧橋邊親手拉上來的同鎮熟人".to_string(),
             note_recipient_zh: "西峽棧橋斷纜時拽住自己撿回一命的救命恩人".to_string(),

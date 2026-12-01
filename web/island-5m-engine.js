@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r75';
+  var VER = '20261130r76';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -925,9 +925,12 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    [[-6, 18], [0, 18], [7, 18]].forEach(function (pr) {
+    // Compact coastal fishing jetties (short straight outer jetties + small center T-jetty; NO ocean-going deep piers)
+    [[-6, 15, false], [0, 16, true], [7, 15, false]].forEach(function (pr) {
       for (var psy = 12; psy <= pr[1]; psy++) b.setRec(cx + pr[0], cy + psy, { ov: OV_PIER });
-      for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pr[0] + pwx, cy + pr[1], { ov: OV_PIER });
+      if (pr[2]) {
+        for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pr[0] + pwx, cy + pr[1], { ov: OV_PIER });
+      }
     });
     b.placeShop('bal_forge', -8, -4, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 8, -4, DOOR_S, BLD_ROOF_RED, lm[1], 'herb_shop');
@@ -945,17 +948,19 @@
     b.shopCoords.set('oyster_ln', [cx + 9.5, cy - 1.5]);
     b.shopCoords.set('cliff_steps_ln', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('kelp_ln', [cx - 9.5, cy + 3.5]);
-    // Quayside waterfront market, warehouses, drying racks, drydock & cranes (ZERO dead empty apron!)
-    b.placeDecor(-3.2, 10.6, 'strait_canopy_stall', 1.38, 0.03);
-    b.placeDecor(3.4, 10.6, 'strait_canopy_stall', 1.38, -0.03);
-    b.placeDecor(-9.2, 10.6, 'wgh_lm_harbor_warehouse', 2.25, 0);
-    b.placeDecor(10.2, 10.6, 'wgh_lm_harbor_warehouse', 2.25, 0);
-    b.placeDecor(-12.2, 10.5, 'boat_drydock', 1.32, 0.10);
-    b.placeDecor(12.3, 10.6, 'harbor_crane_crates', 1.28, 2.65);
-    b.placeDecor(-1.5, 10.7, 'barrels_crates', 0.95, 0.08);
-    b.placeDecor(1.5, 10.7, 'barrels_crates', 0.95, -0.10);
-    b.placeDecor(-3.2, 7.6, 'fish_rack_yard', 1.32, 0.05);
-    b.placeDecor(3.6, 7.6, 'fish_rack_yard', 1.32, -0.05);
+    // Coastal fishing village waterfront: fish drying racks, fish market stalls, drydock & salt barrels (NO commercial ocean warehouses!)
+    b.placeDecor(-3.2, 10.6, 'strait_canopy_stall', 1.32, 0.03);
+    b.placeDecor(3.4, 10.6, 'strait_canopy_stall', 1.32, -0.03);
+    b.placeDecor(-9.4, 10.6, 'fish_rack_yard', 1.38, 0.04);
+    b.placeDecor(9.6, 10.6, 'fish_rack_yard', 1.38, -0.04);
+    b.placeDecor(-12.2, 10.5, 'boat_drydock', 1.28, 0.10);
+    b.placeDecor(12.0, 10.6, 'strait_canopy_stall', 1.22, -0.06);
+    b.placeDecor(-7.5, 10.6, 'barrels_crates', 0.92, -0.08);
+    b.placeDecor(8.2, 10.6, 'barrels_crates', 0.92, 0.10);
+    b.placeDecor(-1.5, 10.7, 'barrels_crates', 0.92, 0.08);
+    b.placeDecor(1.5, 10.7, 'barrels_crates', 0.92, -0.10);
+    b.placeDecor(-3.2, 7.6, 'fish_rack_yard', 1.28, 0.05);
+    b.placeDecor(3.6, 7.6, 'fish_rack_yard', 1.28, -0.05);
     b.placeDecor(-1.0, -0.6, 'well_plaza_fountain', 1.15, 0);
     // 36 EXCLUSIVE Gull Tail Port coastal fishing roofs (ZERO cross-town overlap)
     var gtpPool = [
@@ -1001,11 +1006,14 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -2; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    [[-3, 24], [5, 23]].forEach(function (pr) {
+    // Intra-island coastal barge pier (north, compact T-head) + short fishing skiff jetty (south, straight)
+    [[-3, 19, true], [5, 18, false]].forEach(function (pr) {
       // Stone harbor causeway across dry beachfront (dx=-6..-15) so wooden piers ONLY span over open strait water (dx<=-16)!
       for (var cax = 6; cax <= 15; cax++) b.setRec(cx - cax, cy + pr[0], { ov: OV_ROAD_STONE });
       for (var psx = 16; psx <= pr[1]; psx++) b.setRec(cx - psx, cy + pr[0], { ov: OV_PIER });
-      for (var pwy = -1; pwy <= 1; pwy++) b.setRec(cx - pr[1], cy + pr[0] + pwy, { ov: OV_PIER });
+      if (pr[2]) {
+        for (var pwy = -1; pwy <= 1; pwy++) b.setRec(cx - pr[1], cy + pr[0] + pwy, { ov: OV_PIER });
+      }
     });
     b.placeShop('gale_carriage', -3, -3, DOOR_W, BLD_ROOF_SLATE, lm[3], 'strait_warehouse');
     b.placeShop('rusty_anchor_tavern', -3, 4, DOOR_W, BLD_ROOF_RED, lm[2], 'strait_guild_inn');
@@ -1021,11 +1029,13 @@
     b.shopCoords.set('ferry_row', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('rope_shed_ln', [cx - 4.5, cy + 7.5]);
     b.shopCoords.set('star_watch_ln', [cx + 4.5, cy + 6.5]);
-    b.placeDecor(-14.2, -4.35, 'harbor_crane_crates', 1.38, 2.55);
-    b.placeDecor(-14.2, 6.45, 'harbor_crane_crates', 1.35, -2.55);
-    b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.45, 0.05);
-    b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.35, -0.08);
-    b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.35, 1.48);
+    b.placeDecor(-14.2, -4.35, 'harbor_crane_crates', 1.15, 2.55);
+    b.placeDecor(-13.2, 6.55, 'fish_rack_yard', 1.32, 1.52);
+    b.placeDecor(-11.4, 3.65, 'barrels_crates', 0.92, 0.12);
+    b.placeDecor(-11.2, -1.55, 'barrels_crates', 0.92, -0.08);
+    b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.38, 0.05);
+    b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.30, -0.08);
+    b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.30, 1.48);
     // 38 EXCLUSIVE West Strait Ferry continental trade roofs (exceeds 30 houses -> 0 duplicates!)
     var wsfPool = [
       'strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'town_mansard_ochre',
@@ -3878,16 +3888,18 @@
     }
     var gtp = shared.townBySlug.get('gull_tail_port');
     if (gtp) {
+      // Coastal fishing port ONLY: small fishing/salt barges (NO ocean-going ship_merchant)
       items.push(
-        { key: 'ship_barge', tx: gtp.tile[0] + 6.4, ty: gtp.tile[1] + 17.5, sizeTiles: 2.5, rot: 0.14 },
-        { key: 'ship_merchant', tx: gtp.tile[0] - 5.2, ty: gtp.tile[1] + 18.2, sizeTiles: 2.9, rot: -0.10 }
+        { key: 'ship_barge', tx: gtp.tile[0] + 5.3, ty: gtp.tile[1] + 15.8, sizeTiles: 2.15, rot: 0.14 },
+        { key: 'ship_barge', tx: gtp.tile[0] - 4.1, ty: gtp.tile[1] + 16.0, sizeTiles: 2.05, rot: -0.10 }
       );
     }
     var wsf = shared.townBySlug.get('west_strait_ferry');
     if (wsf) {
+      // West coast intra-island barge & fishing port ONLY (NO ocean-going ship_merchant)
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 24.6, ty: wsf.tile[1] + 5.4, sizeTiles: 2.6, rot: 1.52 },
-        { key: 'ship_merchant', tx: wsf.tile[0] - 25.8, ty: wsf.tile[1] - 3.4, sizeTiles: 3.0, rot: 1.60 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 19.8, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
+        { key: 'ship_barge', tx: wsf.tile[0] - 21.4, ty: wsf.tile[1] - 3.3, sizeTiles: 2.25, rot: 1.56 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
@@ -3961,16 +3973,18 @@
     }
     var gtp = shared.townBySlug.get('gull_tail_port');
     if (gtp) {
+      // Coastal fishing port ONLY: small fishing/salt barges (NO ocean-going ship_merchant)
       items.push(
-        { key: 'ship_barge', tx: gtp.tile[0] + 6.4, ty: gtp.tile[1] + 17.5, sizeTiles: 2.5, rot: 0.14 },
-        { key: 'ship_merchant', tx: gtp.tile[0] - 5.2, ty: gtp.tile[1] + 18.2, sizeTiles: 2.9, rot: -0.10 }
+        { key: 'ship_barge', tx: gtp.tile[0] + 5.3, ty: gtp.tile[1] + 15.8, sizeTiles: 2.15, rot: 0.14 },
+        { key: 'ship_barge', tx: gtp.tile[0] - 4.1, ty: gtp.tile[1] + 16.0, sizeTiles: 2.05, rot: -0.10 }
       );
     }
     var wsf = shared.townBySlug.get('west_strait_ferry');
     if (wsf) {
+      // West coast intra-island barge & fishing port ONLY (NO ocean-going ship_merchant)
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 24.6, ty: wsf.tile[1] + 5.4, sizeTiles: 2.6, rot: 1.52 },
-        { key: 'ship_merchant', tx: wsf.tile[0] - 25.8, ty: wsf.tile[1] - 3.4, sizeTiles: 3.0, rot: 1.60 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 19.8, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
+        { key: 'ship_barge', tx: wsf.tile[0] - 21.4, ty: wsf.tile[1] - 3.3, sizeTiles: 2.25, rot: 1.56 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');

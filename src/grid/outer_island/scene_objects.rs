@@ -784,7 +784,7 @@ pub fn build_scene_presence_sockets(
         }
     }
 
-    // C9. 靠岸潮汐商船（早午潮停泊棧橋卸貨）＋ 跨海渡輪 ＋ 停靠班車 vs 站口時刻木牌
+    // C9. 靠岸潮汐作業船隻（依四港層級區分遠洋商船／近海漁舟／環島帆駁／燈塔補給駁）＋ 白鷗港唯一對外遠洋出島船班 ＋ 班車時刻木牌
     if node.kind == "dock"
         && super::live_tide::is_dock_cargo_tide_open(clock)
         && !viewer
@@ -794,11 +794,41 @@ pub fn build_scene_presence_sockets(
                 clock.bell_index,
             ))
     {
+        let (ship_name, ship_cue, ship_desc, audit_sub) = if node.id == "oi:white_gull_harbor:dock"
+        {
+            (
+                "靠岸遠洋雙桅商船",
+                "跳板已放妥，水手長正招人搭手卸下跨海鹽漬貨箱 · 4 枚銅幣",
+                "趁著當班潮水靠妥白鷗港北棧深水碼頭的遠洋雙桅商船，甲板水手正將遠洋貨箱往棧橋搬卸，缺人手搭一把。",
+                "遠洋商船卸貨",
+            )
+        } else if node.id.starts_with("oi:gull_tail_port") {
+            (
+                "歸港近海漁鹽船",
+                "漁工正把滿艙鮮魚與粗鹽魚桶卸上漁村短棧橋 · 4 枚銅幣",
+                "剛從黑潮近海返灣的單桅漁船緊貼鷗尾漁港木棧卸貨，老漁頭吆喝著找人把鹽漬魚桶搬進曬魚場。",
+                "漁船卸魚扛活",
+            )
+        } else if node.id.starts_with("oi:north_cape_beacon") {
+            (
+                "燈塔補給平底駁",
+                "水手趁平潮把燈油桶與糧箱搬上北岬礁頭棧橋 · 4 枚銅幣",
+                "從白鷗港繞岸送來的近海平底補給駁正繫在北岬小棧橋旁，守塔人正缺幫手把燈油桶與煤袋扛上崖坡。",
+                "補給駁船卸貨",
+            )
+        } else {
+            (
+                "靠岸環島帆駁船",
+                "跳板已搭上近海短棧橋，船頭正招人搬卸林材與鹽桶 · 4 枚銅幣",
+                "跑島內沿岸航線的單桅帆駁趁潮靠妥，船工正把林木貨箱與鹽漬木桶往棧橋搬卸，缺人手搭一把。",
+                "環島帆駁卸貨",
+            )
+        };
         objects.push(json!({
             "object_id": "obj:cargo_ship",
-            "name": "靠岸雙桅商船",
-            "cue": "跳板已放妥，水手長正招人搭手卸下鹽漬貨箱 · 4 枚銅幣",
-            "desc": "趁著當班潮水靠妥木石棧橋的雙桅貨船，甲板水手正將鹽漬貨箱往棧橋搬卸，缺人手搭一把。",
+            "name": ship_name,
+            "cue": ship_cue,
+            "desc": ship_desc,
             "direct_action": Value::Null,
             "options": [{
                 "id": "work_dock",
@@ -811,31 +841,31 @@ pub fn build_scene_presence_sockets(
             "work_dock",
             "",
             "搭手搬卸靠岸船貨 · 4 枚銅幣",
-            "靠岸商船卸貨",
+            audit_sub,
             "object",
             "obj:cargo_ship",
         );
     }
 
-    if node.id.starts_with("oi:west_strait_ferry") && !clock.is_night {
+    if node.id == "oi:white_gull_harbor:dock" && !clock.is_night {
         objects.push(json!({
             "object_id": "obj:cross_strait_ferry",
-            "name": "跨海雙桅公營渡輪",
-            "cue": "停泊長棧橋畔・跨海船資 25 枚銅幣",
-            "desc": "吃水深穩的雙桅橫帆渡輪正繫在重木長棧橋旁裝卸木桶，順風潮起即可橫渡西海峽前往蒼淵主陸。",
+            "name": "對外遠洋雙桅客商船",
+            "cue": "全島唯一對外通商正港・出島船資 25 枚銅幣",
+            "desc": "吃水深穩的遠洋雙桅橫帆船正繫在白鷗港北棧深水長棧橋旁裝貨驗關；銀鷗海領僅准此港發放對外離岸通關憑證，順風潮起即可遠航本土大陸。",
             "direct_action": Value::Null,
             "options": [{
                 "id": "inquire_ferry",
                 "param": "",
-                "label": "向掌纜官洽詢登船 · 25 枚銅幣",
-                "sub": "核驗跨海船資與啟航潮汐",
+                "label": "向白鷗港掌纜官洽詢出島登船 · 25 枚銅幣",
+                "sub": "核驗對外船資與離岸通關潮汐",
             }],
         }));
         push_audit(
             "inquire_ferry",
             "",
-            "洽詢跨海雙桅渡輪 · 25 枚銅幣",
-            "跨海船班",
+            "洽詢對外遠洋雙桅船 · 25 枚銅幣",
+            "白鷗港出島船班",
             "object",
             "obj:cross_strait_ferry",
         );
