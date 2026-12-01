@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r85';
+  var VER = '20261202r86';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -496,23 +496,31 @@
     for (var sy = -15; sy <= 16; sy++) {
       setRec(cx, cy + sy, { ov: OV_ROAD_STONE });
     }
-    // Population v6 Outer Suburbs OUTSIDE South Stone Wall (dy = 17..35, strictly preserving the 2.32 ha walled old city!)
+    // Population v6 Outer Suburbs OUTSIDE South Stone Wall (dy = 17..35, strictly preserving the 2.32 ha walled old city & unbroken south wall!)
     // Extend eastern coastal shallow-water margin cleanly beside outer shipyard & salt kilns (dx = 15..16)
     for (var subSeaY = 17; subSeaY <= 35; subSeaY++) {
       setRec(cx + 15, cy + subSeaY, { g: G_SHALLOW });
       setRec(cx + 16, cy + subSeaY, { g: G_SHALLOW });
     }
-    // Clear gentle landing pad for south suburb four districts (dy = 17..35, dx = -15..14, all dry land)
-    for (var subGy = 17; subGy <= 35; subGy++) {
-      for (var subGx = -15; subGx <= 14; subGx++) {
+    // Organic feathered meadow apron outside South Gate (ZERO straight knife-cut grass/sand seams!)
+    for (var subGy = 17; subGy <= 36; subGy++) {
+      for (var subGx = -18; subGx <= 14; subGx++) {
         var curSub = tmap.get((cx + subGx) + ',' + (cy + subGy));
-        if (!curSub) setRec(cx + subGx, cy + subGy, { g: subGx >= 13 ? G_SAND : G_GRASS });
+        if (curSub) continue;
+        var normSub = Math.hypot((subGx + 1.0) / 16.5, (subGy - 25.5) / 10.8) + (smoothNoise(cx + subGx, cy + subGy, 4.6, 751) - 0.5) * 0.28;
+        if (normSub <= 1.0 || (subGx >= -13 && subGx <= 12 && subGy >= 18 && subGy <= 34)) {
+          var isCoastSand = subGx >= 13 || (subGx >= 12 && smoothNoise(cx + subGx, cy + subGy, 3.2, 757) > 0.45);
+          setRec(cx + subGx, cy + subGy, { g: isCoastSand ? G_SAND : G_GRASS });
+        }
       }
     }
     // Main North-South outer avenues: West Rim (-13), Wagon Wright (-8), South Gate spine (0), Mid-East (6), Outer Shipyard/Salt Kiln coast road (11)
+    // NOTE: Do NOT punch a raw hole through the intact eastern South Stone Wall at (10,16); connect Outer Shipyard cleanly via South Gate & cross-streets!
     for (var subY = 17; subY <= 33; subY++) {
       setRec(cx, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
-      setRec(cx + 11, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      if (subY >= 19) {
+        setRec(cx + 11, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      }
       if (subY >= 21 && subY <= 29) {
         setRec(cx - 13, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
@@ -521,6 +529,8 @@
         setRec(cx + 6, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
     }
+    // Clean street spur for shipyard_canteen (9,19) facing east onto Outer Shipyard lane
+    setRec(cx + 10, cy + 19, { g: G_GRASS, ov: OV_ROAD_DIRT });
     // East-West outer cross streets cleanly closed at rim avenues (ZERO dangling road stubs!)
     [21, 25, 29, 33].forEach(function (rySub) {
       var xMinSub = rySub === 33 ? -8 : -13;
@@ -529,9 +539,6 @@
         setRec(cx + subX, cy + rySub, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
     });
-    // Bridge South Dock road (dx=10, dy=15..17) cleanly onto Outer Shipyard coast road (dx=11, dy=17)
-    setRec(cx + 10, cy + 16, { g: G_COBBLE, ov: OV_ROAD_STONE });
-    setRec(cx + 10, cy + 17, { g: G_GRASS, ov: OV_ROAD_DIRT });
     // Main East-West Avenue inside city walls all the way to the eastern stone seawall pierhead (dy = 0: West Gate -14 -> citadel -5 -> plaza 0 -> dock +11 -> seawall +14)
     for (var sx = -14; sx <= 14; sx++) {
       setRec(cx + sx, cy, { ov: OV_ROAD_STONE });
@@ -1164,8 +1171,10 @@
     b.placeDecor(13.2, -17.5, 'fish_rack_yard', 1.32, -0.06);
     b.placeDecor(2.4, -17.2, 'strait_canopy_stall', 1.24, 0.04);
     b.placeDecor(-2.4, -17.2, 'barrels_crates', 0.92, -0.08);
-    b.placeHouses(-20, 20, -30, -12, Math.max(0, town.outer_roof_count || 68), gtpPool, null, function (dx, dy) {
+    // Keep Gull Tail Port North Gate throat open (dy = -11..-13 at |dx| <= 1) for welcoming arrival apron
+    b.placeHouses(-18, 18, -30, -12, Math.max(0, town.outer_roof_count || 68), gtpPool, null, function (dx, dy) {
       var gWallY2 = Math.abs(dx) <= 14 ? (-10 + Math.round((dx * dx) / 26)) : -2;
+      if (Math.abs(dx) <= 1 && dy >= -14) return false;
       return dy <= gWallY2 - 2 && dy >= -30;
     }, true);
     return b.finalize(32);
@@ -1500,8 +1509,10 @@
     });
     b.placeDecor(8.2, 14.0, 'barrels_crates', 0.96, 0.10);
     b.placeDecor(-8.2, 14.0, 'well_stone', 0.94, 0);
-    b.placeHouses(-14, 14, 9, 21, Math.max(0, town.outer_roof_count || 31), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
-      return dy >= 9 && dy <= 21 && Math.abs(dx) <= 14;
+    // Keep North Cape Beacon South Gate throat open (dy = 8..10 at |dx| <= 1) so no cottage crowds the gatehouse
+    b.placeHouses(-14, 14, 10, 21, Math.max(0, town.outer_roof_count || 31), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
+      if (Math.abs(dx) <= 1 && dy <= 10) return false;
+      return dy >= 10 && dy <= 21 && Math.abs(dx) <= 14;
     }, true);
     return b.finalize(24);
   }
