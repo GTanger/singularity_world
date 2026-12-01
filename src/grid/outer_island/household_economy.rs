@@ -11,8 +11,8 @@ use super::types::{CarryItem, ContractRecord, IslandWorldDelta, UnifiedMindBody,
 pub const HOME_RATION_SLUG: &str = "home_ration";
 pub const HOME_RATION_NAME: &str = "家常魚麥口糧";
 const LARDER_SEED_MARKER: &str = "larder_seeded_v1";
-const MAX_HOUSEHOLD_LARDER: u32 = 18;
-pub(super) const MAX_TAVERN_LARDER: u32 = 220;
+pub(super) const MAX_HOUSEHOLD_LARDER: u32 = 18;
+pub(super) const MAX_TAVERN_LARDER: u32 = 360;
 
 pub fn effective_home_node(a: &UnifiedMindBody) -> &str {
     a.owned_house_node

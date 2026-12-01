@@ -347,8 +347,20 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
 
     let seeded_commodities = {
         let clk = super::clock_and_lang::current_solar_clock();
+        let reconciled = super::live_commodities::reconcile_legacy_supply_anomalies_once(
+            doc,
+            &mut delta,
+            clk.game_days,
+        );
+        if reconciled > 0 {
+            tracing::info!(
+                "[outer_island] reconciled legacy supply/shop anomalies ({reconciled} updates, conservation_diff={})",
+                delta.conservation_diff(doc)
+            );
+        }
         super::rural_migrate::ensure_rural_runtime_initialized(doc, &mut delta, clk.game_days);
-        super::live_commodities::ensure_shop_material_stocks_seeded(doc, &mut delta)
+        let seeded = super::live_commodities::ensure_shop_material_stocks_seeded(doc, &mut delta);
+        seeded || reconciled > 0
     };
 
     let cleaned_test = purge_test_actors_and_sanitize_breaths(&mut delta);

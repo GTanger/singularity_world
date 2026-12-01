@@ -901,7 +901,7 @@ fn evaluate_autonomous_player_verb(
         };
         return Some(AutoPlayerVerb::WalkToAndLearnNode(shop_nid, reason));
     }
-    if super::live_agency::should_trigger_livelihood_shift(delta, a) {
+    if super::live_agency::should_trigger_livelihood_shift(doc, delta, a) {
         return Some(AutoPlayerVerb::ShiftLivelihood);
     }
     if let Some(plan) = super::live_agency::evaluate_civic_and_land_agency(doc, delta, clock, aid) {

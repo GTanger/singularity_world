@@ -1,11 +1,15 @@
 //! 快思維（System 1）個人化處境感知與 10 路行動效用仲裁器（$O(1)$ 預建索引、打破 `99.15% walk_work` 單調迴圈）。
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::combat::wordplate::splitmix64;
 
 use super::appraisal::{ConcernCause, GoalStrategyKind};
-use super::household_economy::{count_box_home_rations_only, household_bucket_key};
+pub use super::commercial_venues::{BellDecisionIndex, venue_seat_capacity};
+use super::commercial_venues::{
+    buy_meal_reason_zh, is_grain_restock_venue, is_indoor_dining_venue,
+    pick_open_dining_venue as pick_town_dining_venue, restock_reason_zh, town_grain_restock_venue,
+    turnover_reason_zh, unwind_reason_zh, venue_max_dwell_bells,
+};
+use super::household_economy::count_box_home_rations_only;
 use super::persona::{InnatePersona, ResponseTendency, Situation16D, ValueAxis};
 use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
 
@@ -15,96 +19,6 @@ pub struct DesireDecision {
     pub target_node: String,
     pub focus_actor: Option<String>,
     pub reason_zh: String,
-}
-
-/// 每響鐘預建一次之 $O(N)$ 全島家戶存糧、活躍債契與商業場所即時在席＋在途容量表（L4 修正：單人決策嚴守 $O(1)$，杜絕整鐘集體搶座超載）
-pub struct BellDecisionIndex {
-    pub hh_larders: BTreeMap<String, u32>,
-    pub debtor_to_creditor: BTreeMap<String, (String, bool)>, // debtor -> (creditor, can_plead_ext)
-    pub creditor_to_overdue_debtor: BTreeMap<String, String>,
-    pub debtors_with_unpaid_record: BTreeSet<String>,
-    pub venue_load: BTreeMap<String, usize>,
-}
-
-impl BellDecisionIndex {
-    pub fn build(delta: &IslandWorldDelta) -> Self {
-        let hh_larders = super::household_economy::build_household_larder_index(delta);
-        let mut debtor_to_creditor = BTreeMap::new();
-        let mut creditor_to_overdue_debtor = BTreeMap::new();
-        let mut debtors_with_unpaid_record = BTreeSet::new();
-        for c in delta.contracts.values() {
-            if c.status == "open" || c.status == "defaulted" || c.status == "written_off" {
-                debtors_with_unpaid_record.insert(c.debtor_id.clone());
-            }
-            if c.status != "open" && c.status != "defaulted" {
-                continue;
-            }
-            let can_ext = !c.note_zh.contains("〔已寬限〕")
-                && !c.note_zh.contains("〔拒寬限〕")
-                && !c.creditor_id.starts_with("pl:")
-                && delta
-                    .actors
-                    .get(&c.creditor_id)
-                    .is_some_and(|cr| cr.controller_id.is_none());
-            debtor_to_creditor.insert(c.debtor_id.clone(), (c.creditor_id.clone(), can_ext));
-            if c.status == "defaulted" {
-                creditor_to_overdue_debtor.insert(c.creditor_id.clone(), c.debtor_id.clone());
-            }
-        }
-        let mut venue_load: BTreeMap<String, usize> = BTreeMap::new();
-        for (nid, set) in &delta.node_occupants {
-            if venue_seat_capacity(nid).is_some() {
-                venue_load.insert(nid.clone(), set.len());
-            }
-        }
-        for a in delta.actors.values() {
-            if !a.alive || !a.setup_done {
-                continue;
-            }
-            let enroute = a
-                .walk_goal_enter_node
-                .as_deref()
-                .or_else(|| a.route_plan.back().map(String::as_str));
-            if let Some(dst) = enroute
-                && dst != a.node_id
-                && venue_seat_capacity(dst).is_some()
-            {
-                *venue_load.entry(dst.to_string()).or_insert(0) += 1;
-            }
-        }
-        Self {
-            hh_larders,
-            debtor_to_creditor,
-            creditor_to_overdue_debtor,
-            debtors_with_unpaid_record,
-            venue_load,
-        }
-    }
-
-    pub fn larder_of(&self, a: &UnifiedMindBody) -> u32 {
-        self.hh_larders
-            .get(&household_bucket_key(a))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    pub fn venue_load_of(&self, nid: &str) -> usize {
-        self.venue_load.get(nid).copied().unwrap_or(0)
-    }
-
-    pub fn record_venue_route(&mut self, from_nid: &str, to_nid: &str) {
-        if from_nid == to_nid {
-            return;
-        }
-        if venue_seat_capacity(from_nid).is_some()
-            && let Some(c) = self.venue_load.get_mut(from_nid)
-        {
-            *c = c.saturating_sub(1);
-        }
-        if venue_seat_capacity(to_nid).is_some() {
-            *self.venue_load.entry(to_nid.to_string()).or_insert(0) += 1;
-        }
-    }
 }
 
 pub fn build_live_situation_16d(
@@ -440,31 +354,6 @@ fn find_confidant_scoped(
     clippy::too_many_arguments,
     reason = "O(1) pre-indexed fast-system utility evaluation"
 )]
-/// 場所實體座位／櫃前接待上限（對齊室內桌椅配置，取代人為抽籤分流）。
-pub fn venue_seat_capacity(node_id: &str) -> Option<usize> {
-    match node_id {
-        "oi:white_gull_harbor:rusty_anchor_tavern" => Some(22),
-        "oi:white_gull_harbor:saltwave_shack" => Some(20),
-        "oi:white_gull_harbor:tidewatch_teahouse" => Some(14),
-        "oi:white_gull_harbor:grain_market_hall" => Some(10),
-        _ if node_id.ends_with(":rusty_anchor_tavern") => Some(16),
-        _ => None,
-    }
-}
-
-/// 依場所自然翻桌率回傳最長坐席鐘點（糧行外帶 0 鐘即走、碼頭魚湯 1 鐘高翻桌、酒館／茶樓 1~2 鐘）。
-fn venue_max_dwell_bells(node_id: &str, hunger: i32) -> i64 {
-    if node_id.ends_with(":grain_market_hall") {
-        0
-    } else if node_id.ends_with(":saltwave_shack") {
-        1
-    } else if hunger < 42 {
-        1
-    } else {
-        2
-    }
-}
-
 pub fn evaluate_personalized_desire(
     doc: &WorldStaticDoc,
     delta: &IslandWorldDelta,
@@ -594,7 +483,6 @@ pub fn evaluate_personalized_desire(
     // 實體座位數 × 翻桌率 × 客群分層選店（徹底移除人工抽籤，全依真實座位空缺與用餐離席節奏運轉）
     let home_town_slug = super::world_weave_bio::settlement_slug_of(&a.household_id);
     let town_prefix = format!("oi:{home_town_slug}:");
-    let is_wgh = home_town_slug == "white_gull_harbor";
     let plaza_opt = {
         let cand = format!("{town_prefix}plaza");
         doc.nodes.contains_key(&cand).then_some(cand)
@@ -615,14 +503,7 @@ pub fn evaluate_personalized_desire(
         let cand = format!("{town_prefix}smithy_st");
         doc.nodes.contains_key(&cand).then_some(cand)
     };
-    let saltwave_opt = (is_wgh && doc.nodes.contains_key("oi:white_gull_harbor:saltwave_shack"))
-        .then_some("oi:white_gull_harbor:saltwave_shack");
-    let grain_hall_opt =
-        (is_wgh && doc.nodes.contains_key("oi:white_gull_harbor:grain_market_hall"))
-            .then_some("oi:white_gull_harbor:grain_market_hall");
-    let teahouse_opt =
-        (is_wgh && doc.nodes.contains_key("oi:white_gull_harbor:tidewatch_teahouse"))
-            .then_some("oi:white_gull_harbor:tidewatch_teahouse");
+    let grain_hall_opt = town_grain_restock_venue(doc, home_town_slug);
 
     let node_occ = |nid: &str| -> usize {
         if venue_seat_capacity(nid).is_some() {
@@ -700,22 +581,13 @@ pub fn evaluate_personalized_desire(
             if let Some(next_dst) = next_dst_opt
                 && a.mind.ltm.known_nodes.contains(next_dst)
             {
-                let turnover_reason = if a.node_id.ends_with(":grain_market_hall") {
-                    "提著剛秤妥的家常口糧走出市集糧行，把櫃前位子讓給後頭街坊"
-                } else if a.node_id.ends_with(":saltwave_shack") {
-                    "喝完熱騰騰的鮮魚湯結帳起身，快步回港坪趕潮上工"
-                } else if a.node_id.ends_with(":tidewatch_teahouse") {
-                    "品罷熱茶談妥商情，結帳離座步入街市"
-                } else {
-                    "吃飽喝足結帳離席把座位騰出來，走到廣場商街與港坪透透氣"
-                };
                 candidates.push((
                     138 + jitter(16),
                     DesireDecision {
                         kind: "harbor_market_stroll",
                         target_node: next_dst.to_string(),
                         focus_actor: None,
-                        reason_zh: turnover_reason.to_string(),
+                        reason_zh: turnover_reason_zh(&a.node_id).to_string(),
                     },
                 ));
             }
@@ -724,23 +596,16 @@ pub fn evaluate_personalized_desire(
 
     // 依身份與荷包挑選第一間「不在翻桌冷卻中且仍有實體空位」的餐飲場所；全滿座則自然轉往市集廣場露天食攤
     let pick_open_dining_venue = |allow_plaza_fallback: bool| -> Option<&str> {
-        let order: [Option<&str>; 4] = if is_port_trade_role {
-            [saltwave_opt, tav_opt, teahouse_opt, plaza_opt.as_deref()]
-        } else if is_upscale_patron {
-            [teahouse_opt, tav_opt, saltwave_opt, plaza_opt.as_deref()]
-        } else {
-            [tav_opt, saltwave_opt, teahouse_opt, plaza_opt.as_deref()]
-        };
-        for cand_opt in order {
-            let Some(cand) = cand_opt else { continue };
-            if !allow_plaza_fallback && plaza_opt.as_deref() == Some(cand) {
-                continue;
-            }
-            if a.mind.ltm.known_nodes.contains(cand) && venue_has_seat(cand) {
-                return Some(cand);
-            }
-        }
-        None
+        pick_town_dining_venue(
+            doc,
+            home_town_slug,
+            tav_opt,
+            plaza_opt.as_deref(),
+            is_port_trade_role,
+            is_upscale_patron,
+            allow_plaza_fallback,
+            |cand| a.mind.ltm.known_nodes.contains(cand) && venue_has_seat(cand),
+        )
     };
 
     // 3. 往酒館／碼頭酒寮／茶酒樓或本村集場買熱食 (`buy_meal`)：依客群自然選店、滿座自動轉店或改赴廣場食攤
@@ -761,31 +626,21 @@ pub fn evaluate_personalized_desire(
             pick_open_dining_venue(true)
         };
         if let Some(meal_dst) = meal_dst_opt {
-            let is_indoor_dining = venue_seat_capacity(meal_dst).is_some()
-                && !meal_dst.ends_with(":grain_market_hall");
+            let _ = is_indoor_dining_venue(meal_dst);
             let sc = hunger * 2 - 36 + if larder_count == 0 { 24 } else { 0 } + jitter(3);
-            let reason = if meal_dst.ends_with(":saltwave_shack") {
-                "腹中飢餓鑽進鹹浪碼頭酒寮叫碗熱鮮魚湯配黑麥餅"
-            } else if meal_dst.ends_with(":tidewatch_teahouse") {
-                "腹中飢餓上望潮茶酒樓點份肉乾熱茶歇腳果腹"
-            } else if is_indoor_dining {
-                "腹中飢餓進酒館找張空桌點份熱食果腹"
-            } else {
-                "見各間酒肆暫時客滿，轉往市集廣場露天食攤買份熱餅與鹹魚湯"
-            };
             candidates.push((
                 sc,
                 DesireDecision {
                     kind: "buy_meal",
                     target_node: meal_dst.to_string(),
                     focus_actor: None,
-                    reason_zh: reason.to_string(),
+                    reason_zh: buy_meal_reason_zh(meal_dst),
                 },
             ));
         }
     }
 
-    // 4. 添購家常存糧 (`restock_larder`)：白鷗港居民首選「白鷗市集糧行」外帶快買（不佔酒館餐桌！）
+    // 4. 添購家常存糧 (`restock_larder`)：城鎮居民首選本鎮糧行／茶糧棧外帶快買（不佔酒館餐桌！）
     if tav_opt.is_some()
         && tavern_stock >= 1
         && larder_count < 3
@@ -809,7 +664,7 @@ pub fn evaluate_personalized_desire(
                 .filter(|p| a.mind.ltm.known_nodes.contains(*p))
         };
         if let Some(restock_dst) = restock_dst_opt {
-            let can_settle = restock_dst.ends_with(":grain_market_hall")
+            let can_settle = is_grain_restock_venue(restock_dst)
                 || tav_opt == Some(restock_dst)
                 || rural_yard_opt.as_deref() == Some(restock_dst);
             let sc = 56
@@ -820,20 +675,13 @@ pub fn evaluate_personalized_desire(
                     0
                 }
                 + jitter(4);
-            let reason = if restock_dst.ends_with(":grain_market_hall") {
-                "見家裡米缸漸淺，赴白鷗市集糧行秤幾斤黑麥乾糧與粗鹽魚乾"
-            } else if can_settle {
-                "見家裡米缸漸淺，赴集場酒館添置口糧"
-            } else {
-                "見糧行與酒館人手正忙，先到市集廣場露天糧攤採買家常口糧"
-            };
             candidates.push((
                 sc,
                 DesireDecision {
                     kind: "restock_larder",
                     target_node: restock_dst.to_string(),
                     focus_actor: None,
-                    reason_zh: reason.to_string(),
+                    reason_zh: restock_reason_zh(restock_dst, can_settle),
                 },
             ));
         }
@@ -1237,22 +1085,13 @@ pub fn evaluate_personalized_desire(
                     0
                 }
                 + jitter(13);
-            let reason = if unwind_dst.ends_with(":saltwave_shack") {
-                "趁歇工鑽進鹹浪碼頭酒寮喝杯海鹽麥酒、聽水手聊外洋船訊"
-            } else if unwind_dst.ends_with(":tidewatch_teahouse") {
-                "趁歇工上望潮茶酒樓品壺香料熱茶、向船商打聽商路風聲"
-            } else if venue_seat_capacity(unwind_dst).is_some() {
-                "趁歇工往集場酒肆找張空桌喝杯麥酒、打聽外鎮親故與商路風聲"
-            } else {
-                "見各間酒肆座無虛席，改在廣場酒街與港坪納涼聽商旅閑話"
-            };
             candidates.push((
                 sc,
                 DesireDecision {
                     kind: "tavern_unwind",
                     target_node: unwind_dst.to_string(),
                     focus_actor: None,
-                    reason_zh: reason.to_string(),
+                    reason_zh: unwind_reason_zh(unwind_dst),
                 },
             ));
         }

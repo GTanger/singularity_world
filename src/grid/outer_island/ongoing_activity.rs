@@ -72,24 +72,45 @@ pub fn ensure_dock_cargo_piles_initialized(
         if !doc.nodes.contains_key(&dock_nid) {
             continue;
         }
+        let is_new_day = delta
+            .live_commodities
+            .last_port_barge_day
+            .get(&dock_nid)
+            .copied()
+            .is_none_or(|d| d < game_day);
+        let existing_stale = delta
+            .dock_cargo_piles
+            .get(&dock_nid)
+            .is_some_and(|v| !v.is_empty())
+            && is_new_day;
+        if existing_stale
+            && let Some(old_orders) = delta.dock_cargo_piles.remove(&dock_nid)
+        {
+            // 隔日新船靠岸前，由港口常班腳夫將昨日滯留碼頭之貨箱清倉入鎮，杜絕貨箱卡死數百日並維持海港補給暢通
+            let cleared: Vec<(String, String, u32)> = old_orders
+                .into_iter()
+                .filter(|o| o.count > 0)
+                .map(|o| (o.item_slug, o.item_name_zh, o.count))
+                .collect();
+            if !cleared.is_empty() {
+                super::live_commodities::route_unloaded_freight_to_town_shops(
+                    doc, delta, _cid, cleared,
+                );
+            }
+        }
         let need_refill = delta
             .dock_cargo_piles
             .get(&dock_nid)
             .is_none_or(Vec::is_empty)
-            && delta
-                .live_commodities
-                .last_port_barge_day
-                .get(&dock_nid)
-                .copied()
-                .is_none_or(|d| d < game_day);
+            && is_new_day;
         if !need_refill {
             continue;
         }
         let mut orders = Vec::new();
-        for (shop_idx, item_slug, item_zh) in [
-            (0usize, "iron_ore", "鍛爐補炭精鐵木箱"),
-            (1usize, "home_ration", "酒館黑麥鹽漬補給桶"),
-            (3usize, "herb_bundle", "草藥堂乾苦艾藥簍"),
+        for (shop_idx, item_slug, item_zh, role_hints) in [
+            (0usize, "iron_ore", "鍛爐補炭精鐵木箱", &["鍛鐵", "鐵匠"][..]),
+            (1usize, "home_ration", "酒館黑麥鹽漬補給桶", &["酒館掌櫃"][..]),
+            (3usize, "herb_bundle", "草藥堂乾苦艾藥簍", &["草藥"][..]),
         ] {
             let hh_target = format!("hh:{slug}:shop_{shop_idx}");
             let shop_nid = doc
@@ -98,7 +119,8 @@ pub fn ensure_dock_cargo_piles_initialized(
                 .find(|h| h.id == hh_target)
                 .map(|h| h.node_id.clone())
                 .unwrap_or_else(|| format!("oi:{slug}:shop_{shop_idx}"));
-            let sk_id = format!("res:{slug}:shop_{shop_idx}_0");
+            let sk_id = super::shop_leases::shop_active_operator_id(delta, &shop_nid, role_hints)
+                .unwrap_or_else(|| format!("res:{slug}:shop_{shop_idx}_0"));
             if let Some(snode) = doc.nodes.get(&shop_nid) {
                 orders.push(DockCargoOrder {
                     order_id: format!("dc:{slug}:{game_day}:{shop_idx}"),

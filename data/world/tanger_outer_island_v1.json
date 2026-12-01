@@ -14997,6 +14997,12 @@
           "dir": "西南",
           "to_name": "西峽渡口・纜繩寮巷",
           "kind": "alley"
+        },
+        {
+          "to": "oi:west_strait_ferry:grain_market_hall",
+          "dir": "進門（渡頭茶糧棧）",
+          "to_name": "西峽渡口・渡頭茶糧棧",
+          "kind": "door"
         }
       ]
     },
@@ -16241,6 +16247,12 @@
           "dir": "西",
           "to_name": "鷗尾漁港・石階巷",
           "kind": "alley"
+        },
+        {
+          "to": "oi:gull_tail_port:grain_market_hall",
+          "dir": "進門（漁市鹽糧行）",
+          "to_name": "鷗尾漁港・漁市鹽糧行",
+          "kind": "door"
         }
       ]
     },
@@ -16414,6 +16426,12 @@
           "dir": "西",
           "to_name": "鷗尾漁港・市集廣場",
           "kind": "street"
+        },
+        {
+          "to": "oi:gull_tail_port:saltwave_shack",
+          "dir": "進門（黑潮魚湯酒寮）",
+          "to_name": "鷗尾漁港・黑潮魚湯酒寮",
+          "kind": "door"
         }
       ]
     },
@@ -18337,6 +18355,12 @@
           "dir": "西",
           "to_name": "灰松林驛・鋸木場巷",
           "kind": "alley"
+        },
+        {
+          "to": "oi:greypine_post:tidewatch_teahouse",
+          "dir": "進門（松香茶寮糧棧）",
+          "to_name": "灰松林驛・松香茶寮糧棧",
+          "kind": "door"
         }
       ]
     },
@@ -19481,6 +19505,12 @@
           "dir": "西",
           "to_name": "北岬燈塔・拾木灘巷",
           "kind": "alley"
+        },
+        {
+          "to": "oi:north_cape_beacon:saltwave_shack",
+          "dir": "進門（避風暖湯灶房）",
+          "to_name": "北岬燈塔・避風暖湯灶房",
+          "kind": "door"
         }
       ]
     },
@@ -42216,6 +42246,111 @@
           "to": "oi:white_gull_harbor:craft_south_st",
           "dir": "出門",
           "to_name": "白鷗港・百工南街",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:gull_tail_port:saltwave_shack": {
+      "id": "oi:gull_tail_port:saltwave_shack",
+      "cell_id": 4613,
+      "name": "鷗尾漁港・黑潮魚湯酒寮",
+      "kind": "shop",
+      "desc": "緊靠鷗尾南灣魚市與短漁棧搭起的厚木魚湯酒寮，大鍋翻滾著黑潮鮮魚濃湯與海鹽香氣，長板木桌專供卸漁水手與曬網漁戶快吃快散、交流潮訊。",
+      "pos": [
+        1438.85,
+        710.75
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:gull_tail_port:dock",
+          "dir": "出門",
+          "to_name": "鷗尾漁港・港務碼頭",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:gull_tail_port:grain_market_hall": {
+      "id": "oi:gull_tail_port:grain_market_hall",
+      "cell_id": 4613,
+      "name": "鷗尾漁港・漁市鹽糧行",
+      "kind": "shop",
+      "desc": "臨鷗尾廣場而建的石木大糧行，堆滿黑麥粉麻袋與粗鹽醃魚桶，鎮民與漁戶提籃快秤家常口糧、買完即走毫不佔酒館座位。",
+      "pos": [
+        1436.5,
+        711.25
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:gull_tail_port:plaza",
+          "dir": "出門",
+          "to_name": "鷗尾漁港・市集廣場",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:west_strait_ferry:grain_market_hall": {
+      "id": "oi:west_strait_ferry:grain_market_hall",
+      "cell_id": 4321,
+      "name": "西峽渡口・渡頭茶糧棧",
+      "kind": "shop",
+      "desc": "面向海峽渡口廣場的兩用茶糧棧，一邊炭火溫著熱湯香料茶供候船渡客歇腳，一邊銅秤現裝黑麥乾糧與海鹽魚乾供街坊補倉。",
+      "pos": [
+        1376.17,
+        662.52
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:west_strait_ferry:plaza",
+          "dir": "出門",
+          "to_name": "西峽渡口・市集廣場",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:greypine_post:tidewatch_teahouse": {
+      "id": "oi:greypine_post:tidewatch_teahouse",
+      "cell_id": 4525,
+      "name": "灰松林驛・松香茶寮糧棧",
+      "kind": "shop",
+      "desc": "古松掩映的原木飛簷茶寮兼官秤糧棧，爐火煮著松針草本熱茶與燻肉熱餅，林間獵戶、採藥師與過境車夫常在此歇腳打聽山道消息並秤買乾糧。",
+      "pos": [
+        1417.24,
+        688.09
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:greypine_post:plaza",
+          "dir": "出門",
+          "to_name": "灰松林驛・市集廣場",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:north_cape_beacon:saltwave_shack": {
+      "id": "oi:north_cape_beacon:saltwave_shack",
+      "cell_id": 4073,
+      "name": "北岬燈塔・避風暖湯灶房",
+      "kind": "shop",
+      "desc": "嵌在玄武岩抗風石牆內的低矮暖湯灶房兼乾糧鋪，大鐵鍋終日沸騰著驅寒鮮魚麥湯，石工、守燈人與漁夫進門喝碗熱湯順手帶走乾糧最是妥帖。",
+      "pos": [
+        1424.7,
+        636.45
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:north_cape_beacon:plaza",
+          "dir": "出門",
+          "to_name": "北岬燈塔・市集廣場",
           "kind": "door"
         }
       ]

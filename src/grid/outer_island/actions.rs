@@ -992,123 +992,15 @@ pub fn apply_world_action(
             push_breath(a, msg.clone());
             Ok(msg)
         }
-        "venue_patron" => {
-            let item_key = param.split('|').next().unwrap_or(param).trim();
-            let (expected_node, price, memo, ev_msg, reply_msg, hunger_sub, fatigue_sub, ration_qty) =
-                match item_key {
-                    "fish_soup" => (
-                        "oi:white_gull_harbor:saltwave_shack",
-                        2_i64,
-                        "鹹浪碼頭酒寮點購鹹魚麥湯配黑麥餅",
-                        "在鹹浪碼頭酒寮點了一碗滾燙鹹魚麥湯配黑麥餅",
-                        "你將 2 枚銅幣丟進木台鐵錢箱，端起一海碗滾燙鮮鹹的魚麥熱湯配黑麥餅吃下肚，渾身海風寒氣登時散去。",
-                        48_u8,
-                        18_u8,
-                        0_u32,
-                    ),
-                    "salt_ale" => (
-                        "oi:white_gull_harbor:saltwave_shack",
-                        1_i64,
-                        "鹹浪碼頭酒寮點購海鹽麥酒",
-                        "在鹹浪碼頭酒寮打了一大杯海鹽麥酒解乏",
-                        "你付了 1 枚銅幣接過粗陶大杯，冰涼帶點麥焦香的海鹽麥酒滑入喉頭，肩背痠乏頓時輕了許多。",
-                        10_u8,
-                        24_u8,
-                        0_u32,
-                    ),
-                    "grain_pack" => (
-                        "oi:white_gull_harbor:grain_market_hall",
-                        2_i64,
-                        "白鷗市集糧行秤買一包黑麥乾糧",
-                        "在白鷗市集糧行秤買了一包黑麥乾糧",
-                        "你付了 2 枚銅幣，糧行夥計俐落過秤封袋，遞來一包紮實耐放的【黑麥乾糧】。",
-                        0_u8,
-                        0_u8,
-                        1_u32,
-                    ),
-                    "grain_bulk" => (
-                        "oi:white_gull_harbor:grain_market_hall",
-                        5_i64,
-                        "白鷗市集糧行批購三包黑麥乾糧",
-                        "在白鷗市集糧行整袋批買了三包黑麥乾糧",
-                        "你付了 5 枚銅幣整袋批購，夥計替你紮好三包【黑麥乾糧】放進背囊，夠跑好幾天遠路或補進自家糧箱。",
-                        0_u8,
-                        0_u8,
-                        3_u32,
-                    ),
-                    "spiced_tea" => (
-                        "oi:white_gull_harbor:tidewatch_teahouse",
-                        4_i64,
-                        "望潮茶酒樓點購香料紅茶與炙魚乾",
-                        "在望潮茶酒樓臨窗點了一壺香料紅茶與炙魚乾",
-                        "你付了 4 枚銅幣臨窗落座，慢飲一壺遠洋肉桂紅茶配鹹香炙魚乾，口腹滿足、精神煥然一新。",
-                        40_u8,
-                        32_u8,
-                        0_u32,
-                    ),
-                    _ => return Err("請選擇櫃台菜單上提供的茶食或糧袋。".to_string()),
-                };
-            if node_id != expected_node {
-                return Err("請走進對應的酒寮、糧行或茶酒樓櫃台前再點購。".to_string());
-            }
-            check_quote(price)?;
-            if !delta.transfer_copper(
-                clock.game_days,
-                clock.bell_index,
-                "venue_patron",
-                &aid,
-                "municipal_treasury",
-                price,
-                memo.to_string(),
-            ) {
-                return Err(format!("此項茶食糧貨需要 {} 枚銅幣，你手頭銅板不夠。", price));
-            }
-            let pname = {
-                let a = delta.actors.get_mut(&aid).ok_or("找不到旅人行蹤")?;
-                if hunger_sub > 0 {
-                    a.mind.stm.affect.hunger = a.mind.stm.affect.hunger.saturating_sub(hunger_sub);
-                }
-                if fatigue_sub > 0 {
-                    a.fatigue = a.fatigue.saturating_sub(fatigue_sub);
-                    a.mind.stm.affect.fatigue =
-                        a.mind.stm.affect.fatigue.saturating_sub(fatigue_sub);
-                }
-                if ration_qty > 0 {
-                    add_carry_item(
-                        &mut a.backpack,
-                        CarryItem {
-                            slug: "rye_bread".to_string(),
-                            name: "黑麥乾糧".to_string(),
-                            count: ration_qty,
-                            weight_units: 1,
-                            ..CarryItem::default()
-                        },
-                    );
-                }
-                a.mind.stm.today_goal_progressed = true;
-                a.mark_mutated();
-                a.display_name.clone()
-            };
-            broadcast_scene_event(
-                doc,
-                delta,
-                clock,
-                &node_id,
-                &aid,
-                &pname,
-                EventPublicity::PublicLoud,
-                Some("harbor_trade"),
-                32,
-                12,
-                ValueAxis::SurvivalSafety,
-                "venue_patron",
-                &format!("{pname}{ev_msg}"),
-            );
-            let a = delta.actors.get_mut(&aid).ok_or("找不到旅人行蹤")?;
-            let msg = reply_msg.to_string();
-            push_breath(a, msg.clone());
-            Ok(msg)
-        }
+        "venue_patron" => super::commercial_venues::apply_venue_patron_action(
+            doc,
+            delta,
+            clock,
+            &aid,
+            &node_id,
+            param,
+            check_quote,
+        ),
         "inquire_ferry" => {
             if !node_id.starts_with("oi:white_gull_harbor") {
                 return Err(

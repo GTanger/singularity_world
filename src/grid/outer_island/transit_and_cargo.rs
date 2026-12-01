@@ -492,24 +492,52 @@ pub fn tick_embodied_transit_vehicles(
                 }
             }
             delta.transit_vehicles[v_idx].cargo_hold = remaining;
-            if delivered_rural > 0
-                && let Some(hh) = doc.households.iter().find(|h| h.cell_id == cur_cell)
-                && let Some(hid) = hh.members.first()
-                && let Some(h_act) = delta.actors.get_mut(hid)
-            {
-                let h_home = h_act.home_node.clone();
-                let larder = h_act.inn_lockers.entry(h_home).or_default();
-                add_carry_item(
-                    larder,
-                    CarryItem {
-                        slug: super::household_economy::HOME_RATION_SLUG.to_string(),
-                        name: super::household_economy::HOME_RATION_NAME.to_string(),
-                        count: delivered_rural.min(4),
-                        weight_units: 1,
-                        ..CarryItem::default()
-                    },
-                );
-                h_act.mark_mutated();
+            if delivered_rural > 0 {
+                let mut to_give = delivered_rural.min(6);
+                let mut rural_heads: Vec<(u32, String)> = doc
+                    .households
+                    .iter()
+                    .filter(|h| h.cell_id == cur_cell)
+                    .filter_map(|h| {
+                        let hid = h.members.first()?;
+                        let act = delta.actors.get(hid)?;
+                        if !act.alive {
+                            return None;
+                        }
+                        let cur = super::household_economy::count_box_home_rations_only(
+                            act,
+                            super::household_economy::effective_home_node(act),
+                        );
+                        (cur < super::household_economy::MAX_HOUSEHOLD_LARDER)
+                            .then(|| (cur, hid.clone()))
+                    })
+                    .collect();
+                rural_heads.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                for (cur, hid) in rural_heads {
+                    if to_give == 0 {
+                        break;
+                    }
+                    let room = super::household_economy::MAX_HOUSEHOLD_LARDER.saturating_sub(cur);
+                    let add_n = to_give.min(room).min(3);
+                    if add_n > 0
+                        && let Some(h_act) = delta.actors.get_mut(&hid)
+                    {
+                        let h_home = super::household_economy::effective_home_node(h_act).to_string();
+                        let larder = h_act.inn_lockers.entry(h_home).or_default();
+                        add_carry_item(
+                            larder,
+                            CarryItem {
+                                slug: super::household_economy::HOME_RATION_SLUG.to_string(),
+                                name: super::household_economy::HOME_RATION_NAME.to_string(),
+                                count: add_n,
+                                weight_units: 1,
+                                ..CarryItem::default()
+                            },
+                        );
+                        h_act.mark_mutated();
+                        to_give -= add_n;
+                    }
+                }
             }
 
             // 若本莊今日資源充沛且車船貨艙未滿，裝載 1 箱本莊特產運往主鎮

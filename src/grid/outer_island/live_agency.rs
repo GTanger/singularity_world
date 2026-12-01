@@ -436,16 +436,16 @@ pub fn evaluate_civic_and_land_agency(
     None
 }
 
-/// 檢查居民是否處於破產滯銷、斷糧極困或主動謀變狀態，該轉行貼補或承接城鎮緊缺營生（當鋪位已封爐讓出即解除綁定）。
-pub fn should_trigger_livelihood_shift(delta: &IslandWorldDelta, a: &UnifiedMindBody) -> bool {
+/// 檢查居民是否處於破產滯銷、斷糧極困或主動謀變狀態，該轉行貼補或承接城鎮緊缺營生（仍在營業之鋪主須先走封爐頂讓流程，不得直接抽離空店）。
+pub fn should_trigger_livelihood_shift(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    a: &UnifiedMindBody,
+) -> bool {
     if a.controller_id.is_some() || a.actor_id.starts_with("pl:") || !a.alive {
         return false;
     }
-    let actively_running_leased_shop = delta.shop_leases.values().any(|l| {
-        l.state == super::shop_leases::ShopLeaseState::Active
-            && l.operator_actor_id.as_deref() == Some(&a.actor_id)
-    });
-    if actively_running_leased_shop {
+    if super::shop_leases::actor_currently_operates_any_shop(doc, delta, a).is_some() {
         return false;
     }
     let strat_shift = a

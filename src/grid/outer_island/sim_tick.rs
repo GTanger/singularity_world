@@ -395,44 +395,6 @@ pub fn broadcast_scene_event(
 }
 
 /// 全服單一規則推進迴圈：對全體 `UnifiedMindBody` 一視同仁推進步履、生計、睡眠記憶整合與語言遮罩傳聞
-fn ensure_wgh_commercial_venues_known_once(doc: &WorldStaticDoc, delta: &mut IslandWorldDelta) {
-    const NEW_VENUES: [&str; 3] = [
-        "oi:white_gull_harbor:saltwave_shack",
-        "oi:white_gull_harbor:grain_market_hall",
-        "oi:white_gull_harbor:tidewatch_teahouse",
-    ];
-    let present: Vec<&str> = NEW_VENUES
-        .iter()
-        .copied()
-        .filter(|nid| doc.nodes.contains_key(*nid))
-        .collect();
-    if present.is_empty() {
-        return;
-    }
-    let need_ids: Vec<String> = delta
-        .actors
-        .iter()
-        .filter(|(_, a)| {
-            a.alive
-                && (a.home_node.starts_with("oi:white_gull_harbor:")
-                    || a.work_node.starts_with("oi:white_gull_harbor:")
-                    || a.node_id.starts_with("oi:white_gull_harbor:"))
-                && present
-                    .iter()
-                    .any(|nid| !a.mind.ltm.known_nodes.contains(*nid))
-        })
-        .map(|(id, _)| id.clone())
-        .collect();
-    for aid in need_ids {
-        if let Some(a) = delta.actors.get_mut(&aid) {
-            for nid in &present {
-                a.mind.ltm.known_nodes.insert((*nid).to_string());
-            }
-            a.mark_mutated();
-        }
-    }
-}
-
 pub fn tick_outer_island_world(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
@@ -442,7 +404,7 @@ pub fn tick_outer_island_world(
     seed_genesis_actors_once(doc, delta, clock.is_night);
     super::map_walk::seed_missing_actor_grid_positions_once(doc, delta);
     ensure_household_larders_seeded_once(delta);
-    ensure_wgh_commercial_venues_known_once(doc, delta);
+    super::commercial_venues::ensure_town_commercial_venues_known_once(doc, delta);
     if super::live_commodities::ensure_shop_material_stocks_seeded(doc, delta) {
         delta.extras_dirty = true;
     }
@@ -797,11 +759,8 @@ pub fn tick_outer_island_world(
             } else if let Some(dec) = desired_opt {
                 if dec.kind == "buy_meal" && a.node_id == dec.target_node {
                     let venue_nid = a.node_id.clone();
-                    let venue_price = if venue_nid == "oi:white_gull_harbor:tidewatch_teahouse" {
-                        home_meal_price.max(4)
-                    } else {
-                        home_meal_price
-                    };
+                    let venue_price =
+                        super::commercial_venues::npc_meal_price(&venue_nid, home_meal_price);
                     if let (Some(tn), Some(ik_id)) = (tav_opt.as_ref(), ik_opt.as_ref())
                         && ik_id != aid
                     {
@@ -959,37 +918,18 @@ pub fn tick_outer_island_world(
         }
 
         if let Some((ik_id, tn, venue_nid, amt, dname)) = pay_innkeeper {
-            let is_wgh_branch = matches!(
-                venue_nid.as_str(),
-                "oi:white_gull_harbor:saltwave_shack" | "oi:white_gull_harbor:tidewatch_teahouse"
-            );
+            let is_branch = super::commercial_venues::is_branch_dining_venue(&venue_nid);
             let used_tav_stock = try_consume_tavern_stock_one(delta, &ik_id, &tn);
             let payee: Option<&str> = if used_tav_stock {
                 Some(ik_id.as_str())
-            } else if is_wgh_branch {
+            } else if is_branch {
                 Some("municipal_treasury")
             } else {
                 None
             };
             if let Some(to_acct) = payee {
-                let (memo, ev_msg) = match venue_nid.as_str() {
-                    "oi:white_gull_harbor:saltwave_shack" => (
-                        format!("{dname}在鹹浪碼頭酒寮吃魚湯熱食"),
-                        format!("{dname}在鹹浪碼頭酒寮點了一碗滾燙鹹魚麥湯"),
-                    ),
-                    "oi:white_gull_harbor:tidewatch_teahouse" => (
-                        format!("{dname}在望潮茶酒樓臨窗品茗用膳"),
-                        format!("{dname}在望潮茶酒樓臨窗點了壺香料紅茶與炙魚乾"),
-                    ),
-                    v if v.ends_with(":plaza") => (
-                        format!("{dname}在市集廣場露天食攤買熱餅魚湯"),
-                        format!("{dname}在市集廣場露天食攤買了份熱餅與鹹魚湯充飢"),
-                    ),
-                    _ => (
-                        format!("{dname}向酒館買熱食"),
-                        format!("{dname}在酒館櫃前點了一份熱騰騰的魚麥熱食"),
-                    ),
-                };
+                let (memo, ev_msg) =
+                    super::commercial_venues::npc_meal_memo_and_event(&venue_nid, &dname);
                 if delta.transfer_copper(
                     clock.game_days,
                     clock.bell_index,

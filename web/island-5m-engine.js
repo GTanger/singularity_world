@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r80';
+  var VER = '20261130r81';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -952,6 +952,8 @@
     b.placeShop('bal_forge', -8, -4, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 8, -4, DOOR_S, BLD_ROOF_RED, lm[1], 'herb_shop');
     b.placeShop('rusty_anchor_tavern', 3, 2, DOOR_S, BLD_ROOF_RED, lm[2], 'tavern_inn');
+    b.placeShop('grain_market_hall', -3, 2, DOOR_S, BLD_ROOF_RED, '漁市鹽糧行', 'coast_fish_shed');
+    b.placeShop('saltwave_shack', -8, 8, DOOR_S, BLD_ROOF_RED, '黑潮魚湯酒寮', 'gtp_harbor_t_shack');
     b.placeShop('gale_carriage', -2, -8, DOOR_E, BLD_ROOF_SLATE, lm[3], 'coast_fish_shed');
     b.placeShop('tally_house', 1, 8, DOOR_S, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
@@ -1033,6 +1035,7 @@
       }
     });
     b.placeShop('gale_carriage', -3, -3, DOOR_W, BLD_ROOF_SLATE, lm[3], 'strait_warehouse');
+    b.placeShop('grain_market_hall', 1, -3, DOOR_S, BLD_ROOF_RED, '渡頭茶糧棧', 'wsf_ochre_mansard_l');
     b.placeShop('rusty_anchor_tavern', -3, 4, DOOR_W, BLD_ROOF_RED, lm[2], 'strait_guild_inn');
     b.placeShop('bal_forge', 5, -5, DOOR_W, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 6, 3, DOOR_W, BLD_ROOF_RED, lm[1], 'strait_teal_manor');
@@ -1103,6 +1106,7 @@
       [[-3, 10], [-8, 8], [-11, 4]],
     ].forEach(function (arc) { b.carvePath(arc, OV_FENCE); });
     b.placeShop('rusty_anchor_tavern', 4, -3, DOOR_S, BLD_ROOF_RED, lm[2], 'pine_lodge_long');
+    b.placeShop('tidewatch_teahouse', -2, 2, DOOR_S, BLD_ROOF_SLATE, '松香茶寮糧棧', 'gp_curved_eave_hall');
     b.placeShop('gale_carriage', -5, 3, DOOR_E, BLD_ROOF_SLATE, lm[3], 'pine_horse_stable');
     b.placeShop('bal_forge', -5, -4, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 5, 4, DOOR_W, BLD_ROOF_RED, lm[1], 'herb_shop');
@@ -1169,6 +1173,7 @@
     for (var psy = 10; psy <= 16; psy++) b.setRec(cx, cy - psy, { ov: OV_PIER });
     for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pwx, cy - 16, { ov: OV_PIER });
     b.placeShop('rusty_anchor_tavern', -4, 1, DOOR_S, BLD_ROOF_SLATE, lm[2], 'north_driftwood_hall');
+    b.placeShop('saltwave_shack', -3, -2, DOOR_S, BLD_ROOF_RED, '避風暖湯灶房', 'ncb_peat_smokehouse');
     b.placeShop('bal_forge', 4, 1, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', -3, 5, DOOR_N, BLD_ROOF_RED, lm[1], 'north_turf_hut');
     b.placeShop('gale_carriage', 4, 5, DOOR_N, BLD_ROOF_SLATE, lm[3], 'keep_stone_hall');

@@ -14,6 +14,7 @@ pub mod cell_maps;
 pub mod cell_resources;
 pub mod chronicle_export;
 pub mod clock_and_lang;
+pub mod commercial_venues;
 pub mod desire_effects;
 pub mod desire_sim;
 pub mod dialogue_consequence;

@@ -522,28 +522,22 @@ pub fn store_purchased_specialty_in_town(
     item.stolen_from = None;
     let town_cid = nearest_core_town_cell_id(doc, node_cell_id);
     if is_bulk_food_slug(&item.slug) {
-        let buyer_is_tavern = delta.actors.get(buyer_id).is_some_and(|b| {
-            super::shop_leases::actor_operates_shop(delta, buyer_id, &b.work_node)
-                && doc
-                    .nodes
-                    .get(&b.work_node)
-                    .is_some_and(|n| super::shop_leases::infer_shop_kind(n) == "tavern")
-        });
         let (tav_opt, keeper_opt) = find_town_tavern_and_keeper(doc, delta, town_cid);
         if let (Some(tn), Some(kid)) = (tav_opt, keeper_opt)
-            && (buyer_is_tavern || count_tavern_ration_stock(doc, delta, town_cid, &tn) < 12)
             && let Some(ik) = delta.actors.get_mut(&kid)
         {
             let cur = count_box_home_rations_only(ik, &tn);
-            let add_n = item
-                .count
-                .saturating_mul(3)
-                .min(MAX_TAVERN_LARDER.saturating_sub(cur));
-            if add_n > 0 {
-                let tv = ik.inn_lockers.entry(tn).or_default();
-                add_carry_item(tv, make_home_ration(add_n));
-                ik.mark_mutated();
-                return;
+            if cur < MAX_TAVERN_LARDER {
+                let add_n = item
+                    .count
+                    .saturating_mul(3)
+                    .min(MAX_TAVERN_LARDER.saturating_sub(cur));
+                if add_n > 0 {
+                    let tv = ik.inn_lockers.entry(tn).or_default();
+                    add_carry_item(tv, make_home_ration(add_n));
+                    ik.mark_mutated();
+                    return;
+                }
             }
         }
     } else if matches!(
@@ -597,11 +591,20 @@ pub fn store_purchased_specialty_in_town(
     if let Some(ba) = delta.actors.get_mut(buyer_id) {
         if item.vessel_meta.is_some() && ba.backpack.len() < 6 {
             add_carry_item(&mut ba.backpack, item);
+            ba.mark_mutated();
         } else {
             let wbox = ba.work_node.clone();
-            add_carry_item(ba.inn_lockers.entry(wbox).or_default(), item);
+            let cur = ba
+                .inn_lockers
+                .get(&wbox)
+                .map_or(0, |v| count_clean_slugs(v, &[item.slug.as_str()]));
+            let allow = item.count.min(48u32.saturating_sub(cur));
+            if allow > 0 {
+                item.count = allow;
+                add_carry_item(ba.inn_lockers.entry(wbox).or_default(), item);
+                ba.mark_mutated();
+            }
         }
-        ba.mark_mutated();
     }
 }
 
@@ -737,12 +740,17 @@ pub fn harvest_daily_producer_rations(
     if ll.is_some_and(|c| c.plague_miasmas >= 40) {
         return 2;
     }
+    let is_coast = doc
+        .cells
+        .get(&raw_cid.to_string())
+        .is_some_and(|c| c.is_coast);
     if let Some(c) = ll {
         if c.flood_level >= 2 {
-            return 2;
+            // 臨海漁港於內陸河汛期仍可出海捕魚，保留 4 份漁獲底盤以免全港斷糧
+            return if is_coast { 4 } else { 2 };
         }
         if c.flood_level == 1 {
-            return 4;
+            return if is_coast { 5 } else { 4 };
         }
     }
     let reclaimed = ll.map_or(0, |c| c.reclaimed_plots);
@@ -878,4 +886,231 @@ pub fn find_urgent_commodity_rumor_zh(
         }
     }
     None
+}
+
+/// 冪等修復舊存檔中因前期物資分流與轉行漏洞累積的四大結構性異常（嚴格不觸碰任何銅幣帳本，100% 維持 `conservation_diff == 0`）：
+/// 1. 回收非酒館鋪倉（如鍛鐵鋪 `bal_forge`）誤囤之大宗食糧（小麥／鹹魚／乳酪），轉烘入本鎮酒館糧倉至 `MAX_TAVERN_LARDER`；
+/// 2. 收斂非酒館居民木箱超過 `MAX_HOUSEHOLD_LARDER` 之失控口糧積壓（如鄉野單戶 10 萬份），優先均攤補滿同村缺糧家戶並封頂；
+/// 3. 對未登記 `shop_leases` 頂讓、且原鋪已完全空置之核心鎮商鋪掌櫃，還原其原鋪崗位與職稱（已依法頂讓者完整保留）；
+/// 4. 清除過期停滯之跨日 `dock_cargo_piles`，交由碼頭常班刷新為現任掌櫃之當日貨單。
+pub fn reconcile_legacy_supply_anomalies_once(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    game_day: i64,
+) -> usize {
+    let mut touched = 0usize;
+
+    // 1. 回收非酒館鋪倉內誤囤之大宗食糧，轉入本鎮酒館烘焙口糧
+    let mut misrouted_by_town: BTreeMap<u32, u32> = BTreeMap::new();
+    let actor_ids: Vec<String> = delta.actors.keys().cloned().collect();
+    for aid in &actor_ids {
+        let Some(a) = delta.actors.get_mut(aid) else {
+            continue;
+        };
+        if !a.alive || a.controller_id.is_some() || aid.starts_with("pl:") {
+            continue;
+        }
+        let mut actor_changed = false;
+        let locker_keys: Vec<String> = a.inn_lockers.keys().cloned().collect();
+        for lk in locker_keys {
+            let Some(nd) = doc.nodes.get(&lk) else {
+                continue;
+            };
+            if nd.kind != "shop" || nd.name.contains("酒館") || nd.name.contains("客棧") {
+                continue;
+            }
+            let town_cid = nearest_core_town_cell_id(doc, nd.cell_id);
+            if let Some(vec) = a.inn_lockers.get_mut(&lk) {
+                let mut extracted = 0u32;
+                vec.retain(|it| {
+                    if is_bulk_food_slug(&it.slug)
+                        && it.bound_owner.is_none()
+                        && it.stolen_from.is_none()
+                    {
+                        extracted = extracted.saturating_add(it.count);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if extracted > 0 {
+                    *misrouted_by_town.entry(town_cid).or_insert(0) += extracted;
+                    actor_changed = true;
+                }
+            }
+        }
+        if actor_changed {
+            a.mark_mutated();
+            touched += 1;
+        }
+    }
+    for (town_cid, food_units) in misrouted_by_town {
+        if let (Some(tn), Some(kid)) = find_town_tavern_and_keeper(doc, delta, town_cid)
+            && let Some(ik) = delta.actors.get_mut(&kid)
+        {
+            let cur = count_box_home_rations_only(ik, &tn);
+            let add_n = food_units
+                .saturating_mul(3)
+                .min(MAX_TAVERN_LARDER.saturating_sub(cur));
+            if add_n > 0 {
+                let tv = ik.inn_lockers.entry(tn).or_default();
+                add_carry_item(tv, make_home_ration(add_n));
+                ik.mark_mutated();
+                touched += 1;
+            }
+        }
+    }
+
+    // 2. 收斂非酒館人物超過 MAX_HOUSEHOLD_LARDER 的失控口糧（並優先均攤補滿同地塊缺糧家戶）
+    let max_hh = super::household_economy::MAX_HOUSEHOLD_LARDER;
+    let mut cell_surplus: BTreeMap<u32, u32> = BTreeMap::new();
+    for aid in &actor_ids {
+        let Some(a) = delta.actors.get_mut(aid) else {
+            continue;
+        };
+        if !a.alive || a.controller_id.is_some() || aid.starts_with("pl:") || a.role == "酒館掌櫃" {
+            continue;
+        }
+        let mut actor_changed = false;
+        let locker_keys: Vec<String> = a.inn_lockers.keys().cloned().collect();
+        for lk in locker_keys {
+            if doc
+                .nodes
+                .get(&lk)
+                .is_some_and(|n| n.kind == "shop" && (n.name.contains("酒館") || n.name.contains("客棧")))
+            {
+                continue;
+            }
+            let cur = a
+                .inn_lockers
+                .get(&lk)
+                .map_or(0, |v| count_clean_slugs(v, &[HOME_RATION_SLUG]));
+            if cur > max_hh {
+                let excess = cur - max_hh;
+                if let Some(vec) = a.inn_lockers.get_mut(&lk) {
+                    let mut to_trim = excess;
+                    for it in vec.iter_mut() {
+                        if to_trim == 0 {
+                            break;
+                        }
+                        if it.slug == HOME_RATION_SLUG
+                            && it.bound_owner.is_none()
+                            && it.stolen_from.is_none()
+                            && it.count > 0
+                        {
+                            let d = it.count.min(to_trim);
+                            it.count -= d;
+                            to_trim -= d;
+                        }
+                    }
+                    vec.retain(|i| i.count > 0);
+                }
+                let cid = doc.nodes.get(&lk).map_or(4616, |n| n.cell_id);
+                let pool = cell_surplus.entry(cid).or_insert(0);
+                *pool = pool.saturating_add(excess).min(240);
+                actor_changed = true;
+            }
+        }
+        if actor_changed {
+            a.mark_mutated();
+            touched += 1;
+        }
+    }
+    for (cid, mut avail) in cell_surplus {
+        for hh in doc.households.iter().filter(|h| h.cell_id == cid) {
+            if avail == 0 {
+                break;
+            }
+            let Some(hid) = hh.members.first() else {
+                continue;
+            };
+            let Some(a) = delta.actors.get_mut(hid) else {
+                continue;
+            };
+            if !a.alive || a.controller_id.is_some() {
+                continue;
+            }
+            let hnode = super::household_economy::effective_home_node(a).to_string();
+            let cur = count_box_home_rations_only(a, &hnode);
+            if cur < max_hh {
+                let add_n = (max_hh - cur).min(avail);
+                if add_n > 0 {
+                    add_carry_item(a.inn_lockers.entry(hnode).or_default(), make_home_ration(add_n));
+                    a.mark_mutated();
+                    avail -= add_n;
+                    touched += 1;
+                }
+            }
+        }
+    }
+
+    // 3. 修復未經頂讓卻被舊轉行規則誤抽成碼頭苦力／漁農之原核心鎮商鋪掌櫃（已依法頂讓者嚴格不動）
+    for seed in &doc.residents {
+        if !(seed.id.ends_with(":shop_0_0")
+            || seed.id.ends_with(":shop_2_0")
+            || seed.id.ends_with(":shop_3_0"))
+        {
+            continue;
+        }
+        let shop_nid = if doc
+            .nodes
+            .get(&seed.home_node)
+            .is_some_and(|n| n.kind == "shop")
+        {
+            seed.home_node.as_str()
+        } else {
+            seed.work_node.as_str()
+        };
+        if !doc.nodes.get(shop_nid).is_some_and(|n| n.kind == "shop") {
+            continue;
+        }
+        if delta.shop_leases.contains_key(shop_nid) {
+            continue;
+        }
+        let already_staffed = delta.actors.values().any(|o| {
+            o.alive
+                && o.controller_id.is_none()
+                && !o.actor_id.starts_with("pl:")
+                && o.work_node == shop_nid
+                && super::household_economy::is_craft_or_shop_master_role(&o.role)
+        });
+        if already_staffed {
+            continue;
+        }
+        if let Some(a) = delta.actors.get_mut(&seed.id)
+            && a.alive
+            && a.controller_id.is_none()
+            && a.work_node != shop_nid
+        {
+            a.role = seed.role.clone();
+            a.work_node = shop_nid.to_string();
+            a.mind.ltm.known_nodes.insert(shop_nid.to_string());
+            a.mark_mutated();
+            touched += 1;
+        }
+    }
+
+    // 4. 清除已跨日停滯之舊碼頭貨單，讓碼頭常班即時補齊現任掌櫃之當日新單
+    let stale_docks: Vec<String> = delta
+        .dock_cargo_piles
+        .iter()
+        .filter_map(|(dnid, orders)| {
+            let has_old = orders.iter().any(|o| {
+                o.order_id
+                    .split(':')
+                    .nth(2)
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .is_some_and(|d| d < game_day)
+            });
+            has_old.then(|| dnid.clone())
+        })
+        .collect();
+    for dnid in stale_docks {
+        delta.dock_cargo_piles.remove(&dnid);
+        delta.live_commodities.last_port_barge_day.remove(&dnid);
+        delta.extras_dirty = true;
+        touched += 1;
+    }
+
+    touched
 }

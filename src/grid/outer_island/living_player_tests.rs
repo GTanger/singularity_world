@@ -723,3 +723,247 @@ fn town_doors_catalog_and_same_settlement_doorstep_entry() {
         "must not enter another town's building"
     );
 }
+
+#[test]
+fn all_five_towns_commercial_venues_doors_and_counter_checkout() {
+    let doc = super::engine::load_static_world_doc();
+    let mut delta = super::types::IslandWorldDelta {
+        genesis_total_copper: doc.ledger_genesis.total_conserved_copper,
+        municipal_treasury_copper: doc.ledger_genesis.municipal_treasury_copper,
+        silver_bank_reserve_copper: doc.ledger_genesis.silver_bank_reserve_copper,
+        ..super::types::IslandWorldDelta::default()
+    };
+    super::sim_tick::seed_genesis_actors_once(&doc, &mut delta, false);
+    let clock = super::clock_and_lang::solar_clock_at(1_777_000_000);
+    super::movement::apply_setup_origin(
+        &doc,
+        &mut delta,
+        &clock,
+        "five_town_tester",
+        "五鎮食客阿誠",
+        "人類",
+        "布衣行旅",
+        "smith_apprentice",
+    )
+    .expect("setup ok");
+    let pid = "pl:five_town_tester";
+    // 給玩家足夠銅幣（自公庫實轉維持零守恆差）
+    assert!(delta.transfer_copper(
+        clock.game_days,
+        clock.bell_index,
+        "test_stipend",
+        "municipal_treasury",
+        pid,
+        40,
+        "測試旅資".to_string(),
+    ));
+
+    let checks = [
+        ("oi:gull_tail_port:plaza", 4613u32, "oi:gull_tail_port:saltwave_shack", "fish_soup|2"),
+        ("oi:gull_tail_port:plaza", 4613u32, "oi:gull_tail_port:grain_market_hall", "grain_pack|2"),
+        ("oi:west_strait_ferry:plaza", 4321u32, "oi:west_strait_ferry:grain_market_hall", "spiced_tea|4"),
+        ("oi:greypine_post:plaza", 4525u32, "oi:greypine_post:tidewatch_teahouse", "grain_bulk|5"),
+        ("oi:north_cape_beacon:plaza", 4073u32, "oi:north_cape_beacon:saltwave_shack", "fish_soup|2"),
+    ];
+
+    for (plaza_nid, cid, venue_nid, buy_param) in checks {
+        assert!(
+            doc.nodes.contains_key(venue_nid),
+            "static world JSON must contain {venue_nid}"
+        );
+        assert!(
+            super::commercial_venues::venue_seat_capacity(venue_nid).is_some(),
+            "{venue_nid} must have physical seat capacity"
+        );
+        delta.relocate_actor(pid, plaza_nid, cid, true);
+        let view_out = super::views::build_view_json(&doc, &delta, delta.actors.get(pid).unwrap(), &clock);
+        let doors = view_out["scene"]["town_doors"].as_array().expect("town_doors");
+        assert!(
+            doors.iter().any(|d| d["node_id"].as_str() == Some(venue_nid)),
+            "{plaza_nid} town_doors must expose {venue_nid}"
+        );
+
+        let enter = super::movement::apply_move_step(&doc, &mut delta, &clock, pid, venue_nid, 0);
+        assert!(enter.is_ok(), "entering {venue_nid} failed: {enter:?}");
+
+        let view_in = super::views::build_view_json(&doc, &delta, delta.actors.get(pid).unwrap(), &clock);
+        let objs = view_in["scene"]["objects"].as_array().expect("scene objects");
+        assert!(
+            objs.iter().any(|o| {
+                o["options"]
+                    .as_array()
+                    .is_some_and(|opts| opts.iter().any(|op| op["id"].as_str() == Some("venue_patron")))
+            }),
+            "{venue_nid} must expose venue_patron counter object"
+        );
+
+        let buy = super::actions::apply_world_action(
+            &doc,
+            &mut delta,
+            &clock,
+            "five_town_tester",
+            "venue_patron",
+            buy_param,
+        );
+        assert!(buy.is_ok(), "venue_patron {buy_param} at {venue_nid} failed: {buy:?}");
+    }
+
+    assert_eq!(delta.conservation_diff(&doc), 0);
+}
+
+#[test]
+fn legacy_supply_anomalies_reconciliation_and_no_recurrence() {
+    let doc = super::engine::load_static_world_doc();
+    let mut delta = super::types::IslandWorldDelta {
+        genesis_total_copper: doc.ledger_genesis.total_conserved_copper,
+        municipal_treasury_copper: doc.ledger_genesis.municipal_treasury_copper,
+        silver_bank_reserve_copper: doc.ledger_genesis.silver_bank_reserve_copper,
+        ..super::types::IslandWorldDelta::default()
+    };
+    super::sim_tick::seed_genesis_actors_once(&doc, &mut delta, false);
+    super::rural_migrate::ensure_rural_runtime_initialized(&doc, &mut delta, 6670);
+
+    // 1. 驗證在崗鋪主即使零銅幣也不會被 should_trigger_livelihood_shift 誤抽走當碼頭苦力
+    let smith_id = "res:white_gull_harbor:shop_0_0";
+    if let Some(smith) = delta.actors.get_mut(smith_id) {
+        smith.copper = 0;
+        smith.mind.stm.focus_concerns[0] = Some(super::appraisal::FocusConcern {
+            event_hash: 1,
+            target_id: None,
+            cause: super::appraisal::ConcernCause::LivelihoodShortfall,
+            axis: super::persona::ValueAxis::SurvivalSafety,
+            emotion: super::appraisal::PrimaryEmotion::Fear,
+            valence: -60,
+            intensity: 90,
+            born_bell: 80000,
+            last_boost_day: 6668,
+            ttl_bells: 48,
+            privacy: 0,
+        });
+    }
+    let smith_ref = delta.actors.get(smith_id).expect("smith exists");
+    assert!(
+        !super::live_agency::should_trigger_livelihood_shift(&doc, &delta, smith_ref),
+        "active shopkeeper must NOT be yanked into dock porter by livelihood shift"
+    );
+
+    // 2. 驗證鐵匠鋪主買入小麥時（即使酒館存糧 >= 12）會直接入酒館烘焙，不再囤在 bal_forge
+    let (wgh_tav, wgh_keeper) = super::household_economy::find_town_tavern_and_keeper(&doc, &delta, 4616);
+    let wgh_tav = wgh_tav.expect("wgh tavern");
+    let wgh_keeper = wgh_keeper.expect("wgh keeper");
+    let before_tav = super::household_economy::count_box_home_rations_only(
+        delta.actors.get(&wgh_keeper).unwrap(),
+        &wgh_tav,
+    );
+    super::live_commodities::store_purchased_specialty_in_town(
+        &doc,
+        &mut delta,
+        smith_id,
+        4616,
+        super::types::CarryItem {
+            slug: "wheat_grain".to_string(),
+            name: "飽滿黑麥穀袋".to_string(),
+            count: 5,
+            weight_units: 3,
+            ..super::types::CarryItem::default()
+        },
+    );
+    let after_tav = super::household_economy::count_box_home_rations_only(
+        delta.actors.get(&wgh_keeper).unwrap(),
+        &wgh_tav,
+    );
+    assert!(
+        after_tav >= before_tav + 15,
+        "wheat_grain bought in town must bake into tavern rations (before={before_tav}, after={after_tav})"
+    );
+    let smith_wheat: u32 = delta
+        .actors
+        .get(smith_id)
+        .unwrap()
+        .inn_lockers
+        .get("oi:white_gull_harbor:bal_forge")
+        .map_or(0, |v| {
+            v.iter()
+                .filter(|i| i.slug == "wheat_grain")
+                .map(|i| i.count)
+                .sum()
+        });
+    assert_eq!(smith_wheat, 0, "bal_forge must not accumulate wheat_grain");
+
+    // 3. 合成四大舊存檔異常並驗證 reconcile_legacy_supply_anomalies_once 一次治本且二次執行冪等為 0
+    if let Some(s) = delta.actors.get_mut(smith_id) {
+        s.role = "碼頭苦力".to_string();
+        s.work_node = "oi:white_gull_harbor:dock".to_string();
+        s.inn_lockers
+            .entry("oi:white_gull_harbor:bal_forge".to_string())
+            .or_default()
+            .push(super::types::CarryItem {
+                slug: "wheat_grain".to_string(),
+                name: "飽滿黑麥穀袋".to_string(),
+                count: 900,
+                weight_units: 3,
+                ..super::types::CarryItem::default()
+            });
+    }
+    // 合成鄉村單戶 50,000 份失控口糧
+    let rural_aid = delta
+        .actors
+        .keys()
+        .find(|k| k.starts_with("res:burg_"))
+        .cloned()
+        .expect("rural actor exists");
+    let rural_home = delta.actors.get(&rural_aid).unwrap().home_node.clone();
+    delta
+        .actors
+        .get_mut(&rural_aid)
+        .unwrap()
+        .inn_lockers
+        .entry(rural_home.clone())
+        .or_default()
+        .push(super::types::CarryItem {
+            slug: super::household_economy::HOME_RATION_SLUG.to_string(),
+            name: super::household_economy::HOME_RATION_NAME.to_string(),
+            count: 50_000,
+            weight_units: 1,
+            ..super::types::CarryItem::default()
+        });
+    // 合成 230 天前過期碼頭貨箱
+    delta.dock_cargo_piles.insert(
+        "oi:white_gull_harbor:dock".to_string(),
+        vec![super::types::DockCargoOrder {
+            order_id: "dc:white_gull_harbor:6436:0".to_string(),
+            dock_node: "oi:white_gull_harbor:dock".to_string(),
+            dest_shop_node: "oi:white_gull_harbor:bal_forge".to_string(),
+            shop_name_zh: "白鷗港・巴爾鍛鐵鋪".to_string(),
+            shopkeeper_id: smith_id.to_string(),
+            item_slug: "iron_ore".to_string(),
+            item_name_zh: "鍛爐補炭精鐵木箱".to_string(),
+            count: 3,
+            wage_copper: 5,
+        }],
+    );
+
+    let copper_before = delta.conservation_diff(&doc);
+    let touched1 = super::live_commodities::reconcile_legacy_supply_anomalies_once(&doc, &mut delta, 6670);
+    assert!(touched1 >= 4, "first reconcile pass must heal all 4 anomalies (got {touched1})");
+    assert_eq!(delta.conservation_diff(&doc), copper_before);
+    assert_eq!(
+        delta.actors.get(smith_id).unwrap().work_node,
+        "oi:white_gull_harbor:bal_forge",
+        "unleased genesis shopkeeper must return to bal_forge"
+    );
+    assert!(
+        super::household_economy::count_box_home_rations_only(
+            delta.actors.get(&rural_aid).unwrap(),
+            &rural_home,
+        ) <= super::household_economy::MAX_HOUSEHOLD_LARDER,
+        "rural larder must be capped to MAX_HOUSEHOLD_LARDER"
+    );
+    assert!(
+        !delta.dock_cargo_piles.contains_key("oi:white_gull_harbor:dock"),
+        "stale day-6436 dock pile must be cleared for fresh refill"
+    );
+
+    let touched2 = super::live_commodities::reconcile_legacy_supply_anomalies_once(&doc, &mut delta, 6670);
+    assert_eq!(touched2, 0, "second reconcile pass must be 100% idempotent");
+}
