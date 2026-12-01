@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r54';
+  var VER = '20261130r55';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -147,7 +147,8 @@
     sceneDoorsByKey: new Map(), // "tx,ty" -> door
     townDoorsSig: '',
     sceneExits: [],    // [{ tx, ty, label, dir, to, radius, isFar, distM }]
-    scenePeople: [],   // [{ id, name, glyph, x, y, isPlayerPeer }]
+    scenePeople: [],   // [{ id, name, glyph, x, y, angle, walkPhase, alpha, presenceAlpha, leaving, goalX, goalY, pauseUntil, speed, isPlayerPeer }]
+    npcMap: new Map(), // stable id -> live animated NPC state (ZERO teleport on 2s polls!)
     wildTiles: new Map(), // "tx,ty" -> { g, ov } for wilderness trails/trees around rural nodes
     peopleSig: '',
     autoMoveCooldownUntil: 0,
@@ -591,21 +592,41 @@
       }
     });
 
-    // Collect all real placed residential houses for 1-to-1 observatory & atlas roof binding (NEVER bind residential :hN onto named landmark shops!)
-    var WGH_RES_POOL_RED = ['wgh_villa_warm', 'wgh_courtyard_house', 'strait_guild_inn', 'house_terra_a', 'house_terra_b', 'wgh_narrow_row'];
-    var WGH_RES_POOL_SLATE = ['wgh_sailmaker', 'wgh_narrow_row', 'strait_teal_manor', 'house_slate_a', 'house_slate_b', 'house_wood_a'];
+    // Collect all real placed residential houses with neighborhood anti-repetition sprite selection across 16 coastal/town roof archetypes!
+    var WGH_RES_POOL_RED = [
+      'wgh_villa_warm', 'wgh_courtyard_house', 'strait_guild_inn', 'house_terra_a',
+      'house_terra_b', 'house_wood_a', 'house_wood_b', 'coast_fish_shed',
+    ];
+    var WGH_RES_POOL_SLATE = [
+      'wgh_sailmaker', 'wgh_narrow_row', 'strait_teal_manor', 'house_slate_a',
+      'house_slate_b', 'coast_blue_tile', 'coast_net_house', 'coast_stilt_hut',
+    ];
     var houseSprites = new Map();
     var houses = [];
+    var placedVisuals = [];
+    function pickDiverseSprite(pool, htx, hty, seed) {
+      var nearUsed = new Set();
+      var closeUsed = new Set();
+      for (var vi = 0; vi < placedVisuals.length; vi++) {
+        var pv = placedVisuals[vi];
+        var d = Math.hypot(pv.tx - htx, pv.ty - hty);
+        if (d <= 4.2) nearUsed.add(pv.sp);
+        if (d <= 2.4) closeUsed.add(pv.sp);
+      }
+      var avail = pool.filter(function (s) { return !nearUsed.has(s); });
+      if (avail.length === 0) avail = pool.filter(function (s) { return !closeUsed.has(s); });
+      if (avail.length === 0) avail = pool;
+      var pick = avail[Math.floor(hash2(htx * 13 + 7, hty * 19 + 3, seed) * avail.length) % avail.length];
+      placedVisuals.push({ tx: htx, ty: hty, sp: pick });
+      return pick;
+    }
     tmap.forEach(function (rec, k) {
       if (rec.bld !== BLD_NONE && !labels.has(k)) {
         var spk = k.split(',');
         var htx = Number(spk[0]), hty = Number(spk[1]);
         houses.push({ tx: htx, ty: hty, bld: rec.bld, door: rec.door });
         var wPool = rec.bld === BLD_ROOF_SLATE ? WGH_RES_POOL_SLATE : WGH_RES_POOL_RED;
-        var spPicked = wPool[Math.floor(hash2(htx * 13 + 7, hty * 19 + 3, 911) * wPool.length) % wPool.length];
-        // Directional sailcloth awning sprite only belongs on south-facing doors so the awning never points backwards!
-        if (spPicked === 'wgh_sailmaker' && rec.door !== DOOR_S) spPicked = 'house_slate_b';
-        houseSprites.set(k, spPicked);
+        houseSprites.set(k, pickDiverseSprite(wPool, htx, hty, 911));
       }
     });
     var decorProps = [
@@ -740,7 +761,15 @@
           var bld = bldFn ? bldFn(htx, hty) : (hash2(htx, hty, town.cell_id) < 0.48 ? BLD_ROOF_SLATE : BLD_ROOF_RED);
           var baseG = (tmap.get(htx + ',' + hty)?.g) || G_GRASS;
           setRec(htx, hty, { g: baseG, bld: bld, door: door });
-          var sp = spritePool[Math.floor(hash2(htx * 11 + 3, hty * 17 + 5, town.cell_id + 41) * spritePool.length) % spritePool.length];
+          // Neighborhood anti-repetition pick for regional towns & rural villages too
+          var usedNearR = new Set();
+          houseSprites.forEach(function (usedSp, usedK) {
+            var uk = usedK.split(',');
+            if (Math.hypot(Number(uk[0]) - htx, Number(uk[1]) - hty) <= 3.6) usedNearR.add(usedSp);
+          });
+          var rAvail = spritePool.filter(function (s) { return !usedNearR.has(s); });
+          if (rAvail.length === 0) rAvail = spritePool;
+          var sp = rAvail[Math.floor(hash2(htx * 11 + 3, hty * 17 + 5, town.cell_id + 41) * rAvail.length) % rAvail.length];
           houseSprites.set(htx + ',' + hty, sp);
           placed++;
         }
@@ -2170,6 +2199,55 @@
     ctx.restore();
   }
 
+  // Prevent adjacent street nameplates (e.g. two vertical signs on the same avenue) from ever overlapping!
+  function resolveNameplateCollisions(ctx, plates) {
+    if (!plates || plates.length < 2) return;
+    var boxes = [];
+    for (var i = 0; i < plates.length; i++) {
+      var p = plates[i];
+      var font = p.isLandmark
+        ? '700 11.5px "Noto Serif TC", "Songti TC", Georgia, serif'
+        : '600 10.5px "Noto Serif TC", "Songti TC", Georgia, serif';
+      var isVert = (p.align === 'vertical');
+      var w, h, cx = p.x, cy = p.y;
+      if (isVert) {
+        w = p.isLandmark ? 19 : 17;
+        h = Math.ceil(Array.from(String(p.text || '')).length * (p.isLandmark ? 12.5 : 11.5) + 10);
+      } else {
+        w = Math.ceil(measureTextCached(ctx, font, p.text || '') + (p.isLandmark ? 18 : 14));
+        h = p.isLandmark ? 20 : 18;
+        if (p.align === 'left') {
+          cx = p.x + w * 0.5;
+          if (typeof p.clampX === 'number') cx = Math.min(cx, p.clampX);
+        } else if (p.align === 'right') {
+          cx = p.x - w * 0.5;
+          if (typeof p.clampX === 'number') cx = Math.max(cx, p.clampX);
+        }
+      }
+      boxes.push({ p: p, cx: cx, cy: cy, w: w, h: h, isVert: isVert });
+    }
+    for (var a = 0; a < boxes.length; a++) {
+      for (var b = 0; b < a; b++) {
+        var ba = boxes[a], bb = boxes[b];
+        var ox = (ba.w + bb.w) * 0.5 + 4 - Math.abs(ba.cx - bb.cx);
+        var oy = (ba.h + bb.h) * 0.5 + 4 - Math.abs(ba.cy - bb.cy);
+        if (ox > 0 && oy > 0) {
+          if (ba.isVert && bb.isVert) {
+            var dirX = (ba.cx >= bb.cx) ? 1 : -1;
+            var shiftX = ox * 0.52;
+            ba.cx += dirX * shiftX; ba.p.x += dirX * shiftX;
+            bb.cx -= dirX * shiftX; bb.p.x -= dirX * shiftX;
+          } else {
+            var dirY = (ba.cy >= bb.cy) ? 1 : -1;
+            var shiftY = oy * 0.55;
+            ba.cy += dirY * shiftY; ba.p.y += dirY * shiftY;
+            bb.cy -= dirY * shiftY; bb.p.y -= dirY * shiftY;
+          }
+        }
+      }
+    }
+  }
+
   // Anchor doorplate strictly outside the building's full sprite bounding box on the street (mathematically ZERO roof overlap at any zoom!)
   function doorplateAnchorForTile(hsx, hsy, s, doorSide, bGeom, tx, ty, textLen) {
     var cx = bGeom ? bGeom.cx : (hsx + s * 0.5);
@@ -2671,7 +2749,16 @@
     return null;
   }
 
-  function computeBuildingGeom(tx, ty, bld, sx, sy, drawSz) {
+  var RES_ROOF_TINTS = [0xffffff, 0xfaf0e2, 0xf2e9dc, 0xeaeff4, 0xf5e8dc, 0xeeeae0];
+  var DIRECTIONAL_RES_SPRITES = {
+    wgh_sailmaker: 1,
+    wgh_villa_warm: 1,
+    wgh_courtyard_house: 1,
+    coast_net_house: 1,
+    coast_stilt_hut: 1,
+  };
+
+  function computeBuildingGeom(tx, ty, bld, sx, sy, drawSz, doorSide) {
     var ha = shared.handAtlas;
     if (ha && ha.buildingsImg && ha.meta) {
       var spriteKey = findTownLandmarkSprite(tx, ty);
@@ -2691,16 +2778,39 @@
         var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.02;
         var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.02;
         var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
+        var rot = 0;
+        var flipX = false;
+        var tint = 0xffffff;
+        if (!isLandmark) {
+          flipX = hash2(tx * 7 + 3, ty * 11 + 5, 941) < 0.5;
+          tint = RES_ROOF_TINTS[Math.floor(hash2(tx * 17 + 1, ty * 23 + 9, 953) * RES_ROOF_TINTS.length) % RES_ROOF_TINTS.length];
+          if (doorSide !== undefined && doorSide !== DOOR_NONE) {
+            if (DIRECTIONAL_RES_SPRITES[spriteKey]) {
+              // Align storefront awnings, U-courtyards & L-wings naturally to face their street in all 4 directions!
+              rot = doorRotationForSide(doorSide);
+            } else if (doorSide === DOOR_E || doorSide === DOOR_W) {
+              // Run rectangular gables cleanly parallel to north-south streets!
+              rot = (doorSide === DOOR_E ? -Math.PI * 0.5 : Math.PI * 0.5);
+            } else if (doorSide === DOOR_N && hash2(tx, ty, 967) < 0.5) {
+              rot = Math.PI;
+            }
+          }
+        }
+        var rot90 = Math.abs(Math.abs(rot) - Math.PI * 0.5) < 0.1;
+        var boundW = rot90 ? dh : dw;
+        var boundH = rot90 ? dw : dh;
         return {
           hasAtlas: true, spriteKey: spriteKey, rec: rec, sheetImg: sheetImg, isLandmark: isLandmark,
-          cx: cxB, cy: cyB, dw: dw, dh: dh, halfW: dw * 0.5, halfH: dh * 0.5,
+          cx: cxB, cy: cyB, dw: dw, dh: dh, rot: rot, flipX: flipX, tint: tint,
+          halfW: boundW * 0.5, halfH: boundH * 0.5,
         };
       }
     }
     return {
       hasAtlas: false, isLandmark: false,
       cx: sx + drawSz * 0.5, cy: sy + drawSz * 0.5,
-      dw: drawSz * 0.94, dh: drawSz * 0.94, halfW: drawSz * 0.47, halfH: drawSz * 0.47,
+      dw: drawSz * 0.94, dh: drawSz * 0.94, rot: 0, flipX: false, tint: 0xffffff,
+      halfW: drawSz * 0.47, halfH: drawSz * 0.47,
     };
   }
 
@@ -2717,9 +2827,12 @@
       ctx.save();
       ctx.fillStyle = 'rgba(26, 20, 14, 0.28)';
       ctx.beginPath();
-      ctx.ellipse(g.cx + drawSz * 0.08, g.cy + drawSz * 0.12, g.dw * 0.46, g.dh * 0.44, 0, 0, Math.PI * 2);
+      ctx.ellipse(g.cx + drawSz * 0.08, g.cy + drawSz * 0.12, g.halfW * 0.92, g.halfH * 0.88, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.drawImage(g.sheetImg, g.rec.x, g.rec.y, g.rec.w, g.rec.h, g.cx - g.halfW, g.cy - g.halfH, g.dw, g.dh);
+      ctx.translate(g.cx, g.cy);
+      if (g.rot) ctx.rotate(g.rot);
+      if (g.flipX) ctx.scale(-1, 1);
+      ctx.drawImage(g.sheetImg, g.rec.x, g.rec.y, g.rec.w, g.rec.h, -g.dw * 0.5, -g.dh * 0.5, g.dw, g.dh);
       ctx.restore();
       return true;
     }
@@ -2729,8 +2842,8 @@
   function drawHandInkedBuildingWebGL(gl, tx, ty, bld, sx, sy, drawSz, preGeom) {
     var g = preGeom || computeBuildingGeom(tx, ty, bld, sx, sy, drawSz);
     if (g && g.hasAtlas) {
-      gl.addShadow('dark', g.cx + drawSz * 0.08, g.cy + drawSz * 0.12, g.dw * 0.96, g.dh * 0.92, 0, 0.92);
-      gl.addWorldAtlasSprite(g.spriteKey, g.sheetImg, g.rec, g.cx, g.cy, g.dw, g.dh, 0, 1);
+      gl.addShadow('dark', g.cx + drawSz * 0.08, g.cy + drawSz * 0.12, g.halfW * 1.92, g.halfH * 1.84, 0, 0.92);
+      gl.addWorldAtlasSprite(g.spriteKey, g.sheetImg, g.rec, g.cx, g.cy, g.dw, g.dh, g.rot || 0, 1, !!g.flipX, g.tint);
       return true;
     }
     return false;
@@ -4580,30 +4693,206 @@
       });
     }
 
-    // Rebuild NPC 1m circle positions ONLY when node or NPC list changes (anchored to `anchor`, NEVER teleporting every 2s!)
+    // Persistent NPC state keyed by immutable ID (ZERO teleport on 2s polls; smooth street walking + proximity fade-in / fade-out!)
     var people = Array.isArray(sc.npcs) ? sc.npcs : (Array.isArray(sc.people) ? sc.people : []);
-    var sig = (sc.node_id || '') + '|' + people.slice(0, 14).map(function (p) { return p.id || p.name; }).join(',');
-    if (sig !== liveState.peopleSig) {
-      liveState.peopleSig = sig;
-      liveState.scenePeople = [];
-      var atx2 = Math.floor(anchor[0]), aty2 = Math.floor(anchor[1]);
-      people.slice(0, 14).forEach(function (p, idx) {
-        var pid = String(p.id || p.resident_id || ('npc_' + idx));
-        var pname = String(p.name || p.label || '旅').trim();
-        var glyphSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
-        var glyph = glyphSrc.charAt(0) || '人';
-        var ang = hash2(idx * 17 + atx2, aty2 * 13 + pid.length, 419) * Math.PI * 2 + idx * 0.9;
-        var rad = 0.75 + (idx % 3) * 0.42;
-        var pos = findNearestWalkable(anchor[0] + Math.cos(ang) * rad, anchor[1] + Math.sin(ang) * rad);
-        var ptTile = sampleTileFull(Math.floor(pos[0]), Math.floor(pos[1]));
-        if (ptTile.ov & OV_PIER) {
-          pos[0] = Math.floor(pos[0]) + Math.max(0.32, Math.min(0.68, pos[0] - Math.floor(pos[0])));
-          pos[1] = Math.floor(pos[1]) + Math.max(0.32, Math.min(0.68, pos[1] - Math.floor(pos[1])));
+    var nowNpc = performance.now();
+    var bigTeleport = !liveState.prevNodeId || Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 25;
+    if (bigTeleport) {
+      liveState.npcMap.clear();
+    }
+    var incomingIds = new Set();
+    var atx2 = Math.floor(anchor[0]), aty2 = Math.floor(anchor[1]);
+    var firstPopulate = (liveState.npcMap.size === 0);
+
+    function pickNpcWalkableSpot(centerX, centerY, minR, maxR, seedVal) {
+      for (var tries = 0; tries < 10; tries++) {
+        var ang = hash2(atx2 + tries * 13, aty2 + seedVal * 19, 419 + tries * 31) * Math.PI * 2;
+        var rad = minR + hash2(seedVal * 7 + tries, atx2 * 5 + aty2, 431 + tries) * Math.max(0.2, maxR - minR);
+        var cxP = centerX + Math.cos(ang) * rad;
+        var cyP = centerY + Math.sin(ang) * rad;
+        var posP = findNearestWalkable(cxP, cyP);
+        var ptT = sampleTileFull(Math.floor(posP[0]), Math.floor(posP[1]));
+        if (ptT.ov & OV_PIER) {
+          posP[0] = Math.floor(posP[0]) + Math.max(0.32, Math.min(0.68, posP[0] - Math.floor(posP[0])));
+          posP[1] = Math.floor(posP[1]) + Math.max(0.32, Math.min(0.68, posP[1] - Math.floor(posP[1])));
         }
-        liveState.scenePeople.push({
-          id: pid, name: pname, glyph: glyph, x: pos[0], y: pos[1], isPlayerPeer: !!p.is_player,
-        });
+        if (Math.hypot(posP[0] - centerX, posP[1] - centerY) <= maxR + 2.5) return posP;
+      }
+      return findNearestWalkable(centerX, centerY);
+    }
+
+    people.slice(0, 14).forEach(function (p, idx) {
+      var pid = String(p.id || p.resident_id || ('npc_' + idx));
+      incomingIds.add(pid);
+      var pname = String(p.name || p.label || '旅').trim();
+      var glyphSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
+      var glyph = glyphSrc.charAt(0) || '人';
+      var idSeed = 0;
+      for (var ci = 0; ci < pid.length; ci++) idSeed = ((idSeed * 31) + pid.charCodeAt(ci)) | 0;
+      idSeed = Math.abs(idSeed);
+
+      var existing = liveState.npcMap.get(pid);
+      if (existing) {
+        // Keep exact current position — NEVER teleport an existing NPC when other NPCs enter or leave!
+        existing.name = pname;
+        existing.glyph = glyph;
+        existing.isPlayerPeer = !!p.is_player;
+        existing.leaving = false;
+        existing.anchorX = anchor[0];
+        existing.anchorY = anchor[1];
+        return;
+      }
+
+      // Newly appearing NPC: arrive smoothly from the outer street edge / nearest exit and fade in!
+      var spawnPos, goalPos;
+      if (firstPopulate) {
+        spawnPos = pickNpcWalkableSpot(anchor[0], anchor[1], 1.1, 3.6, idSeed);
+        goalPos = pickNpcWalkableSpot(anchor[0], anchor[1], 1.2, 4.2, idSeed + 71);
+      } else {
+        // Enter from an approaching street exit or ~4.2..6.8 tiles away so the NPC walks into view while fading in!
+        var entryBase = null;
+        if (liveState.sceneExits.length > 0) {
+          var exPick = liveState.sceneExits[idSeed % liveState.sceneExits.length];
+          var edx = exPick.tx - liveState.x, edy = exPick.ty - liveState.y;
+          var ed = Math.hypot(edx, edy);
+          if (ed > 0.5) {
+            var entryDist = Math.min(ed, 4.8 + (idSeed % 3) * 0.8);
+            entryBase = [liveState.x + (edx / ed) * entryDist, liveState.y + (edy / ed) * entryDist];
+          }
+        }
+        spawnPos = entryBase
+          ? findNearestWalkable(entryBase[0], entryBase[1])
+          : pickNpcWalkableSpot(liveState.x, liveState.y, 4.0, 6.5, idSeed);
+        goalPos = pickNpcWalkableSpot(anchor[0], anchor[1], 1.0, 3.4, idSeed + 113);
+      }
+      var initAng = Math.atan2(goalPos[1] - spawnPos[1], goalPos[0] - spawnPos[0]);
+      liveState.npcMap.set(pid, {
+        id: pid,
+        name: pname,
+        glyph: glyph,
+        x: spawnPos[0],
+        y: spawnPos[1],
+        goalX: goalPos[0],
+        goalY: goalPos[1],
+        anchorX: anchor[0],
+        anchorY: anchor[1],
+        angle: initAng,
+        walkPhase: (idSeed % 10) * 0.6,
+        speed: 0.92 + (idSeed % 5) * 0.11, // natural 0.92..1.36 m/s walking pace
+        pauseUntil: firstPopulate ? (nowNpc + 900 + (idSeed % 5) * 700) : nowNpc,
+        presenceAlpha: 0.0,
+        alpha: 0.0,
+        leaving: false,
+        seed: idSeed,
+        isPlayerPeer: !!p.is_player,
       });
+    });
+
+    // Departed NPCs: NEVER pop out instantly — walk smoothly toward an exit while fading out!
+    liveState.npcMap.forEach(function (npc) {
+      if (!incomingIds.has(npc.id) && !npc.leaving) {
+        npc.leaving = true;
+        npc.pauseUntil = 0;
+        var exitGoal = null;
+        if (liveState.sceneExits.length > 0) {
+          var bestEx = liveState.sceneExits[npc.seed % liveState.sceneExits.length];
+          var dxE = bestEx.tx - npc.x, dyE = bestEx.ty - npc.y;
+          var dE = Math.hypot(dxE, dyE);
+          if (dE > 0.4) {
+            exitGoal = [npc.x + (dxE / dE) * 6.0, npc.y + (dyE / dE) * 6.0];
+          }
+        }
+        if (!exitGoal) {
+          var awayAng = Math.atan2(npc.y - liveState.y, npc.x - liveState.x);
+          exitGoal = [npc.x + Math.cos(awayAng) * 6.0, npc.y + Math.sin(awayAng) * 6.0];
+        }
+        npc.goalX = exitGoal[0];
+        npc.goalY = exitGoal[1];
+      }
+    });
+    liveState.scenePeople = Array.from(liveState.npcMap.values());
+  }
+
+  // Smooth per-frame NPC street walking + proximity sight-radius fade-in / fade-out!
+  var NPC_SIGHT_INNER_TILES = 6.5;  // <= 32.5m: full crisp presence
+  var NPC_SIGHT_OUTER_TILES = 11.2; // 32.5m..56m: smooth fade-out into fog/distance
+
+  function stepScenePeople(dt, now) {
+    if (!liveState.npcMap || liveState.npcMap.size === 0) return;
+    var toDelete = null;
+    liveState.npcMap.forEach(function (npc, pid) {
+      // 1. Smooth presence fade-in on arrival (~0.85s) & fade-out on departure (~1.35s)
+      if (npc.leaving) {
+        npc.presenceAlpha = Math.max(0, npc.presenceAlpha - dt * 0.78);
+        if (npc.presenceAlpha <= 0.01) {
+          if (!toDelete) toDelete = [];
+          toDelete.push(pid);
+          return;
+        }
+      } else {
+        npc.presenceAlpha = Math.min(1, npc.presenceAlpha + dt * 1.25);
+      }
+
+      // 2. Smooth physical street strolling (zero teleporting, wall-aware sidestepping!)
+      if (npc.leaving || now >= (npc.pauseUntil || 0)) {
+        var dx = npc.goalX - npc.x, dy = npc.goalY - npc.y;
+        var dist = Math.hypot(dx, dy);
+        if (dist <= 0.16) {
+          if (!npc.leaving) {
+            // Pause briefly like a real pedestrian, then pick another nearby walkable street spot
+            npc.pauseUntil = now + 2400 + ((npc.seed * 73 + Math.floor(now * 0.01)) % 3800);
+            var nAng = hash2(Math.floor(npc.x * 10) + npc.seed, Math.floor(npc.y * 10) + Math.floor(now * 0.001), 509) * Math.PI * 2;
+            var nRad = 1.0 + hash2(npc.seed, Math.floor(now * 0.0005), 521) * 3.0;
+            var nextSpot = findNearestWalkable(npc.anchorX + Math.cos(nAng) * nRad, npc.anchorY + Math.sin(nAng) * nRad);
+            npc.goalX = nextSpot[0];
+            npc.goalY = nextSpot[1];
+          }
+        } else {
+          var spd = (npc.leaving ? (npc.speed * 1.18) : npc.speed) / TILE_M;
+          var step = Math.min(dist, spd * dt);
+          var ux = dx / dist, uy = dy / dist;
+          var nx = npc.x + ux * step, ny = npc.y + uy * step;
+          var moved = false;
+          if (canStandAt(nx, npc.y)) { npc.x = nx; moved = true; }
+          if (canStandAt(npc.x, ny)) { npc.y = ny; moved = true; }
+          if (!moved) {
+            var baseA = Math.atan2(uy, ux);
+            var offs = [0.7, -0.7, 1.35, -1.35];
+            for (var oi = 0; oi < offs.length; oi++) {
+              var sx = npc.x + Math.cos(baseA + offs[oi]) * step;
+              var sy = npc.y + Math.sin(baseA + offs[oi]) * step;
+              if (canStandAt(sx, sy)) {
+                npc.x = sx; npc.y = sy;
+                ux = Math.cos(baseA + offs[oi]); uy = Math.sin(baseA + offs[oi]);
+                moved = true;
+                break;
+              }
+            }
+          }
+          if (moved) {
+            npc.angle = Math.atan2(uy, ux);
+            npc.walkPhase = (npc.walkPhase || 0) + dt * 6.2;
+          } else if (!npc.leaving) {
+            npc.pauseUntil = now + 1500;
+            var alt = findNearestWalkable(npc.anchorX + (hash2(npc.seed, now | 0, 541) - 0.5) * 4, npc.anchorY + (hash2(now | 0, npc.seed, 547) - 0.5) * 4);
+            npc.goalX = alt[0]; npc.goalY = alt[1];
+          }
+        }
+      }
+
+      // 3. Proximity sight-radius fade-in / fade-out around the player!
+      var pDist = Math.hypot(npc.x - liveState.x, npc.y - liveState.y);
+      var distAlpha = 1.0;
+      if (pDist > NPC_SIGHT_INNER_TILES) {
+        var t = Math.min(1, Math.max(0, (pDist - NPC_SIGHT_INNER_TILES) / (NPC_SIGHT_OUTER_TILES - NPC_SIGHT_INNER_TILES)));
+        distAlpha = 1 - (t * t * (3 - 2 * t)); // smoothstep fade
+      }
+      var targetAlpha = npc.presenceAlpha * distAlpha;
+      npc.alpha += (targetAlpha - npc.alpha) * Math.min(1, dt * 8.5);
+    });
+    if (toDelete) {
+      for (var di = 0; di < toDelete.length; di++) liveState.npcMap.delete(toDelete[di]);
+      liveState.scenePeople = Array.from(liveState.npcMap.values());
     }
   }
 
@@ -5037,6 +5326,7 @@
       // 1. Tap NPC 1m circle -> talk!
       for (var pi = 0; pi < liveState.scenePeople.length; pi++) {
         var npc = liveState.scenePeople[pi];
+        if (npc.leaving || (typeof npc.alpha === 'number' && npc.alpha < 0.15)) continue;
         var nsp = w2s(npc.x, npc.y);
         if (Math.hypot(sx - nsp[0], sy - nsp[1]) <= Math.max(18, cam.tilePx * 0.14)) {
           onTalkPerson(npc.id);
@@ -5143,9 +5433,12 @@
     var ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     if (ro) ro.observe(root);
 
-    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase) {
+    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase, alpha) {
+      var effAlpha = (alpha === undefined || alpha === null) ? 1 : Math.max(0, Math.min(1, alpha));
+      if (effAlpha <= 0.015) return;
       var rPx = (PERSON_DIAM_M * 0.5 / TILE_M) * s;
       ctx.save();
+      if (effAlpha < 0.995) ctx.globalAlpha *= effAlpha;
       if (s >= MICRO_THRESHOLD_PX) {
         var r = Math.max(4, rPx);
         var bob = Math.sin(walkPhase || 0) * Math.min(1.8, r * 0.08);
@@ -5479,7 +5772,7 @@
                 var htG = sampleTileFull(hxG, hyG);
                 if (htG.bld === BLD_NONE) continue;
                 var hsxG = (hxG - effCam.x) * s + viewW * 0.5;
-                var bGeomG = computeBuildingGeom(hxG, hyG, htG.bld, hsxG, hsyG, s);
+                var bGeomG = computeBuildingGeom(hxG, hyG, htG.bld, hsxG, hsyG, s, htG.door);
                 var boundG = null, permLabelG = null, isActG = false, isHovDoor = false;
                 if (htG.door !== DOOR_NONE && s >= 28) {
                   boundG = liveState.sceneDoorsByKey.get(hxG + ',' + hyG) || null;
@@ -5575,15 +5868,17 @@
         gl.endFrame();
 
         // === TOP TRANSPARENT 2D OVERLAY: ONLY crisp parchment nameplates, NPCs/Player, vehicles, signposts & HUD ===
+        resolveNameplateCollisions(ctx, pendingNameplates);
         for (var npi2 = 0; npi2 < pendingNameplates.length; npi2++) {
           var np2 = pendingNameplates[npi2];
           drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive, np2.align, np2.clampX);
         }
         if (isMicro && !isAtlas) {
           liveState.scenePeople.forEach(function (npc) {
+            if (npc.alpha <= 0.015) return;
             var np = w2s(npc.x, npc.y);
             if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, 0, 0);
+            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.walkPhase || 0, npc.alpha);
           });
         }
         if (s >= 44 && !isAtlas && !liveState.transit) {
@@ -6577,7 +6872,7 @@
               var ht = sampleTileFull(hx, hy);
               if (ht.bld !== BLD_NONE) {
                 var hsx = (hx - cam.x) * s + viewW * 0.5;
-                var bGeom2 = computeBuildingGeom(hx, hy, ht.bld, hsx, hsy, s);
+                var bGeom2 = computeBuildingGeom(hx, hy, ht.bld, hsx, hsy, s, ht.door);
                 var bound = null, permLabel = null, isAct = false, isHov2d = false;
                 if (ht.door !== DOOR_NONE && s >= 28) {
                   bound = liveState.sceneDoorsByKey.get(hx + ',' + hy) || null;
@@ -6640,6 +6935,7 @@
             }
           }
           drawHarborLandmarksAndShips(ctx, cam, viewW, viewH);
+          resolveNameplateCollisions(ctx, pendingNameplates2D);
           for (var np2i = 0; np2i < pendingNameplates2D.length; np2i++) {
             var np2d = pendingNameplates2D[np2i];
             drawCartographicNameplate(ctx, np2d.text, np2d.x, np2d.y, np2d.isLandmark, np2d.isActive, np2d.align, np2d.clampX);
@@ -6648,11 +6944,12 @@
           // Ground-level live NPCs & Player (drawn BEFORE overhead tree canopies so characters naturally walk under foliage!)
           if (!isAtlas) {
             liveState.scenePeople.forEach(function (npc) {
+              if (npc.alpha <= 0.015) return;
               var np = w2s(npc.x, npc.y);
               if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, 0, 0);
+              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.walkPhase || 0, npc.alpha);
             });
-            drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase);
+            drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase, 1);
           }
 
           // Pass 4b: Overhead Procedural Tree Canopy Objects (Y-sorted, auto-translucent when player steps beneath + trunk click inspect!)
@@ -7013,6 +7310,9 @@
       lastT = now;
 
       if (shared.ready && !frozen && viewW > 10 && viewH > 10) {
+        if (!isAtlas && isInputOwner()) {
+          stepScenePeople(dt, now);
+        }
         if (isInputOwner()) {
           if (liveState.transit) {
             if (!wasRidingCam) {

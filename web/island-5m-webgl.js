@@ -28,6 +28,7 @@
         sp.alpha = 1;
         sp.tint = 0xffffff;
         sp.rotation = 0;
+        sp.scale.set(1, 1);
         sp.blendMode = 'normal';
         sp.anchor.set(0, 0);
         used++;
@@ -443,7 +444,7 @@
         sp.rotation = rot || 0;
         sp.alpha = alpha !== undefined ? alpha : 1;
       },
-      addWorldAtlasSprite: function (cacheKey, sheetImg, rec, cx, cy, w, h, rot, alpha) {
+      addWorldAtlasSprite: function (cacheKey, sheetImg, rec, cx, cy, w, h, rot, alpha, flipX, tint) {
         var tex = getAtlasFrameTexture(cacheKey, sheetImg, rec.x, rec.y, rec.w, rec.h);
         if (!tex) return;
         var sp = state.pools.world.next(tex);
@@ -451,8 +452,10 @@
         sp.position.set(cx, cy);
         sp.width = w;
         sp.height = h;
+        if (flipX) sp.scale.x = -Math.abs(sp.scale.x);
         sp.rotation = rot || 0;
         sp.alpha = alpha !== undefined ? alpha : 1;
+        if (tint !== undefined && tint !== null) sp.tint = tint;
       },
       addInkedDoor: function (cx, cy, doorW, doorH, rot, isActive, hasWarmGlow) {
         // Rendered on the ground/shadow layer strictly UNDER building roofs so eaves overhang the threshold naturally!
