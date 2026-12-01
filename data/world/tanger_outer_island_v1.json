@@ -11825,9 +11825,9 @@
         },
         {
           "to": "oi:white_gull_harbor:north_lighthouse",
-          "dir": "東",
+          "dir": "進燈塔",
           "to_name": "白鷗港・北防波堤燈塔",
-          "kind": "street"
+          "kind": "door"
         },
         {
           "to": "oi:white_gull_harbor:linjin_bridge",
@@ -11841,20 +11841,20 @@
       "id": "oi:white_gull_harbor:north_lighthouse",
       "cell_id": 4616,
       "name": "白鷗港・北防波堤燈塔",
-      "kind": "landmark",
-      "desc": "沿北彎月防波石堤走到盡頭的高聳花崗岩燈塔，塔頂長明燈火俯瞰外海暗礁與入港水道。",
+      "kind": "lighthouse",
+      "desc": "立於白鷗港北棧側翼石座上的高聳花崗岩長明燈塔，塔內厚石環壁微涼，成排鯨油與松脂燈油桶沿牆碼放，螺旋石梯盤旋直通塔頂長明燈座。",
       "pos": [
         1476.27,
         700.03
       ],
-      "indoor": false,
+      "indoor": true,
       "dungeon": false,
       "exits": [
         {
           "to": "oi:white_gull_harbor:dock",
-          "dir": "西",
+          "dir": "出塔",
           "to_name": "白鷗港・港務北棧",
-          "kind": "street"
+          "kind": "door"
         }
       ]
     },
@@ -11920,6 +11920,12 @@
           "to": "oi:white_gull_harbor:tally_house",
           "dir": "訪記籌寮",
           "to_name": "白鷗港・港務記籌寮屋",
+          "kind": "door"
+        },
+        {
+          "to": "oi:white_gull_harbor:south_beacon",
+          "dir": "進烽火台",
+          "to_name": "白鷗港・南棧烽火台",
           "kind": "door"
         }
       ]
@@ -19612,6 +19618,18 @@
           "dir": "西",
           "to_name": "北岬燈塔・市集廣場",
           "kind": "street"
+        },
+        {
+          "to": "oi:north_cape_beacon:lighthouse",
+          "dir": "進燈塔",
+          "to_name": "北岬燈塔・長明燈塔",
+          "kind": "door"
+        },
+        {
+          "to": "oi:north_cape_beacon:watchtower",
+          "dir": "進望樓",
+          "to_name": "北岬燈塔・東北烽火望樓",
+          "kind": "door"
         }
       ]
     },
@@ -42055,6 +42073,69 @@
           "dir": "西北",
           "to_name": "古加林谷達利莊西・苦艾石欄轉折坡",
           "kind": "wild_trail"
+        }
+      ]
+    },
+    "oi:white_gull_harbor:south_beacon": {
+      "id": "oi:white_gull_harbor:south_beacon",
+      "cell_id": 4616,
+      "name": "白鷗港・南棧烽火台",
+      "kind": "beacon_tower",
+      "desc": "立於港務南棧南側石座上的方石引航烽火台，厚石塔室內炭爐常暖、松脂桶與引火木柴依序堆疊，木梯通往頂層露天烽火盆。",
+      "pos": [
+        1476.17,
+        702.28
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:white_gull_harbor:south_dock",
+          "dir": "出塔",
+          "to_name": "白鷗港・港務南棧",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:north_cape_beacon:lighthouse": {
+      "id": "oi:north_cape_beacon:lighthouse",
+      "cell_id": 4073,
+      "name": "北岬燈塔・長明燈塔",
+      "kind": "lighthouse",
+      "desc": "鎮守北岬西側玄武岩海岬的長明燈塔，塔內厚重石壁抵禦北洋寒潮，儲油鐵桶與防風玻璃罩整齊陳列，石梯直通塔頂望海燈室。",
+      "pos": [
+        1426.4,
+        636.1
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:north_cape_beacon:dock",
+          "dir": "出塔",
+          "to_name": "北岬燈塔・港務碼頭",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:north_cape_beacon:watchtower": {
+      "id": "oi:north_cape_beacon:watchtower",
+      "cell_id": 4073,
+      "name": "北岬燈塔・東北烽火望樓",
+      "kind": "beacon_tower",
+      "desc": "扼守北岬東側海角的玄武岩烽火望樓，室內備有松脂柴堆、守夜暖爐與海況記簿，登梯即可於頂層點燃引航烽火。",
+      "pos": [
+        1428.2,
+        636.2
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:north_cape_beacon:dock",
+          "dir": "出塔",
+          "to_name": "北岬燈塔・港務碼頭",
+          "kind": "door"
         }
       ]
     }

@@ -637,13 +637,17 @@ fn town_doors_catalog_and_same_settlement_doorstep_entry() {
     let pid = "pl:door_tester";
     delta.relocate_actor(pid, "oi:white_gull_harbor:plaza", 4616, true);
 
-    // 1. Standing on WGH plaza exposes ALL 96 street-level town doors (0 inn_rooms, 0 dungeons)
+    // 1. Standing on WGH plaza exposes ALL 98 street-level town doors (incl. north_lighthouse & south_beacon; 0 inn_rooms, 0 dungeons)
     let viewer = delta.actors.get(pid).expect("player exists");
     let view = super::views::build_view_json(&doc, &delta, viewer, &clock);
     let town_doors = view["scene"]["town_doors"]
         .as_array()
         .expect("town_doors array");
-    assert_eq!(town_doors.len(), 96, "WGH must expose all 96 street-level doors");
+    assert_eq!(
+        town_doors.len(),
+        98,
+        "WGH must expose all 98 street-level doors"
+    );
     assert!(
         town_doors
             .iter()
@@ -653,6 +657,16 @@ fn town_doors_catalog_and_same_settlement_doorstep_entry() {
         town_doors
             .iter()
             .any(|d| d["node_id"].as_str() == Some("oi:white_gull_harbor:cooper_ln:h1"))
+    );
+    assert!(
+        town_doors
+            .iter()
+            .any(|d| d["node_id"].as_str() == Some("oi:white_gull_harbor:north_lighthouse"))
+    );
+    assert!(
+        town_doors
+            .iter()
+            .any(|d| d["node_id"].as_str() == Some("oi:white_gull_harbor:south_beacon"))
     );
 
     // 2. Entering a cooper_ln house directly after walking up to its doorstep in the same town succeeds

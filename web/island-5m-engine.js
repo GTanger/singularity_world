@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r68';
+  var VER = '20261130r69';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -32,7 +32,7 @@
   var OV_PIER = 1 << 5;
   var OV_BRIDGE = 1 << 6;
 
-  var BLD_NONE = 0, BLD_ROOF_RED = 1, BLD_ROOF_SLATE = 2;
+  var BLD_NONE = 0, BLD_ROOF_RED = 1, BLD_ROOF_SLATE = 2, BLD_TOWER = 3;
   var DOOR_N = 0, DOOR_E = 1, DOOR_S = 2, DOOR_W = 3, DOOR_NONE = 255;
   var DOOR_VEC = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 
@@ -169,9 +169,10 @@
     'oi:white_gull_harbor:plaza': [0, 0],
     'oi:white_gull_harbor:market_avenue': [5, 0],
     'oi:white_gull_harbor:dock': [11, 0],
-    'oi:white_gull_harbor:north_lighthouse': [17, 0],
-    'oi:white_gull_harbor:linjin_bridge': [11, 5],
+    'oi:white_gull_harbor:north_lighthouse': [17, -1],
+    'oi:white_gull_harbor:linjin_bridge': [10, 5],
     'oi:white_gull_harbor:south_dock': [11, 10],
+    'oi:white_gull_harbor:south_beacon': [18, 11],
     'oi:white_gull_harbor:craft_south_st': [0, -5],
     'oi:white_gull_harbor:smithy_st': [0, -10],
     'oi:white_gull_harbor:north_gate': [0, -15],
@@ -202,6 +203,8 @@
     { nodeId: 'oi:white_gull_harbor:rusty_anchor_tavern', label: '鏽錨酒館', dx: -1, dy: 8, door: DOOR_E, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:gale_carriage', label: '疾風驛馬行', dx: 1, dy: 12, door: DOOR_W, bld: BLD_ROOF_SLATE },
     { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
+    { nodeId: 'oi:white_gull_harbor:north_lighthouse', label: '北防波堤燈塔', dx: 17, dy: -2, door: DOOR_S, bld: BLD_TOWER },
+    { nodeId: 'oi:white_gull_harbor:south_beacon', label: '南棧烽火台', dx: 18, dy: 12, door: DOOR_N, bld: BLD_TOWER },
   ];
 
   // Permanent outdoor public/civic/commercial landmark buildings (visual hubs beside street nodes, no fake indoor portal)
@@ -491,12 +494,22 @@
     }
 
     // 4. Continuous Eastern Wooden Harbor Piers jutting EAST off the stone seawall (dx >= 15 strictly over open harbor water!)
-    // North Pier (seawall dx=14 -> pier dx=15..20, north_lighthouse at [17,0])
+    // North Pier (seawall dx=14 -> unobstructed pier dx=15..20, T-head dx=20 dy=-2..+2)
     for (var px1 = 15; px1 <= 20; px1++) setRec(cx + px1, cy, { ov: OV_PIER });
     for (var py1 = -2; py1 <= 2; py1++) setRec(cx + 20, cy + py1, { ov: OV_PIER });
-    // South Pier (seawall dx=14 -> pier dx=15..21 at dy=10 solidly over open turquoise bay water)
+    // Dedicated 2×2 North Pier Stone Bastion (dx=17..18, dy=-3..-2) + 1-tile wood bridge step (17,-1) for North Lighthouse (keeps pier walkway 100% unobstructed!)
+    for (var lby = -3; lby <= -2; lby++) {
+      for (var lbx = 17; lbx <= 18; lbx++) setRec(cx + lbx, cy + lby, { g: G_COBBLE });
+    }
+    setRec(cx + 17, cy - 1, { ov: OV_PIER });
+    // South Pier (seawall dx=14 -> unobstructed pier dx=15..21 at dy=10, T-head dx=21 dy=8..12)
     for (var px2 = 15; px2 <= 21; px2++) setRec(cx + px2, cy + 10, { ov: OV_PIER });
     for (var py3 = 8; py3 <= 12; py3++) setRec(cx + 21, cy + py3, { ov: OV_PIER });
+    // Dedicated 2×2 South Pier Stone Bastion (dx=17..18, dy=12..13) + 1-tile wood bridge step (18,11) for South Beacon Tower
+    for (var sby = 12; sby <= 13; sby++) {
+      for (var sbx = 17; sbx <= 18; sbx++) setRec(cx + sbx, cy + sby, { g: G_COBBLE });
+    }
+    setRec(cx + 18, cy + 11, { ov: OV_PIER });
 
     // 5. Continuous Sea-Reaching Stone City Walls enclosing the ENTIRE Harbor (North -15 extends to dx=+17 & South +16 extends to dx=+18 straight into open sea; old inland dx=+9 wall removed!)
     // Only leave the 1-tile road opening (wx === 0 / wly === 0) and 2-tile Zeon River opening (wly === 5 || wly === 6) so walls run SOLIDLY into gatehouse/watergate flanks with 0.00px gap!
@@ -541,6 +554,8 @@
       { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_watergate_wheel', tx: cx - 12.66, ty: cy + 6.0, sizeTiles: 3.29, rot: 0, padX: 1.75, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.60, ty: cy - 3.6, sizeTiles: 2.35, rot: 0, padX: 1.35, padY: 0.90 },
+      { key: 'wgh_lm_lighthouse', tx: cx + 18.0, ty: cy - 2.0, sizeTiles: 2.15, rot: 0, doorTx: cx + 17, doorTy: cy - 2 },
+      { key: 'wgh_lm_south_beacon', tx: cx + 18.0, ty: cy + 13.0, sizeTiles: 1.80, rot: 0, doorTx: cx + 18, doorTy: cy + 12 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 1.15, sizeTiles: 1.32, rot: 0.72, padX: 0.85, padY: 0.85 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.85, sizeTiles: 1.30, rot: 0.78, padX: 0.85, padY: 0.85 },
       { key: 'boat_drydock', tx: cx + 12.80, ty: cy + 12.6, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
@@ -869,7 +884,7 @@
       };
     }
     return {
-      cx: cx, cy: cy, tmap: tmap, shopCoords: shopCoords,
+      cx: cx, cy: cy, tmap: tmap, shopCoords: shopCoords, decorProps: decorProps,
       setRec: setRec, isRoadAt: isRoadAt, carvePath: carvePath,
       placeShop: placeShop, placeDecor: placeDecor, placeHouses: placeHouses, finalize: finalize,
     };
@@ -1119,6 +1134,8 @@
     b.placeShop('herb_hall', -3, 5, DOOR_N, BLD_ROOF_RED, lm[1], 'north_turf_hut');
     b.placeShop('gale_carriage', 4, 5, DOOR_N, BLD_ROOF_SLATE, lm[3], 'keep_stone_hall');
     b.placeShop('tally_house', -2, -5, DOOR_S, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
+    b.placeShop('lighthouse', -7, -6, DOOR_S, BLD_TOWER, '長明燈塔', null);
+    b.placeShop('watchtower', 7, -6, DOOR_S, BLD_TOWER, '東北烽火望樓', null);
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx + 0.5, cy - 5.5]);
     b.shopCoords.set('south_gate', [cx + 0.5, cy + 8.5]);
@@ -1127,8 +1144,8 @@
     b.shopCoords.set('tavern_st', [cx - 5.5, cy + 2.5]);
     b.shopCoords.set('beacon_foot_ln', [cx - 5.5, cy - 2.5]);
     b.shopCoords.set('driftwood_ln', [cx + 5.5, cy - 2.5]);
-    b.placeDecor(-7.2, -6.2, 'lighthouse_tower', 2.25, 0);
-    b.placeDecor(7.4, -5.8, 'north_watch_tower', 1.65, 0);
+    b.decorProps.push({ key: 'lighthouse_tower', tx: cx - 6.5, ty: cy - 6.0, sizeTiles: 2.20, rot: 0, doorTx: cx - 7, doorTy: cy - 6 });
+    b.decorProps.push({ key: 'north_watch_tower', tx: cx + 7.5, ty: cy - 6.0, sizeTiles: 1.65, rot: 0, doorTx: cx + 7, doorTy: cy - 6 });
     b.placeDecor(-3.8, -5.6, 'boat_drydock', 1.30, 0.12);
     b.placeDecor(3.6, -5.4, 'fish_rack_yard', 1.25, -0.06);
     // 36 EXCLUSIVE North Cape Beacon basalt/turf highland roofs (exceeds 22 houses -> 0 duplicates!)
@@ -1947,6 +1964,109 @@
     return shared.tiles[prop.kind] || null;
   }
 
+  // Authoritative island-wide solid collision hulls for ALL architectural decor landmarks, towers, warehouses, cranes & site huts
+  // (Pass-through archways such as city gates & watergate wheel are intentionally omitted so roads/rivers pass cleanly through!)
+  var DECOR_COLLISION_RULES = {
+    wgh_lm_lighthouse: { shape: 'circle', r: 0.82 },
+    wgh_lm_south_beacon: { shape: 'circle', r: 0.72 },
+    lighthouse_tower: { shape: 'circle', r: 0.80 },
+    north_watch_tower: { shape: 'circle', r: 0.62 },
+    wgh_lm_clocktower: { shape: 'circle', r: 0.46 },
+    wgh_lm_harbor_warehouse: { shape: 'box', hx: 1.02, hy: 0.48 },
+    well_plaza_fountain: { shape: 'circle', r: 0.36 },
+    harbor_crane_crates: { shape: 'circle', r: 0.44 },
+    boat_drydock: { shape: 'circle', r: 0.48 },
+    farm_windmill_silo: { shape: 'circle', r: 0.56 },
+    market_tea_pavilion: { shape: 'circle', r: 0.52 },
+    strait_canopy_stall: { shape: 'circle', r: 0.46 },
+    fish_rack_yard: { shape: 'circle', r: 0.42 },
+    campfire_wagon_yard: { shape: 'circle', r: 0.54 },
+    ruin_house: { shape: 'circle', r: 0.60 },
+    pine_charcoal_hut: { shape: 'circle', r: 0.54 },
+  };
+
+  function getSpecialSiteDecorItems(site) {
+    if (!site) return [];
+    if (site.kind === 'coal_pit') {
+      return [
+        { key: 'harbor_crane_crates', tx: site.tx + 1.5, ty: site.ty - 0.9, sizeTiles: 1.40, rot: -0.22 },
+        { key: 'ruin_house', tx: site.tx - 2.8, ty: site.ty - 2.0, sizeTiles: 1.70, rot: -0.08 },
+        { key: 'pine_charcoal_hut', tx: site.tx + 2.8, ty: site.ty - 1.9, sizeTiles: 1.55, rot: 0.10 },
+        { key: 'ruin_house', tx: site.tx - 2.3, ty: site.ty + 2.4, sizeTiles: 1.65, rot: 0.09 },
+        { key: 'ruin_house', tx: site.tx + 2.6, ty: site.ty + 2.2, sizeTiles: 1.60, rot: -0.11 },
+      ];
+    }
+    if (site.kind === 'ruin') {
+      return [
+        { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
+        { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },
+        { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.65, rot: 0.12 },
+        { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.60, rot: 0.08 },
+        { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.70, rot: -0.10 },
+      ];
+    }
+    if (site.kind === 'camp') {
+      return [
+        { key: 'campfire_wagon_yard', tx: site.tx - 0.2, ty: site.ty - 0.5, sizeTiles: 1.85, rot: 0.10 },
+        { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.12 },
+        { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.50, rot: 0.14 },
+        { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.55, rot: 0.06 },
+        { key: 'north_watch_tower', tx: site.tx + 2.8, ty: site.ty + 2.0, sizeTiles: 1.45, rot: 0 },
+      ];
+    }
+    return [];
+  }
+
+  function hitsDecorHull(wx, wy, dp, padR) {
+    var rule = dp && DECOR_COLLISION_RULES[dp.key];
+    if (!rule) return false;
+    if (rule.shape === 'box') {
+      return Math.abs(wx - dp.tx) < (rule.hx + padR) && Math.abs(wy - dp.ty) < (rule.hy + padR);
+    }
+    return Math.hypot(wx - dp.tx, wy - dp.ty) < (rule.r + padR);
+  }
+
+  function isBlockedByDecor(wx, wy, padR) {
+    var nearTowns = findNearbyTowns(Math.floor(wx), Math.floor(wy));
+    for (var ti = 0; ti < nearTowns.length; ti++) {
+      var tw = nearTowns[ti];
+      var dbp = shared.townBlueprints.get(tw.slug);
+      if (!dbp) { dbp = buildTownBlueprint(tw); shared.townBlueprints.set(tw.slug, dbp); }
+      if (!dbp || !Array.isArray(dbp.decorProps)) continue;
+      for (var di = 0; di < dbp.decorProps.length; di++) {
+        if (hitsDecorHull(wx, wy, dbp.decorProps[di], padR)) return true;
+      }
+    }
+    var sites = getSpecialSitesList();
+    for (var si = 0; si < sites.length; si++) {
+      var site = sites[si];
+      if (Math.abs(wx - site.tx) > 6 || Math.abs(wy - site.ty) > 6) continue;
+      var sitems = getSpecialSiteDecorItems(site);
+      for (var sj = 0; sj < sitems.length; sj++) {
+        if (hitsDecorHull(wx, wy, sitems[sj], padR)) return true;
+      }
+    }
+    return false;
+  }
+
+  function findTowerDoorAtWorldPoint(wx, wy) {
+    var nearTowns = findNearbyTowns(Math.floor(wx), Math.floor(wy));
+    for (var ti = 0; ti < nearTowns.length; ti++) {
+      var tw = nearTowns[ti];
+      var dbp = shared.townBlueprints.get(tw.slug);
+      if (!dbp || !Array.isArray(dbp.decorProps)) continue;
+      for (var di = 0; di < dbp.decorProps.length; di++) {
+        var dp = dbp.decorProps[di];
+        if (dp.doorTx === undefined || dp.doorTy === undefined) continue;
+        var hitR = Math.max(1.05, (dp.sizeTiles || 1.8) * 0.56);
+        if (Math.hypot(wx - dp.tx, wy - dp.ty) <= hitR) {
+          return { tx: dp.doorTx, ty: dp.doorTy };
+        }
+      }
+    }
+    return null;
+  }
+
   function canStandAt(wx, wy) {
     var r = (PERSON_DIAM_M * 0.5) / TILE_M;
     if (isSolidAtWorldPoint(wx - r, wy - r) ||
@@ -1955,6 +2075,8 @@
         isSolidAtWorldPoint(wx + r, wy + r)) {
       return false;
     }
+    // Universal solid architectural collision for ALL town landmarks, lighthouses, beacon towers, warehouses, cranes & wilderness ruins!
+    if (isBlockedByDecor(wx, wy, r)) return false;
     // Real circular collision against persistent world props (stone pillars, steles, wells, etc.)
     if (shared.propBuckets.size > 0) {
       var nearProps = queryPropsInRect(wx - 2, wy - 2, wx + 2, wy + 2);
@@ -3533,10 +3655,8 @@
     var wgh = shared.townBySlug.get('white_gull_harbor');
     if (wgh) {
       items.push(
-        { key: 'wgh_lm_lighthouse', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.25, rot: 0 },
-        { key: 'wgh_lm_south_beacon', tx: wgh.tile[0] + 20.4, ty: wgh.tile[1] + 10.5, sizeTiles: 1.75, rot: 0 },
-        { key: 'ship_merchant', tx: wgh.tile[0] + 18.2, ty: wgh.tile[1] - 3.6, sizeTiles: 3.1, rot: 0.04 },
-        { key: 'ship_barge', tx: wgh.tile[0] + 19.6, ty: wgh.tile[1] + 14.4, sizeTiles: 2.3, rot: -0.06 }
+        { key: 'ship_merchant', tx: wgh.tile[0] + 18.8, ty: wgh.tile[1] - 5.8, sizeTiles: 3.1, rot: 0.04 },
+        { key: 'ship_barge', tx: wgh.tile[0] + 22.8, ty: wgh.tile[1] + 14.6, sizeTiles: 2.3, rot: -0.06 }
       );
     }
     var gtp = shared.townBySlug.get('gull_tail_port');
@@ -3641,10 +3761,8 @@
     var wgh = shared.townBySlug.get('white_gull_harbor');
     if (wgh) {
       items.push(
-        { key: 'wgh_lm_lighthouse', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.25, rot: 0 },
-        { key: 'wgh_lm_south_beacon', tx: wgh.tile[0] + 20.4, ty: wgh.tile[1] + 10.5, sizeTiles: 1.75, rot: 0 },
-        { key: 'ship_merchant', tx: wgh.tile[0] + 18.2, ty: wgh.tile[1] - 3.6, sizeTiles: 3.1, rot: 0.04 },
-        { key: 'ship_barge', tx: wgh.tile[0] + 19.6, ty: wgh.tile[1] + 14.4, sizeTiles: 2.3, rot: -0.06 }
+        { key: 'ship_merchant', tx: wgh.tile[0] + 18.8, ty: wgh.tile[1] - 5.8, sizeTiles: 3.1, rot: 0.04 },
+        { key: 'ship_barge', tx: wgh.tile[0] + 22.8, ty: wgh.tile[1] + 14.6, sizeTiles: 2.3, rot: -0.06 }
       );
     }
     var gtp = shared.townBySlug.get('gull_tail_port');
@@ -5738,13 +5856,20 @@
         }
       }
 
-      // 3. Tap house tile -> walk/run strictly to its street-facing doorway!
+      // 3. Tap house or tower doorway/sprite -> walk/run strictly to its street/pier-facing doorway!
       liveState.clickRun = isDouble;
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
       liveState.pendingInspectProp = null;
       var htx = Math.floor(wx), hty = Math.floor(wy);
       var ht = sampleTileFull(htx, hty);
+      if (ht.bld === BLD_NONE || ht.door === DOOR_NONE) {
+        var twDoor = findTowerDoorAtWorldPoint(wx, wy);
+        if (twDoor) {
+          htx = twDoor.tx; hty = twDoor.ty;
+          ht = sampleTileFull(htx, hty);
+        }
+      }
       if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
         var dv = DOOR_VEC[ht.door];
         var dGoalX = htx + 0.5 + dv[0] * 0.72;
@@ -6152,7 +6277,7 @@
                   var dPosG = doorThresholdPos(bGeomG, htG.door, doorHG);
                   gl.addInkedDoor(dPosG[0], dPosG[1], doorWG, doorHG, doorRotationForSide(htG.door), isActG || isHovDoor, isActG || isHovDoor);
                 }
-                if (!drawHandInkedBuildingWebGL(gl, hxG, hyG, htG.bld, hsxG, hsyG, s, bGeomG)) {
+                if (htG.bld !== BLD_TOWER && !drawHandInkedBuildingWebGL(gl, hxG, hyG, htG.bld, hsxG, hsyG, s, bGeomG)) {
                   var rImgG = htG.bld === BLD_ROOF_SLATE ? shared.tiles.roof_slate : shared.tiles.roof_red;
                   if (rImgG) {
                     gl.addShadow('dark', hsxG + s * 0.56, hsyG + s * 0.58, s * 0.96, s * 0.96, 0, 0.9);
@@ -6540,7 +6665,7 @@
             if (tM.ov & OV_FENCE) townFences.push(txM, tyM);
             if (tM.ov & OV_PIER) townPiers.push(txM, tyM);
             if (tM.ov & OV_BRIDGE) townBridges.push(txM, tyM);
-            if (tM.bld !== BLD_NONE) townRoofs.push(txM, tyM, tM.bld);
+            if (tM.bld !== BLD_NONE && tM.bld !== BLD_TOWER) townRoofs.push(txM, tyM, tM.bld);
           }
         }
 
@@ -7334,7 +7459,7 @@
                   ctx.drawImage(getFallbackDoorCanvas(!!(isAct || isHov2d)), -doorW2 * 0.5, -doorH2 * 0.5, doorW2, doorH2);
                   ctx.restore();
                 }
-                if (!drawHandInkedBuilding(ctx, hx, hy, ht.bld, hsx, hsy, s, bGeom2)) {
+                if (ht.bld !== BLD_TOWER && !drawHandInkedBuilding(ctx, hx, hy, ht.bld, hsx, hsy, s, bGeom2)) {
                   var roofImg = ht.bld === BLD_ROOF_SLATE ? shared.tiles.roof_slate : shared.tiles.roof_red;
                   var padH = s * 0.03;
                   var rwH = s - padH * 2;
