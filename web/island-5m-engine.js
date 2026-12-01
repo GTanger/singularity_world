@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r71';
+  var VER = '20261130r72';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -71,6 +71,7 @@
     peakSprites: [],
     boulderSprites: [],
     dirtTileCanvas: null,
+    forestDirtTileCanvas: null,
     darkCobbleTile: null,
     meadowCanvas: null,
     hillshadeCanvas: null,
@@ -866,7 +867,7 @@
         }
       }
     }
-    function finalize(extraR) {
+    function finalize(extraR, isForestTown) {
       var houses = [];
       tmap.forEach(function (rec, k) {
         if (rec.bld !== BLD_NONE && !labels.has(k)) {
@@ -876,6 +877,7 @@
       });
       return {
         slug: town.slug, name: town.name,
+        cx: cx, cy: cy, isForestTown: !!isForestTown,
         minTx: cx - halfW - extraR, maxTx: cx + halfW + extraR,
         minTy: cy - halfH - extraR, maxTy: cy + halfH + extraR,
         tiles: tmap, labels: labels, permanentDoors: permanentDoors,
@@ -1056,9 +1058,10 @@
     b.carvePath([[-11, 1], [-6, 0], [0, 0], [6, -1], [11, 0]], OV_ROAD_DIRT);
     b.carvePath([[0, -10], [-1, -5], [0, 0], [1, 5], [0, 10]], OV_ROAD_DIRT);
     b.carvePath([[-6, -5], [0, -6], [6, -4], [7, 2], [2, 6], [-5, 5], [-7, 0], [-6, -5]], OV_ROAD_DIRT);
+    // Natural organic forest-waystation crossroads apron (not a huge bald circular slab!)
     for (var py = -2; py <= 2; py++) {
       for (var px = -2; px <= 2; px++) {
-        if (px * px + py * py <= 5) b.setRec(cx + px, cy + py, { g: G_GRASS, ov: OV_ROAD_DIRT });
+        if (Math.abs(px) + Math.abs(py) <= 2) b.setRec(cx + px, cy + py, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
     }
     [
@@ -1096,7 +1099,7 @@
     b.placeHouses(-10, 10, -9, 9, Math.max(1, town.roof_count || 27), gpPool, null, function (dx, dy) {
       return Math.hypot(dx, dy) >= 2.8 && Math.hypot(dx / 10.5, dy / 9.5) <= 0.96;
     });
-    return b.finalize(24);
+    return b.finalize(24, true);
   }
 
   // 5. 北岬燈塔（海風北塢）— 狹長玄武岩斷崖避風凹塢（北面狹窄石灘漁塢、NW 峭壁長明燈塔＋NE 烽火望樓、抗風石屋緊簇）
@@ -1192,10 +1195,14 @@
       }
     }
     var baseG = ((ruralKind === 'wharf' && hasNearSea) || sampleTerrainAtTile(cx, cy).cls === LUT_SAND) ? G_SAND : G_GRASS;
+    var isForestSite = (ruralKind === 'woodland') || (sampleLutBiomeWeights(cx, cy).forestW >= 0.28);
+    // Keep forest hamlets nestled snugly into the trees (avoid carving a giant bald park lawn!)
+    var clearRx = (isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf') ? 6.4 : 7.8;
+    var clearRy = (isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf') ? 6.0 : 7.2;
 
     for (var dy = -8; dy <= 8; dy++) {
       for (var dx = -8; dx <= 8; dx++) {
-        var nr = Math.hypot(dx / 7.8, dy / 7.2) + (smoothNoise(cx + dx, cy + dy, 4.5, town.cell_id + 13) - 0.5) * 0.25;
+        var nr = Math.hypot(dx / clearRx, dy / clearRy) + (smoothNoise(cx + dx, cy + dy, 4.5, town.cell_id + 13) - 0.5) * 0.28;
         if (nr <= 1.0) b.setRec(cx + dx, cy + dy, { g: baseG });
       }
     }
@@ -1238,16 +1245,17 @@
     } else if (ruralKind === 'woodland') {
       for (var wfy = -13; wfy <= 13; wfy++) {
         for (var wfx = -13; wfx <= 13; wfx++) {
-          var wfd = Math.hypot(wfx / 7.8, wfy / 7.2) + (smoothNoise(cx + wfx, cy + wfy, 4.2, town.cell_id + 5) - 0.5) * 0.30;
-          if (wfd > 1.0 && Math.abs(wfx) > 2 && Math.abs(wfy) > 2 && hash2(cx + wfx, cy + wfy, town.cell_id + 31) < 0.72) {
+          var wfd = Math.hypot(wfx / 6.6, wfy / 6.2) + (smoothNoise(cx + wfx, cy + wfy, 4.2, town.cell_id + 5) - 0.5) * 0.34;
+          if (wfd > 1.0 && Math.abs(wfx) > 2 && Math.abs(wfy) > 2 && hash2(cx + wfx, cy + wfy, town.cell_id + 31) < 0.74) {
             b.setRec(cx + wfx, cy + wfy, { g: G_FOREST });
           }
         }
       }
       b.carvePath([[-6 * flipX, -2 * flipY], [-2 * flipX, 0], [0, 0], [3 * flipX, 1 * flipY], [6 * flipX, -1 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, -5 * flipY], [0, 0], [1 * flipX, 5 * flipY]], OV_ROAD_DIRT);
-      // Place campfire wagon yard in open grassy clearing beside crossroads (never blocking the dirt lane!)
+      // Place campfire wagon yard & supply crates together in open clearing beside crossroads (never displacing cottages!)
       b.placeDecor(2.4 * flipX, -2.5 * flipY, 'campfire_wagon_yard', 1.40, 0.06 * flipX);
+      b.placeDecor(3.7 * flipX, -2.7 * flipY, 'barrels_crates', 0.90, 0.12 * flipX);
       pool = ['pine_log_cabin', 'pine_lodge_long', 'pine_charcoal_hut', 'pine_horse_stable', 'house_wood_b'];
     } else if (ruralKind === 'keep') {
       // Exact 45-degree symmetric stone keep octagon (ZERO diagonal wall gaps, ZERO stone floor poking outside walls!)
@@ -1268,26 +1276,34 @@
       b.placeDecor(2.9 * flipX, -2.9, 'north_watch_tower', 1.45, 0);
       pool = ['keep_barracks', 'north_basalt_croft', 'keep_stone_hall', 'house_slate_b'];
     } else if (ruralKind === 'market') {
-      // Rural / forest market hamlet: warm packed-earth lanes & dirt market clearing (never urban grey stone bricks in woodland!)
+      // Rural / forest market hamlet: organic packed-earth trails & natural trampled crossroad clearing (never grey stone or rigid square slabs!)
       b.carvePath([[-7 * flipX, 2 * flipY], [-3 * flipX, 0], [0, 0], [4 * flipX, -1 * flipY], [7 * flipX, -3 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, 0], [1 * flipX, 3 * flipY], [3 * flipX, 6 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, 0], [-1 * flipX, -4 * flipY], [-3 * flipX, -6 * flipY]], OV_ROAD_DIRT);
       for (var mpy = -1; mpy <= 1; mpy++) {
         for (var mpx = -1; mpx <= 1; mpx++) {
-          b.setRec(cx + mpx, cy + mpy, { g: G_GRASS, ov: OV_ROAD_DIRT });
+          if (Math.abs(mpx) + Math.abs(mpy) <= 1) b.setRec(cx + mpx, cy + mpy, { g: G_GRASS, ov: OV_ROAD_DIRT });
         }
       }
       if (hasWorkshop) {
         b.placeShop('workshop', -2 * flipX, -2 * flipY, flipY > 0 ? DOOR_S : DOOR_N, BLD_ROOF_RED, tName + '百工農具集坊', 'market_hall');
       }
-      b.placeDecor(2.2 * flipX, -2.0 * flipY, 'strait_canopy_stall', 1.35, 0.05);
-      b.placeDecor(-2.2 * flipX, 2.0 * flipY, 'well_plaza_fountain', 1.10, 0);
-      pool = ['farm_thatch_a', 'farm_thatch_b', 'wgh_villa_warm', 'house_terra_a', 'house_wood_a'];
+      b.placeDecor(2.2 * flipX, -2.0 * flipY, 'strait_canopy_stall', 1.32, 0.05);
+      if (isForestSite) {
+        b.placeDecor(-2.0 * flipX, 1.9 * flipY, 'well_stone', 0.96, 0);
+        b.placeDecor(3.5 * flipX, -2.5 * flipY, 'barrels_crates', 0.90, -0.08 * flipX);
+        pool = ['pine_log_cabin', 'house_wood_a', 'house_wood_b', 'farm_thatch_a', 'farm_timber_barn'];
+      } else {
+        b.placeDecor(-2.2 * flipX, 2.0 * flipY, 'well_plaza_fountain', 1.06, 0);
+        pool = ['farm_thatch_a', 'farm_thatch_b', 'wgh_villa_warm', 'house_terra_a', 'house_wood_a'];
+      }
     } else {
       b.carvePath([[-6 * flipX, 1 * flipY], [-2 * flipX, 0], [1 * flipX, -1 * flipY], [6 * flipX, -2 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, 0], [0, 5 * flipY]], OV_ROAD_DIRT);
       for (var fpy = -1; fpy <= 1; fpy++) {
-        for (var fpx = -1; fpx <= 1; fpx++) b.setRec(cx + fpx, cy + fpy, { g: G_GRASS, ov: OV_ROAD_DIRT });
+        for (var fpx = -1; fpx <= 1; fpx++) {
+          if (Math.abs(fpx) + Math.abs(fpy) <= 1) b.setRec(cx + fpx, cy + fpy, { g: G_GRASS, ov: OV_ROAD_DIRT });
+        }
       }
       var pBaseX = flipX > 0 ? 4 : -9;
       var pBaseY = flipY > 0 ? 1 : -5;
@@ -1309,7 +1325,7 @@
       if (ruralKind === 'keep') return Math.abs(dx) <= 4 && Math.abs(dy) <= 4 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
       return Math.hypot(dx, dy) >= 2.0 && Math.hypot(dx, dy) <= 6.2;
     });
-    return b.finalize(ruralKind === 'woodland' ? 14 : 10);
+    return b.finalize(ruralKind === 'woodland' ? 14 : 10, isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf');
   }
 
   function buildTownBlueprint(town) {
@@ -1511,14 +1527,58 @@
         if (tbld !== BLD_NONE || (tov & (OV_RIVER | OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_PIER | OV_BRIDGE | OV_FENCE))) continue;
         var isForestTile = (tg === G_FOREST);
         var isEdgeScatter = false;
-        if (!isForestTile && tg === G_GRASS && activeBps.length === 0) {
-          // Feather forest borders naturally with sparse standalone meadow edge trees (kills 5m grid staircase!)
+        if (!isForestTile && tg === G_GRASS) {
           var adjF =
             (tlx > 0 && ground[tidx - 1] === G_FOREST) ||
             (tlx + 1 < CHUNK_SIZE && ground[tidx + 1] === G_FOREST) ||
             (tly > 0 && ground[tidx - CHUNK_SIZE] === G_FOREST) ||
             (tly + 1 < CHUNK_SIZE && ground[tidx + CHUNK_SIZE] === G_FOREST);
-          if (adjF && hash2(ttx, tty, 829) < 0.24) isEdgeScatter = true;
+          if (activeBps.length === 0) {
+            // Feather forest borders naturally with sparse standalone meadow edge trees (kills 5m grid staircase!)
+            if (adjF && hash2(ttx, tty, 829) < 0.24) isEdgeScatter = true;
+          } else {
+            // Forest settlements live AMONG the trees: feather clearing rims & scatter sparse shade trees in open yards
+            var inForestTown = false;
+            var clearFromCenter = true;
+            for (var fbi = 0; fbi < activeBps.length; fbi++) {
+              var fbp = activeBps[fbi];
+              if (fbp.isForestTown) {
+                inForestTown = true;
+                if (Math.hypot(ttx - fbp.cx, tty - fbp.cy) < 2.4) clearFromCenter = false;
+              }
+            }
+            if (adjF && hash2(ttx, tty, 829) < 0.24) {
+              isEdgeScatter = true;
+            } else if (inForestTown && clearFromCenter && hash2(ttx, tty, 887) < 0.14) {
+              isEdgeScatter = true;
+            }
+            if (isEdgeScatter) {
+              // Strict physical clearance inside settlements: never touch roads, buildings, doorsteps, or props!
+              var blockedYard = false;
+              for (var ny = -1; ny <= 1 && !blockedYard; ny++) {
+                for (var nx = -1; nx <= 1; nx++) {
+                  if (nx === 0 && ny === 0) continue;
+                  var nlx = tlx + nx, nly = tly + ny;
+                  if (nlx < 0 || nlx >= CHUNK_SIZE || nly < 0 || nly >= CHUNK_SIZE) continue;
+                  var nidx = nly * CHUNK_SIZE + nlx;
+                  if (building[nidx] !== BLD_NONE) { blockedYard = true; break; }
+                  if ((nx === 0 || ny === 0) && (overlay[nidx] & (OV_ROAD_DIRT | OV_ROAD_STONE | OV_WALL | OV_FENCE | OV_RIVER | OV_PIER))) {
+                    blockedYard = true; break;
+                  }
+                }
+              }
+              if (!blockedYard) {
+                for (var cbi = 0; cbi < activeBps.length && !blockedYard; cbi++) {
+                  var cbp = activeBps[cbi];
+                  var dps = cbp.decorProps || [];
+                  for (var dpi = 0; dpi < dps.length; dpi++) {
+                    if (Math.hypot(ttx + 0.5 - dps[dpi].tx, tty + 0.5 - dps[dpi].ty) < 2.15) { blockedYard = true; break; }
+                  }
+                }
+              }
+              if (blockedYard) isEdgeScatter = false;
+            }
+          }
         } else if (!isForestTile && (tg === G_SAND || tg === G_COBBLE) && activeBps.length > 0) {
           // Sparse coastal olive/shade courtyard trees inside walled harbor town residential blocks (keeps clear of open harbor quay!)
           for (var bpi = 0; bpi < activeBps.length; bpi++) {
@@ -1978,6 +2038,9 @@
     wgh_lm_clocktower: { shape: 'circle', r: 0.46 },
     wgh_lm_harbor_warehouse: { shape: 'box', hx: 1.02, hy: 0.48 },
     well_plaza_fountain: { shape: 'circle', r: 0.36 },
+    well_stone: { shape: 'circle', r: 0.34 },
+    barrels_crates: { shape: 'circle', r: 0.32 },
+    campfire_ring: { shape: 'circle', r: 0.36 },
     harbor_crane_crates: { shape: 'circle', r: 0.44 },
     boat_drydock: { shape: 'circle', r: 0.48 },
     farm_windmill_silo: { shape: 'circle', r: 0.56 },
@@ -2133,7 +2196,7 @@
     if (t.ov & OV_FENCE) return '#845e35';
     if (t.ov & OV_RIVER) return '#78c0d0';
     if (t.ov & OV_ROAD_STONE) return '#c2b090';
-    if (t.ov & OV_ROAD_DIRT) return '#c9b386';
+    if (t.ov & OV_ROAD_DIRT) return '#8d6f49';
     switch (t.g) {
       case G_SEA: return '#619eac';
       case G_SHALLOW: return '#8bcfd2';
@@ -2591,6 +2654,77 @@
     return 0; // DOOR_S
   }
 
+  // Detect whether a dirt path tile lies in forest terrain or a woodland settlement (uses darker damp humus earth!)
+  function isForestDirtAt(tx, ty) {
+    var bw = sampleLutBiomeWeights(tx, ty);
+    if (bw && bw.forestW >= 0.26) return true;
+    var near = findNearbyTowns(tx, ty);
+    for (var i = 0; i < near.length; i++) {
+      var bp = shared.townBlueprints.get(near[i].slug);
+      if (bp && bp.isForestTown && tx >= bp.minTx && tx <= bp.maxTx && ty >= bp.minTy && ty <= bp.maxTy) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Procedural seamless packed-earth & damp forest-soil tile generator (ZERO beach-sand reuse!)
+  function buildProceduralDirtTile(isForestSoil) {
+    var sz = 160;
+    var cv = document.createElement('canvas');
+    cv.width = sz; cv.height = sz;
+    var g = cv.getContext('2d');
+    var img = g.createImageData(sz, sz);
+    var d = img.data;
+    // Rich warm packed-earth (#8d6f49) vs deeper damp woodland humus soil (#685038)
+    var baseR = isForestSoil ? 104 : 142;
+    var baseG = isForestSoil ? 81 : 112;
+    var baseB = isForestSoil ? 56 : 74;
+    var tau = Math.PI * 2;
+    for (var y = 0; y < sz; y++) {
+      var wy = (y / sz) * tau;
+      for (var x = 0; x < sz; x++) {
+        var wx = (x / sz) * tau;
+        // Seamless toroidal multi-octave mottled soil variation
+        var n1 = Math.sin(wx * 2 + 0.4) * Math.cos(wy * 2 - 0.7) + Math.sin((wx + wy) * 3) * 0.5;
+        var n2 = Math.cos(wx * 5 - wy * 3 + 1.1) * 0.55 + Math.sin(wx * 4 + wy * 6 - 0.8) * 0.45;
+        var grain = (hash2(x, y, isForestSoil ? 3109 : 2917) - 0.5) * 16;
+        var delta = n1 * 7.5 + n2 * 5.0 + grain;
+        var idx = (y * sz + x) * 4;
+        d[idx] = Math.max(0, Math.min(255, Math.round(baseR + delta)));
+        d[idx + 1] = Math.max(0, Math.min(255, Math.round(baseG + delta * 0.84)));
+        d[idx + 2] = Math.max(0, Math.min(255, Math.round(baseB + delta * 0.64)));
+        d[idx + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // Scattered fine grit pebbles & (for forest soil) subtle fallen leaf / needle flecks with wrap-around
+    var speckCount = isForestSoil ? 190 : 150;
+    for (var i = 0; i < speckCount; i++) {
+      var sx = hash2(i, 11, isForestSoil ? 4111 : 4001) * sz;
+      var sy = hash2(i, 23, isForestSoil ? 4127 : 4019) * sz;
+      var r = 0.8 + hash2(i, 37, 4057) * (isForestSoil ? 1.9 : 1.5);
+      var kind = hash2(i, 53, 4073);
+      if (isForestSoil && kind < 0.30) {
+        g.fillStyle = kind < 0.15 ? 'rgba(134, 92, 46, 0.34)' : 'rgba(84, 72, 36, 0.36)';
+      } else if (kind < 0.65) {
+        g.fillStyle = isForestSoil ? 'rgba(66, 48, 30, 0.36)' : 'rgba(98, 74, 46, 0.32)';
+      } else {
+        g.fillStyle = isForestSoil ? 'rgba(132, 108, 78, 0.24)' : 'rgba(170, 142, 102, 0.28)';
+      }
+      for (var oy = -1; oy <= 1; oy++) {
+        for (var ox = -1; ox <= 1; ox++) {
+          var px = sx + ox * sz, py = sy + oy * sz;
+          if (px < -4 || px > sz + 4 || py < -4 || py > sz + 4) continue;
+          g.beginPath();
+          g.ellipse(px, py, r * 1.25, r * 0.82, kind * Math.PI, 0, tau);
+          g.fill();
+        }
+      }
+    }
+    return cv;
+  }
+
   // Pre-tinted opaque dark-granite stone tile (eliminates alpha-stacking triangles in 3×3 stone plazas & intersections!)
   function getDarkCobbleTile() {
     if (shared.darkCobbleTile) return shared.darkCobbleTile;
@@ -2643,14 +2777,17 @@
     }
     if (ov & OV_ROAD_DIRT) {
       var dm8 = rawMask8(tx, ty, OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER);
-      var dirtSrc = shared.dirtTileCanvas || shared.tiles.sand;
+      var isFSoil = isForestDirtAt(tx, ty);
+      var dirtSrc = isFSoil ? (shared.forestDirtTileCanvas || shared.dirtTileCanvas) : shared.dirtTileCanvas;
       var oxD = sx - tx * s, oyD = sy - ty * s;
       var dirtPat = dirtSrc ? getCachedPattern(ctx, dirtSrc) : null;
       if (dirtPat && dirtPat.setTransform && typeof DOMMatrix !== 'undefined') {
         var scDt = (s * 1.65) / (dirtSrc.naturalWidth || dirtSrc.width || 160);
         dirtPat.setTransform(new DOMMatrix().translate(oxD, oyD).scale(scDt, scDt));
       }
-      strokeOrganicRoadTile(ctx, sx, sy, s, dm8, 0.88, dirtPat || '#cbb48a');
+      // Soft trampled grass-earth verge + compact authentic soil path (narrower in woodland!)
+      strokeOrganicRoadTile(ctx, sx, sy, s, dm8, isFSoil ? 0.78 : 0.84, isFSoil ? 'rgba(54, 46, 26, 0.40)' : 'rgba(84, 68, 42, 0.34)');
+      strokeOrganicRoadTile(ctx, sx, sy, s, dm8, isFSoil ? 0.66 : 0.74, dirtPat || (isFSoil ? '#685138' : '#8e704a'));
     }
     if (ov & OV_ROAD_STONE) {
       var sm8 = rawMask8(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
@@ -3049,6 +3186,7 @@
     if (rec.sheet === 'regional_b') return ha.regionalBImg || null;
     if (rec.sheet === 'regional_c') return ha.regionalCImg || null;
     if (rec.sheet === 'regional_d') return ha.regionalDImg || null;
+    if (rec.sheet === 'props') return ha.propsImg || null;
     if (rec.sheet && rec.sheet.indexOf('pack_') === 0) return ensureAtlasPackLoaded(rec.sheet);
     return ha.buildingsImg || null;
   }
@@ -3493,15 +3631,43 @@
       bctx.restore();
     }
 
-    // 5. Rivers, seamless 2-pass dark stone avenues, dirt roads, bridges & wooden piers
+    // 5. Rivers, seamless 2-pass packed-earth / forest-soil trails, dark stone avenues, bridges & wooden piers
     var stoneRoadTiles = [];
+    var dirtRoadTiles = [];
     for (var oi0 = 0; oi0 < ovTiles.length; oi0 += 5) {
       var oMask0 = ovTiles[oi0 + 4];
       if (oMask0 & OV_ROAD_STONE) {
         stoneRoadTiles.push(ovTiles[oi0], ovTiles[oi0 + 1], ovTiles[oi0 + 2], ovTiles[oi0 + 3]);
       }
-      var preOv = oMask0 & ~(OV_ROAD_STONE | OV_BRIDGE | OV_PIER);
+      if ((oMask0 & OV_ROAD_DIRT) && !(oMask0 & OV_ROAD_STONE)) {
+        dirtRoadTiles.push(ovTiles[oi0], ovTiles[oi0 + 1], ovTiles[oi0 + 2], ovTiles[oi0 + 3], isForestDirtAt(ovTiles[oi0], ovTiles[oi0 + 1]) ? 1 : 0);
+      }
+      var preOv = oMask0 & ~(OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
       if (preOv) drawTileOverlay(bctx, ovTiles[oi0], ovTiles[oi0 + 1], ovTiles[oi0 + 2], ovTiles[oi0 + 3], s, preOv);
+    }
+    if (dirtRoadTiles.length > 0) {
+      var plainDirtPat = shared.dirtTileCanvas ? getCachedPattern(bctx, shared.dirtTileCanvas) : null;
+      if (plainDirtPat && plainDirtPat.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scDp = (s * 1.65) / (shared.dirtTileCanvas.width || 160);
+        plainDirtPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scDp, scDp));
+      }
+      var forestDirtPat = shared.forestDirtTileCanvas ? getCachedPattern(bctx, shared.forestDirtTileCanvas) : plainDirtPat;
+      if (forestDirtPat && forestDirtPat !== plainDirtPat && forestDirtPat.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scDf = (s * 1.65) / (shared.forestDirtTileCanvas.width || 160);
+        forestDirtPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scDf, scDf));
+      }
+      // Pass 5-dirt-a: soft trampled grass-earth shoulder (blends seamlessly into meadow/forest!)
+      for (var dri1 = 0; dri1 < dirtRoadTiles.length; dri1 += 5) {
+        var dtx1 = dirtRoadTiles[dri1], dty1 = dirtRoadTiles[dri1 + 1], dsx1 = dirtRoadTiles[dri1 + 2], dsy1 = dirtRoadTiles[dri1 + 3], disF1 = dirtRoadTiles[dri1 + 4];
+        var dm1 = rawMask8(dtx1, dty1, OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER);
+        strokeOrganicRoadTile(bctx, dsx1, dsy1, s, dm1, disF1 ? 0.78 : 0.84, disF1 ? 'rgba(54, 46, 26, 0.40)' : 'rgba(84, 68, 42, 0.34)');
+      }
+      // Pass 5-dirt-b: unified opaque packed-earth / damp forest-humus core (ZERO overlap dark triangles!)
+      for (var dri2 = 0; dri2 < dirtRoadTiles.length; dri2 += 5) {
+        var dtx2 = dirtRoadTiles[dri2], dty2 = dirtRoadTiles[dri2 + 1], dsx2 = dirtRoadTiles[dri2 + 2], dsy2 = dirtRoadTiles[dri2 + 3], disF2 = dirtRoadTiles[dri2 + 4];
+        var dm2 = rawMask8(dtx2, dty2, OV_ROAD_DIRT | OV_ROAD_STONE | OV_BRIDGE | OV_PIER);
+        strokeOrganicRoadTile(bctx, dsx2, dsy2, s, dm2, disF2 ? 0.66 : 0.74, (disF2 ? forestDirtPat : plainDirtPat) || (disF2 ? '#685138' : '#8e704a'));
+      }
     }
     if (stoneRoadTiles.length > 0) {
       var darkRoadSrc = getDarkCobbleTile() || shared.tiles.cobble;
@@ -4624,6 +4790,7 @@
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_d.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_pack_wgh_extra.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_pack_wgh_landmarks.webp?v=' + VER).catch(function () { return null; }),
+      loadImage('/maps/wgh_island_atlas/atlas_props.webp?v=' + VER).catch(function () { return null; }),
     ].concat(insetDefs.map(function (d) { return loadImage(d.url).catch(function () { return null; }); }))
      .concat(tileNames.map(function (n) { return loadImage('/maps/tiles5m/' + n + '.webp?v=' + VER); })))
       .then(function (res) {
@@ -4652,6 +4819,7 @@
           shared.handAtlas.packs.pack_wgh_landmarks = res[11];
           shared.handAtlas.packLoading.pack_wgh_landmarks = true;
         }
+        shared.handAtlas.propsImg = res[12] || null;
         // Non-blocking background warm-up of the 4 outer major towns' exclusive roof packs (8 sheets, 128 roofs)
         [
           'pack_gull_tail_a', 'pack_gull_tail_b',
@@ -4660,7 +4828,7 @@
           'pack_north_cape_a', 'pack_north_cape_b',
         ].forEach(ensureAtlasPackLoaded);
         shared.townGroundInsets = insetDefs.map(function (d, idx) {
-          return { slug: d.slug, img: res[12 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
+          return { slug: d.slug, img: res[13 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
         });
         shared.wghGroundInset = shared.townGroundInsets[0] ? shared.townGroundInsets[0].img : null;
         if (manifest && manifest.tiles) {
@@ -4676,7 +4844,7 @@
           requestBasemapTile(1, 0, 0); requestBasemapTile(1, 1, 0);
           requestBasemapTile(1, 0, 1); requestBasemapTile(1, 1, 1);
         }
-        var baseIdx = 12 + insetDefs.length;
+        var baseIdx = 13 + insetDefs.length;
         for (var i = 0; i < tileNames.length; i++) shared.tiles[tileNames[i]] = res[baseIdx + i];
         shared.treeSprites = [
           shared.tiles.tree_oak,
@@ -4697,14 +4865,9 @@
           shared.tiles.boulder_3,
         ];
 
-        // Pre-build warm dirt road tile canvas for world-aligned seamless road stroke patterns
-        var dirtCv = document.createElement('canvas');
-        dirtCv.width = 160; dirtCv.height = 160;
-        var dctx = dirtCv.getContext('2d');
-        dctx.drawImage(shared.tiles.sand, 0, 0, 160, 160);
-        dctx.fillStyle = 'rgba(138, 108, 72, 0.24)';
-        dctx.fillRect(0, 0, 160, 160);
-        shared.dirtTileCanvas = dirtCv;
+        // Pre-build authentic seamless packed-earth & damp forest-soil road canvases (never reuse white beach sand!)
+        shared.dirtTileCanvas = buildProceduralDirtTile(false);
+        shared.forestDirtTileCanvas = buildProceduralDirtTile(true);
 
         var off = document.createElement('canvas');
         off.width = shared.lutSize;
@@ -6062,7 +6225,10 @@
       else if (t.ov & OV_FENCE) { r = 134; g = 96; b = 54; }
       else if (t.ov & OV_RIVER) { r = 118; g = 192; b = 208; }
       else if (t.ov & OV_ROAD_STONE) { r = 194; g = 176; b = 144; }
-      else if (t.ov & OV_ROAD_DIRT) { r = 204; g = 181; b = 134; }
+      else if (t.ov & OV_ROAD_DIRT) {
+        var isFov = sampleLutBiomeWeights(tx, ty).forestW >= 0.26;
+        r = isFov ? 108 : 142; g = isFov ? 84 : 112; b = isFov ? 58 : 74;
+      }
       else if (t.g === G_SEA) { r = 97; g = 158; b = 172; }
       else if (t.g === G_SHALLOW) {
         var bwS = sampleLutBiomeWeights(tx, ty);
@@ -6513,7 +6679,7 @@
             var underG = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
             if (walkDistMG >= 25 || underG.g === G_FOREST || liveState.targetX !== null) {
               var terrNameG = (underG.ov & OV_ROAD_STONE) ? '石板街'
-                : (underG.ov & OV_ROAD_DIRT) ? '驛道土路'
+                : (underG.ov & OV_ROAD_DIRT) ? (isForestDirtAt(Math.floor(liveState.x), Math.floor(liveState.y)) ? '林間泥徑' : '夯土泥道')
                 : (underG.ov & OV_PIER) ? '木棧碼頭'
                 : underG.g === G_FOREST ? '深林樹海'
                 : underG.g === G_MOUNTAIN ? '峻嶺山脈'
@@ -6662,7 +6828,7 @@
         var maskWater = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
         var maskDeep = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
         var hasSand = false, hasFarm = false, hasWater = false, hasDeep = false;
-        var townCobble = [], townRoads = [], townDirtPaths = [], townCanals = [], townWalls = [], townFences = [], townPiers = [], townBridges = [], townRoofs = [];
+        var townCobble = [], townRoads = [], townDirtPaths = [], townForestDirtPaths = [], townCanals = [], townWalls = [], townFences = [], townPiers = [], townBridges = [], townRoofs = [];
 
         for (var my = 0; my < mh; my++) {
           var tyM = Math.min(shared.worldTiles - 1, bty0 + my * stride);
@@ -6678,7 +6844,10 @@
               else if (tM.g === G_SEA) { maskWater[piM] = 255; maskDeep[piM] = 255; hasWater = true; hasDeep = true; }
             }
             if (tM.g === G_COBBLE && !(tM.ov & OV_RIVER)) townCobble.push(txM, tyM);
-            if (tM.ov & OV_ROAD_DIRT) townDirtPaths.push(txM, tyM);
+            if (tM.ov & OV_ROAD_DIRT) {
+              if (isForestDirtAt(txM, tyM)) townForestDirtPaths.push(txM, tyM);
+              else townDirtPaths.push(txM, tyM);
+            }
             if (tM.ov & OV_ROAD_STONE) townRoads.push(txM, tyM);
             if (tM.ov & OV_RIVER) townCanals.push(txM, tyM);
             if (tM.ov & OV_WALL) townWalls.push(txM, tyM);
@@ -6934,13 +7103,24 @@
           ctx.restore();
         }
         if (townDirtPaths.length > 0) {
-          var dirtSrcM = shared.dirtTileCanvas || shared.tiles.sand;
+          var dirtSrcM = shared.dirtTileCanvas;
           var dirtPatM = dirtSrcM ? getCachedPattern(ctx, dirtSrcM) : null;
           if (dirtPatM && dirtPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scDm = (s * 1.65) / (dirtSrcM.naturalWidth || dirtSrcM.width || 160);
             dirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scDm, scDm));
           }
-          strokeConnectedNetwork(townDirtPaths, 0.94, dirtPatM || 'rgba(202, 180, 138, 0.88)', 0.92);
+          strokeConnectedNetwork(townDirtPaths, 0.86, 'rgba(72, 58, 36, 0.36)', 0.90);
+          strokeConnectedNetwork(townDirtPaths, 0.76, dirtPatM || 'rgba(136, 106, 70, 0.94)', 0.96);
+        }
+        if (townForestDirtPaths.length > 0) {
+          var fDirtSrcM = shared.forestDirtTileCanvas || shared.dirtTileCanvas;
+          var fDirtPatM = fDirtSrcM ? getCachedPattern(ctx, fDirtSrcM) : null;
+          if (fDirtPatM && fDirtPatM.setTransform && typeof DOMMatrix !== 'undefined') {
+            var scFdm = (s * 1.65) / (fDirtSrcM.naturalWidth || fDirtSrcM.width || 160);
+            fDirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scFdm, scFdm));
+          }
+          strokeConnectedNetwork(townForestDirtPaths, 0.80, 'rgba(50, 42, 24, 0.42)', 0.90);
+          strokeConnectedNetwork(townForestDirtPaths, 0.68, fDirtPatM || 'rgba(104, 81, 56, 0.96)', 0.96);
         }
         if (townRoads.length > 0) {
           var darkCobMid = getDarkCobbleTile() || shared.tiles.cobble;
@@ -7811,7 +7991,7 @@
           var under = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
           if (walkDistM >= 25 || under.g === G_FOREST || liveState.targetX !== null) {
             var terrName = (under.ov & OV_ROAD_STONE) ? '石板街'
-              : (under.ov & OV_ROAD_DIRT) ? '驛道土路'
+              : (under.ov & OV_ROAD_DIRT) ? (isForestDirtAt(Math.floor(liveState.x), Math.floor(liveState.y)) ? '林間泥徑' : '夯土泥道')
               : (under.ov & OV_PIER) ? '木棧碼頭'
               : under.g === G_FOREST ? '深林樹海'
               : under.g === G_MOUNTAIN ? '峻嶺山脈'
