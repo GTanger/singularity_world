@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r55';
+  var VER = '20261130r56';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -59,6 +59,8 @@
       buildingsImg: null,
       regionalAImg: null,
       regionalBImg: null,
+      regionalCImg: null,
+      regionalDImg: null,
       propsImg: null,
       meta: null,
     },
@@ -592,14 +594,21 @@
       }
     });
 
-    // Collect all real placed residential houses with neighborhood anti-repetition sprite selection across 16 coastal/town roof archetypes!
+    // Collect all real placed residential houses with neighborhood anti-repetition sprite selection across 36 distinct hand-inked roof artworks!
     var WGH_RES_POOL_RED = [
       'wgh_villa_warm', 'wgh_courtyard_house', 'strait_guild_inn', 'house_terra_a',
       'house_terra_b', 'house_wood_a', 'house_wood_b', 'coast_fish_shed',
+      'wgh_terrace_duplex', 'wgh_dormer_cottage', 'wgh_arch_courtyard', 'wgh_octagonal_bay',
+      'wgh_cedar_gable', 'wgh_t_shape_cottage', 'wgh_balcony_house', 'wgh_split_level_red',
+      'wgh_striped_awning_shop', 'wgh_cream_plaster_flat', 'town_hip_amber', 'town_garden_patio',
+      'town_mansard_ochre', 'town_twin_red_step', 'town_terracotta_lean', 'town_ochre_twin_chimney',
     ];
     var WGH_RES_POOL_SLATE = [
       'wgh_sailmaker', 'wgh_narrow_row', 'strait_teal_manor', 'house_slate_a',
       'house_slate_b', 'coast_blue_tile', 'coast_net_house', 'coast_stilt_hut',
+      'wgh_verdigris_manor', 'wgh_blue_dormer_row', 'wgh_slate_l_wing', 'wgh_skylight_atelier',
+      'wgh_mossy_slate_gable', 'wgh_twin_gable_timber', 'town_stone_slab_cottage', 'town_blue_cross_gable',
+      'town_teal_l_house', 'town_slate_courtyard', 'town_copper_cupola', 'town_blue_veranda',
     ];
     var houseSprites = new Map();
     var houses = [];
@@ -855,7 +864,12 @@
     b.placeDecor(-9.2, 5.6, 'boat_drydock', 1.40, 0.14);
     b.placeDecor(8.4, 6.2, 'harbor_crane_crates', 1.35, -0.10);
     b.placeDecor(-1.0, -0.6, 'well_plaza_fountain', 1.15, 0);
-    var gtpPool = ['coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'coast_fish_shed', 'house_wood_a', 'house_slate_a'];
+    var gtpPool = [
+      'coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'coast_fish_shed',
+      'house_wood_a', 'house_slate_a', 'wgh_mossy_slate_gable', 'wgh_twin_gable_timber',
+      'wgh_blue_dormer_row', 'wgh_slate_l_wing', 'town_teal_l_house', 'town_blue_veranda',
+      'wgh_cedar_gable', 'wgh_striped_awning_shop',
+    ];
     b.placeHouses(-13, 13, -9, 5, Math.max(1, town.roof_count || 60), gtpPool, null, function (dx, dy) {
       var wallY = -10 + Math.round((dx * dx) / 26);
       return dy > wallY + 1 && dy <= 4 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
@@ -911,7 +925,12 @@
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.45, 0.05);
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.35, -0.08);
     b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.35, 1.48);
-    var wsfPool = ['strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'wgh_sailmaker', 'wgh_narrow_row', 'house_slate_a', 'house_terra_b'];
+    var wsfPool = [
+      'strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'wgh_sailmaker',
+      'wgh_narrow_row', 'house_slate_a', 'house_terra_b', 'wgh_verdigris_manor',
+      'wgh_skylight_atelier', 'wgh_terrace_duplex', 'wgh_balcony_house', 'town_mansard_ochre',
+      'town_slate_courtyard', 'town_copper_cupola', 'town_ochre_twin_chimney',
+    ];
     b.placeHouses(-7, 9, -11, 11, Math.max(1, town.roof_count || 30), wsfPool, null, function (dx, dy) {
       return dx >= -5 && !(dx >= -2 && dx <= 1 && Math.abs(dy) <= 1);
     });
@@ -961,7 +980,11 @@
     b.shopCoords.set('moss_well_ln', [cx + 4.5, cy + 4.5]);
     b.placeDecor(-0.4, -1.2, 'campfire_wagon_yard', 1.65, 0.08);
     b.placeDecor(2.4, 7.2, 'market_tea_pavilion', 1.35, 0);
-    var gpPool = ['pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut', 'house_wood_a', 'house_wood_b'];
+    var gpPool = [
+      'pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut',
+      'house_wood_a', 'house_wood_b', 'rural_bark_cabin', 'rural_moss_gable',
+      'rural_stone_barn', 'wgh_cedar_gable', 'wgh_twin_gable_timber', 'town_copper_cupola',
+    ];
     b.placeHouses(-10, 10, -9, 9, Math.max(1, town.roof_count || 27), gpPool, null, function (dx, dy) {
       return Math.hypot(dx, dy) >= 2.8 && Math.hypot(dx / 10.5, dy / 9.5) <= 0.96;
     });
@@ -1009,7 +1032,11 @@
     b.placeDecor(7.4, -5.8, 'north_watch_tower', 1.65, 0);
     b.placeDecor(-3.8, -5.6, 'boat_drydock', 1.30, 0.12);
     b.placeDecor(3.6, -5.4, 'fish_rack_yard', 1.25, -0.06);
-    var ncbPool = ['north_basalt_croft', 'north_turf_hut', 'north_driftwood_hall', 'keep_barracks', 'house_slate_b'];
+    var ncbPool = [
+      'north_basalt_croft', 'north_turf_hut', 'north_driftwood_hall', 'keep_barracks',
+      'house_slate_b', 'town_stone_slab_cottage', 'wgh_mossy_slate_gable', 'town_blue_cross_gable',
+      'wgh_slate_l_wing', 'town_slate_courtyard',
+    ];
     b.placeHouses(-9, 9, -4, 8, Math.max(1, town.roof_count || 22), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
       return Math.hypot(dx / 9.5, (dy - 1.5) / 7.5) <= 0.98 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
     });
@@ -1048,7 +1075,7 @@
       }
     }
 
-    var pool = ['farm_thatch_a', 'farm_thatch_b', 'farm_timber_barn', 'house_wood_a'];
+    var pool = ['farm_thatch_a', 'farm_thatch_b', 'farm_timber_barn', 'house_wood_a', 'rural_thatch_dormer', 'rural_stone_barn', 'town_hip_amber', 'town_terracotta_lean'];
     // Exact 1-to-1 residential roof count (ZERO unenterable background houses!)
     var maxH = Math.max(1, town.roof_count || 1);
     var hasWorkshop = (town.roof_count || 0) >= 8;
@@ -2734,6 +2761,8 @@
     if (!ha || !rec) return null;
     if (rec.sheet === 'regional_a') return ha.regionalAImg || ha.buildingsImg;
     if (rec.sheet === 'regional_b') return ha.regionalBImg || ha.buildingsImg;
+    if (rec.sheet === 'regional_c') return ha.regionalCImg || ha.buildingsImg;
+    if (rec.sheet === 'regional_d') return ha.regionalDImg || ha.buildingsImg;
     return ha.buildingsImg;
   }
 
@@ -2756,6 +2785,18 @@
     wgh_courtyard_house: 1,
     coast_net_house: 1,
     coast_stilt_hut: 1,
+    wgh_arch_courtyard: 1,
+    wgh_slate_l_wing: 1,
+    wgh_cedar_gable: 1,
+    wgh_balcony_house: 1,
+    wgh_striped_awning_shop: 1,
+    wgh_cream_plaster_flat: 1,
+    town_garden_patio: 1,
+    town_teal_l_house: 1,
+    town_slate_courtyard: 1,
+    town_blue_veranda: 1,
+    town_terracotta_lean: 1,
+    rural_moss_gable: 1,
   };
 
   function computeBuildingGeom(tx, ty, bld, sx, sy, drawSz, doorSide) {
@@ -4142,6 +4183,8 @@
       fetch('/maps/wgh_island_atlas/atlas_meta.json?v=' + VER).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_a.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_b.webp?v=' + VER).catch(function () { return null; }),
+      loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_c.webp?v=' + VER).catch(function () { return null; }),
+      loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_d.webp?v=' + VER).catch(function () { return null; }),
     ].concat(insetDefs.map(function (d) { return loadImage(d.url).catch(function () { return null; }); }))
      .concat(tileNames.map(function (n) { return loadImage('/maps/tiles5m/' + n + '.webp?v=' + VER); })))
       .then(function (res) {
@@ -4160,8 +4203,10 @@
         shared.handAtlas.meta = res[5] || null;
         shared.handAtlas.regionalAImg = res[6] || null;
         shared.handAtlas.regionalBImg = res[7] || null;
+        shared.handAtlas.regionalCImg = res[8] || null;
+        shared.handAtlas.regionalDImg = res[9] || null;
         shared.townGroundInsets = insetDefs.map(function (d, idx) {
-          return { slug: d.slug, img: res[8 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
+          return { slug: d.slug, img: res[10 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
         });
         shared.wghGroundInset = shared.townGroundInsets[0] ? shared.townGroundInsets[0].img : null;
         if (manifest && manifest.tiles) {
@@ -4177,7 +4222,7 @@
           requestBasemapTile(1, 0, 0); requestBasemapTile(1, 1, 0);
           requestBasemapTile(1, 0, 1); requestBasemapTile(1, 1, 1);
         }
-        var baseIdx = 8 + insetDefs.length;
+        var baseIdx = 10 + insetDefs.length;
         for (var i = 0; i < tileNames.length; i++) shared.tiles[tileNames[i]] = res[baseIdx + i];
         shared.treeSprites = [
           shared.tiles.tree_oak,

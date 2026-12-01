@@ -446,5 +446,229 @@
     "y": 1257,
     "w": 277,
     "h": 198
+  },
+  "wgh_terrace_duplex": {
+    "sheet": "regional_c",
+    "x": 44.0,
+    "y": 53.0,
+    "w": 332.0,
+    "h": 304.0
+  },
+  "wgh_dormer_cottage": {
+    "sheet": "regional_c",
+    "x": 430.0,
+    "y": 85.0,
+    "w": 316.0,
+    "h": 237.0
+  },
+  "wgh_arch_courtyard": {
+    "sheet": "regional_c",
+    "x": 818.0,
+    "y": 78.0,
+    "w": 298.0,
+    "h": 241.0
+  },
+  "wgh_octagonal_bay": {
+    "sheet": "regional_c",
+    "x": 1186.0,
+    "y": 76.0,
+    "w": 310.0,
+    "h": 279.0
+  },
+  "wgh_verdigris_manor": {
+    "sheet": "regional_c",
+    "x": 39.0,
+    "y": 453.0,
+    "w": 344.0,
+    "h": 243.0
+  },
+  "wgh_blue_dormer_row": {
+    "sheet": "regional_c",
+    "x": 419.0,
+    "y": 453.0,
+    "w": 338.0,
+    "h": 241.0
+  },
+  "wgh_slate_l_wing": {
+    "sheet": "regional_c",
+    "x": 796.0,
+    "y": 440.0,
+    "w": 345.0,
+    "h": 273.0
+  },
+  "wgh_skylight_atelier": {
+    "sheet": "regional_c",
+    "x": 1177.0,
+    "y": 438.0,
+    "w": 329.0,
+    "h": 272.0
+  },
+  "wgh_cedar_gable": {
+    "sheet": "regional_c",
+    "x": 38.0,
+    "y": 817.0,
+    "w": 351.0,
+    "h": 303.0
+  },
+  "wgh_t_shape_cottage": {
+    "sheet": "regional_c",
+    "x": 447.0,
+    "y": 818.0,
+    "w": 301.0,
+    "h": 284.0
+  },
+  "wgh_balcony_house": {
+    "sheet": "regional_c",
+    "x": 797.0,
+    "y": 824.0,
+    "w": 345.0,
+    "h": 275.0
+  },
+  "wgh_split_level_red": {
+    "sheet": "regional_c",
+    "x": 1199.0,
+    "y": 800.0,
+    "w": 291.0,
+    "h": 314.0
+  },
+  "wgh_striped_awning_shop": {
+    "sheet": "regional_c",
+    "x": 46.0,
+    "y": 1213.0,
+    "w": 337.0,
+    "h": 270.0
+  },
+  "wgh_mossy_slate_gable": {
+    "sheet": "regional_c",
+    "x": 437.0,
+    "y": 1222.0,
+    "w": 311.0,
+    "h": 244.0
+  },
+  "wgh_cream_plaster_flat": {
+    "sheet": "regional_c",
+    "x": 810.0,
+    "y": 1215.0,
+    "w": 320.0,
+    "h": 260.0
+  },
+  "wgh_twin_gable_timber": {
+    "sheet": "regional_c",
+    "x": 1189.0,
+    "y": 1211.0,
+    "w": 308.0,
+    "h": 271.0
+  },
+  "town_hip_amber": {
+    "sheet": "regional_d",
+    "x": 47.0,
+    "y": 83.0,
+    "w": 302.0,
+    "h": 224.0
+  },
+  "town_garden_patio": {
+    "sheet": "regional_d",
+    "x": 419.0,
+    "y": 72.0,
+    "w": 320.0,
+    "h": 251.0
+  },
+  "town_mansard_ochre": {
+    "sheet": "regional_d",
+    "x": 802.0,
+    "y": 71.0,
+    "w": 315.0,
+    "h": 254.0
+  },
+  "town_twin_red_step": {
+    "sheet": "regional_d",
+    "x": 1187.0,
+    "y": 71.0,
+    "w": 308.0,
+    "h": 254.0
+  },
+  "town_stone_slab_cottage": {
+    "sheet": "regional_d",
+    "x": 41.0,
+    "y": 449.0,
+    "w": 313.0,
+    "h": 254.0
+  },
+  "town_blue_cross_gable": {
+    "sheet": "regional_d",
+    "x": 419.0,
+    "y": 438.0,
+    "w": 313.0,
+    "h": 265.0
+  },
+  "town_teal_l_house": {
+    "sheet": "regional_d",
+    "x": 797.0,
+    "y": 449.0,
+    "w": 320.0,
+    "h": 265.0
+  },
+  "town_slate_courtyard": {
+    "sheet": "regional_d",
+    "x": 1187.0,
+    "y": 444.0,
+    "w": 308.0,
+    "h": 268.0
+  },
+  "rural_bark_cabin": {
+    "sheet": "regional_d",
+    "x": 41.0,
+    "y": 833.0,
+    "w": 308.0,
+    "h": 260.0
+  },
+  "rural_moss_gable": {
+    "sheet": "regional_d",
+    "x": 414.0,
+    "y": 821.0,
+    "w": 325.0,
+    "h": 278.0
+  },
+  "rural_thatch_dormer": {
+    "sheet": "regional_d",
+    "x": 804.0,
+    "y": 849.0,
+    "w": 307.0,
+    "h": 226.0
+  },
+  "rural_stone_barn": {
+    "sheet": "regional_d",
+    "x": 1181.0,
+    "y": 833.0,
+    "w": 320.0,
+    "h": 254.0
+  },
+  "town_copper_cupola": {
+    "sheet": "regional_d",
+    "x": 47.0,
+    "y": 1216.0,
+    "w": 290.0,
+    "h": 255.0
+  },
+  "town_terracotta_lean": {
+    "sheet": "regional_d",
+    "x": 414.0,
+    "y": 1204.0,
+    "w": 324.0,
+    "h": 285.0
+  },
+  "town_blue_veranda": {
+    "sheet": "regional_d",
+    "x": 809.0,
+    "y": 1216.0,
+    "w": 302.0,
+    "h": 269.0
+  },
+  "town_ochre_twin_chimney": {
+    "sheet": "regional_d",
+    "x": 1180.0,
+    "y": 1241.0,
+    "w": 326.0,
+    "h": 206.0
   }
 }
