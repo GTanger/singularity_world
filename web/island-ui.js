@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261130r67';
+    var ver = window.__OI_ASSET_VER || '20261130r68';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,

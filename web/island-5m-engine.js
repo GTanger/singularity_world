@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r67';
+  var VER = '20261130r68';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -427,16 +427,18 @@
       tmap.set(k, cur);
     }
 
-    // 1. Walled city interior [-14..+10, -15..+16] on coastal sand (east harbor bay is carved C-infinity smoothly inside sampleLutBiomeWeights -> ZERO rectangular cutoff lines!)
+    // 1. Walled harbor city interior [-14..+14, -15..+16] paved in light harbor flagstone (G_COBBLE — zero loose beach sand inside city walls!)
+    //    and clean harbor sea basin along eastern seawall edge (dx = +15..+16, G_SHALLOW) so stone quay meets open turquoise sea crisply!
     for (var dy = -15; dy <= 16; dy++) {
-      for (var dx = -14; dx <= 10; dx++) {
-        setRec(cx + dx, cy + dy, { g: G_SAND });
+      for (var dx = -14; dx <= 14; dx++) {
+        setRec(cx + dx, cy + dy, { g: G_COBBLE });
       }
+      setRec(cx + 15, cy + dy, { g: G_SHALLOW });
+      setRec(cx + 16, cy + dy, { g: G_SHALLOW });
     }
 
-    // 2. Zeon River flowing continuously West -> East: smooth funnel from outer river into 2-tile city canal & out to harbor sea (clears stray 6-tile outer river bulge right outside west wall!)
-    for (var rx = -28; rx <= 14; rx++) {
-      var rOff = Math.round(Math.sin(rx * 0.14) * 0.5);
+    // 2. Zeon River flowing continuously West -> East: smooth funnel from outer river into straight stone-banked 2-tile city canal & straight out to harbor sea at dx >= 15
+    for (var rx = -28; rx <= 15; rx++) {
       if (rx < -14) {
         // Claim bank margin dy=2..9 inside blueprint so outer 6-tile river cannot form a boxy bulge at the west wall
         for (var ryClr = 2; ryClr <= 9; ryClr++) setRec(cx + rx, cy + ryClr, { g: G_GRASS });
@@ -447,27 +449,30 @@
           setRec(cx + rx, cy + ryf, { g: G_GRASS, ov: OV_RIVER });
         }
       } else {
-        setRec(cx + rx, cy + 5 + rOff, { g: rx >= 12 ? G_SHALLOW : G_SAND, ov: rx >= 12 ? 0 : OV_RIVER });
-        setRec(cx + rx, cy + 6 + rOff, { g: rx >= 12 ? G_SHALLOW : G_SAND, ov: rx >= 12 ? 0 : OV_RIVER });
+        setRec(cx + rx, cy + 5, { g: rx >= 15 ? G_SHALLOW : G_COBBLE, ov: rx >= 15 ? 0 : OV_RIVER });
+        setRec(cx + rx, cy + 6, { g: rx >= 15 ? G_SHALLOW : G_COBBLE, ov: rx >= 15 ? 0 : OV_RIVER });
       }
     }
 
-    // 3. Continuous Stone Avenues (100% aligned to WGH_NODE_OFFSETS & real South Gate highway HW[0] at [0, +16] — ZERO floating dead-end stubs!)
+    // 3. Continuous Dark-Stone Avenues (100% aligned to WGH_NODE_OFFSETS & real South Gate highway HW[0] at [0, +16] — ZERO floating dead-end stubs!)
     // Main North-South Spine inside city walls & gate thresholds (dx = 0: north_gate -15 -> plaza 0 -> bridge +5 -> south_gate +16)
     for (var sy = -15; sy <= 16; sy++) {
       setRec(cx, cy + sy, { ov: OV_ROAD_STONE });
     }
-    // Main East-West Avenue inside city walls & west gate threshold (dy = 0: West Gate -14 -> citadel -5 -> plaza 0 -> waterfront +10)
-    for (var sx = -14; sx <= 10; sx++) {
+    // Main East-West Avenue inside city walls all the way to the eastern stone seawall pierhead (dy = 0: West Gate -14 -> citadel -5 -> plaza 0 -> dock +11 -> seawall +14)
+    for (var sx = -14; sx <= 14; sx++) {
       setRec(cx + sx, cy, { ov: OV_ROAD_STONE });
     }
-    // Eastern Waterfront Promenade (dx = 10, dy = -13..+15) & Inner Ring Avenues (dx = -5, dx = +5, dy = -10, dy = -5, dy = +9, dy = +13)
+    // Eastern Waterfront Promenade (dx = 10, dy = -13..+15 crossing Zeon River at stone harbor bridge)
     for (var wy = -13; wy <= 15; wy++) setRec(cx + 10, cy + wy, { g: G_COBBLE, ov: OV_ROAD_STONE });
+    // South Pier Stone Quay Approach (dy = 10, dx = 10..14 straight to south seawall pierhead)
+    for (var spx = 10; spx <= 14; spx++) setRec(cx + spx, cy + 10, { g: G_COBBLE, ov: OV_ROAD_STONE });
+    // Inner Ring Avenues (dx = -5, dx = +5, dy = -10, dy = -5, dy = +9, dy = +13)
     for (var wy2 = -10; wy2 <= 13; wy2++) {
       setRec(cx - 5, cy + wy2, { ov: OV_ROAD_STONE });
       setRec(cx + 5, cy + wy2, { ov: OV_ROAD_STONE });
     }
-    for (var wx2 = -9; wx2 <= 8; wx2++) {
+    for (var wx2 = -9; wx2 <= 10; wx2++) {
       setRec(cx + wx2, cy - 10, { ov: OV_ROAD_STONE });
       setRec(cx + wx2, cy - 5, { ov: OV_ROAD_STONE });
       setRec(cx + wx2, cy + 13, { ov: OV_ROAD_STONE });
@@ -485,27 +490,24 @@
       }
     }
 
-    // 4. Continuous Eastern Wooden Harbor Piers jutting EAST into the harbor sea!
-    // North Pier (dock [11,0] -> north_lighthouse [17,0])
-    for (var px1 = 11; px1 <= 18; px1++) setRec(cx + px1, cy, { ov: OV_PIER });
-    for (var py1 = -2; py1 <= 2; py1++) setRec(cx + 18, cy + py1, { ov: OV_PIER });
-    // Waterfront pier connector south to linjin_bridge [11,5] & south_dock [11,10]
-    for (var py2 = 0; py2 <= 10; py2++) setRec(cx + 11, cy + py2, { ov: OV_PIER });
-    // South Pier jutting east at dy = 10 solidly into open turquoise bay water
-    for (var px2 = 11; px2 <= 20; px2++) setRec(cx + px2, cy + 10, { ov: OV_PIER });
-    for (var py3 = 8; py3 <= 12; py3++) setRec(cx + 20, cy + py3, { ov: OV_PIER });
+    // 4. Continuous Eastern Wooden Harbor Piers jutting EAST off the stone seawall (dx >= 15 strictly over open harbor water!)
+    // North Pier (seawall dx=14 -> pier dx=15..20, north_lighthouse at [17,0])
+    for (var px1 = 15; px1 <= 20; px1++) setRec(cx + px1, cy, { ov: OV_PIER });
+    for (var py1 = -2; py1 <= 2; py1++) setRec(cx + 20, cy + py1, { ov: OV_PIER });
+    // South Pier (seawall dx=14 -> pier dx=15..21 at dy=10 solidly over open turquoise bay water)
+    for (var px2 = 15; px2 <= 21; px2++) setRec(cx + px2, cy + 10, { ov: OV_PIER });
+    for (var py3 = 8; py3 <= 12; py3++) setRec(cx + 21, cy + py3, { ov: OV_PIER });
 
-    // 5. Continuous Stone City Walls around WGH (North -15, South +16, West -14, East sea-wall +9)
+    // 5. Continuous Sea-Reaching Stone City Walls enclosing the ENTIRE Harbor (North -15 extends to dx=+17 & South +16 extends to dx=+18 straight into open sea; old inland dx=+9 wall removed!)
     // Only leave the 1-tile road opening (wx === 0 / wly === 0) and 2-tile Zeon River opening (wly === 5 || wly === 6) so walls run SOLIDLY into gatehouse/watergate flanks with 0.00px gap!
-    for (var wx = -14; wx <= 9; wx++) {
+    for (var wx = -14; wx <= 18; wx++) {
       if (wx !== 0) {
-        setRec(cx + wx, cy - 15, { ov: OV_WALL });
+        if (wx <= 17) setRec(cx + wx, cy - 15, { ov: OV_WALL });
         setRec(cx + wx, cy + 16, { ov: OV_WALL });
       }
     }
     for (var wly = -15; wly <= 16; wly++) {
       if (wly !== 0 && wly !== 5 && wly !== 6) setRec(cx - 14, cy + wly, { ov: OV_WALL });
-      if (Math.abs(wly) > 1 && Math.abs(wly - 5) > 1 && Math.abs(wly - 10) > 1) setRec(cx + 9, cy + wly, { ov: OV_WALL });
     }
 
     // 6. Auto-add Stone Bridges wherever a road crosses Zeon River!
@@ -538,10 +540,10 @@
       { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_watergate_wheel', tx: cx - 12.66, ty: cy + 6.0, sizeTiles: 3.29, rot: 0, padX: 1.75, padY: 1.95, noOvalShadow: true },
-      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.45, ty: cy - 3.6, sizeTiles: 2.35, rot: 0, padX: 1.35, padY: 0.90 },
-      { key: 'harbor_crane_crates', tx: cx + 13.45, ty: cy - 0.80, sizeTiles: 1.32, rot: 0.72, padX: 0.85, padY: 0.85 },
-      { key: 'harbor_crane_crates', tx: cx + 13.45, ty: cy + 9.20, sizeTiles: 1.30, rot: 0.78, padX: 0.85, padY: 0.85 },
-      { key: 'boat_drydock', tx: cx + 12.6, ty: cy + 12.2, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
+      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.60, ty: cy - 3.6, sizeTiles: 2.35, rot: 0, padX: 1.35, padY: 0.90 },
+      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 1.15, sizeTiles: 1.32, rot: 0.72, padX: 0.85, padY: 0.85 },
+      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.85, sizeTiles: 1.30, rot: 0.78, padX: 0.85, padY: 0.85 },
+      { key: 'boat_drydock', tx: cx + 12.80, ty: cy + 12.6, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
     ];
 
     // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses, ZERO buried houses under landmarks!)
@@ -878,38 +880,38 @@
     var b = createRegionalBlueprintCtx(town, 16, 14);
     var cx = b.cx, cy = b.cy;
     var lm = town.landmarks || ['鷗尾漁港鐵匠鋪', '苦艾草藥堂', '鷗尾漁港木桶酒館', '鷗尾漁港車馬站'];
-    for (var dy = -12; dy <= 13; dy++) {
-      for (var dx = -15; dx <= 15; dx++) {
+    // 2. 鷗尾漁港 — 南向全石板海港城（北弧牆＋東西雙翼石牆一路向南延伸入海、牆內全鋪淺色港城石板＋南岸連續石堤直出三座木漁棧）
+    for (var dy = -12; dy <= 14; dy++) {
+      for (var dx = -14; dx <= 14; dx++) {
         var wallY = -10 + Math.round((dx * dx) / 26);
         if (dy < wallY) continue;
-        if (dy > 9) {
-          var gCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
-          if (gCls === LUT_SHALLOW_SEA || gCls === LUT_DEEP_SEA) continue;
-        }
-        var beachLine = 1 + Math.round(Math.cos(dx * 0.14) * 1.6);
-        b.setRec(cx + dx, cy + dy, { g: dy >= beachLine ? G_SAND : G_GRASS });
+        b.setRec(cx + dx, cy + dy, { g: G_COBBLE });
       }
+    }
+    for (var sdx = -14; sdx <= 14; sdx++) {
+      b.setRec(cx + sdx, cy + 15, { g: G_SHALLOW });
+      b.setRec(cx + sdx, cy + 16, { g: G_SHALLOW });
     }
     for (var wx = -14; wx <= 14; wx++) {
       var wy = -10 + Math.round((wx * wx) / 26);
       if (Math.abs(wx) > 1) {
         b.setRec(cx + wx, cy + wy, { ov: OV_WALL });
         if (Math.abs(wx) === 14) {
-          for (var sideY = wy; sideY <= 4; sideY++) b.setRec(cx + wx, cy + sideY, { ov: OV_WALL });
+          for (var sideY = wy; sideY <= 16; sideY++) b.setRec(cx + wx, cy + sideY, { ov: OV_WALL });
         }
       }
     }
     b.carvePath([[-12, 4], [-7, 3], [0, 3], [7, 3], [12, 4]], OV_ROAD_STONE);
     b.carvePath([[-10, -2], [-5, -3], [0, -3], [6, -3], [11, -1]], OV_ROAD_STONE);
-    b.carvePath([[-7, -6], [-2, -7], [3, -7], [8, -5]], OV_ROAD_DIRT);
-    b.carvePath([[0, -10], [0, -3], [0, 3]], OV_ROAD_STONE);
-    b.carvePath([[-6, -6], [-6, 3]], OV_ROAD_STONE);
-    b.carvePath([[6, -5], [6, 3]], OV_ROAD_STONE);
+    b.carvePath([[-7, -6], [-2, -7], [3, -7], [8, -5]], OV_ROAD_STONE);
+    b.carvePath([[0, -10], [0, -3], [0, 14]], OV_ROAD_STONE);
+    b.carvePath([[-6, -6], [-6, 14]], OV_ROAD_STONE);
+    b.carvePath([[6, -5], [6, 3], [7, 4], [7, 14]], OV_ROAD_STONE);
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    [[-6, 17], [0, 17], [7, 17]].forEach(function (pr) {
-      for (var psy = 4; psy <= pr[1]; psy++) b.setRec(cx + pr[0], cy + psy, { ov: OV_PIER });
+    [[-6, 20], [0, 20], [7, 20]].forEach(function (pr) {
+      for (var psy = 15; psy <= pr[1]; psy++) b.setRec(cx + pr[0], cy + psy, { ov: OV_PIER });
       for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pr[0] + pwx, cy + pr[1], { ov: OV_PIER });
     });
     b.placeShop('bal_forge', -8, -4, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
@@ -928,10 +930,10 @@
     b.shopCoords.set('oyster_ln', [cx + 9.5, cy - 1.5]);
     b.shopCoords.set('cliff_steps_ln', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('kelp_ln', [cx - 9.5, cy + 3.5]);
-    b.placeDecor(-3.2, 5.2, 'fish_rack_yard', 1.45, 0.06);
-    b.placeDecor(4.4, 5.4, 'fish_rack_yard', 1.35, -0.08);
-    b.placeDecor(-9.2, 5.6, 'boat_drydock', 1.40, 0.14);
-    b.placeDecor(8.55, 6.2, 'harbor_crane_crates', 1.35, 2.65);
+    b.placeDecor(-3.2, 8.6, 'fish_rack_yard', 1.45, 0.06);
+    b.placeDecor(3.6, 8.8, 'fish_rack_yard', 1.35, -0.08);
+    b.placeDecor(-10.0, 9.6, 'boat_drydock', 1.40, 0.14);
+    b.placeDecor(10.2, 12.2, 'harbor_crane_crates', 1.35, 2.65);
     b.placeDecor(-1.0, -0.6, 'well_plaza_fountain', 1.15, 0);
     // 36 EXCLUSIVE Gull Tail Port coastal fishing roofs (ZERO cross-town overlap)
     var gtpPool = [
@@ -1085,32 +1087,33 @@
     var b = createRegionalBlueprintCtx(town, 13, 13);
     var cx = b.cx, cy = b.cy;
     var lm = town.landmarks || ['北岬燈塔鐵匠鋪', '苦艾草藥堂', '北岬燈塔木桶酒館', '北岬燈塔車馬站'];
-    for (var dy = -14; dy <= 10; dy++) {
-      for (var dx = -12; dx <= 12; dx++) {
-        if (dy < -9) {
-          if (Math.abs(dx) > 9) continue;
-          var nCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
-          if (nCls === LUT_SHALLOW_SEA || nCls === LUT_DEEP_SEA) continue;
-          b.setRec(cx + dx, cy + dy, { g: G_SAND });
-          continue;
-        }
-        if (Math.hypot(dx / 12.2, (dy - 1) / 10.2) > 1.05) continue;
-        var coveY = -4 + Math.round((dx * dx) / 48);
-        b.setRec(cx + dx, cy + dy, { g: dy <= coveY ? G_SAND : G_GRASS });
+    // 全石板北岬石堡港（南陸牆＋東西雙翼石牆向北一路延伸入海、牆內全鋪淺色港城石板＋北岸連續石堤接北向深水木棧）
+    for (var dy = -14; dy <= 9; dy++) {
+      for (var dx = -11; dx <= 11; dx++) {
+        b.setRec(cx + dx, cy + dy, { g: G_COBBLE });
       }
     }
-    b.carvePath([[-11, -3], [-9, -6], [-5, -7]], OV_WALL);
-    b.carvePath([[5, -7], [9, -6], [11, -3]], OV_WALL);
+    for (var ndx = -11; ndx <= 11; ndx++) {
+      b.setRec(cx + ndx, cy - 15, { g: G_SHALLOW });
+      b.setRec(cx + ndx, cy - 16, { g: G_SHALLOW });
+    }
+    for (var nwx = -11; nwx <= 11; nwx++) {
+      if (nwx !== 0) b.setRec(cx + nwx, cy + 9, { ov: OV_WALL });
+    }
+    for (var nwy = -18; nwy <= 9; nwy++) {
+      b.setRec(cx - 11, cy + nwy, { ov: OV_WALL });
+      b.setRec(cx + 11, cy + nwy, { ov: OV_WALL });
+    }
     b.carvePath([[-7, -2], [-4, -4], [0, -4], [4, -4], [7, -2]], OV_ROAD_STONE);
     b.carvePath([[-6, 3], [0, 3], [6, 3]], OV_ROAD_STONE);
-    b.carvePath([[0, -5], [0, 9]], OV_ROAD_STONE);
+    b.carvePath([[0, -14], [0, 9]], OV_ROAD_STONE);
     b.carvePath([[-6, -2], [-6, 3]], OV_ROAD_STONE);
     b.carvePath([[6, -2], [6, 3]], OV_ROAD_STONE);
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    for (var psy = 5; psy <= 18; psy++) b.setRec(cx, cy - psy, { ov: OV_PIER });
-    for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pwx, cy - 18, { ov: OV_PIER });
+    for (var psy = 15; psy <= 21; psy++) b.setRec(cx, cy - psy, { ov: OV_PIER });
+    for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pwx, cy - 21, { ov: OV_PIER });
     b.placeShop('rusty_anchor_tavern', -4, 1, DOOR_S, BLD_ROOF_SLATE, lm[2], 'north_driftwood_hall');
     b.placeShop('bal_forge', 4, 1, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', -3, 5, DOOR_N, BLD_ROOF_RED, lm[1], 'north_turf_hut');
@@ -1227,6 +1230,11 @@
       b.placeDecor(1.6 * flipX, 0.6 * flipY, 'campfire_wagon_yard', 1.40, 0.06 * flipX);
       pool = ['pine_log_cabin', 'pine_lodge_long', 'pine_charcoal_hut', 'pine_horse_stable', 'house_wood_b'];
     } else if (ruralKind === 'keep') {
+      for (var kdy = -6; kdy <= 6; kdy++) {
+        for (var kdx = -6; kdx <= 6; kdx++) {
+          if (Math.abs(kdx) + Math.abs(kdy) <= 9) b.setRec(cx + kdx, cy + kdy, { g: G_COBBLE });
+        }
+      }
       b.carvePath([[-6, -2], [-3, -6], [3, -6], [6, -2], [6, 3], [3, 6], [-3, 6], [-6, 3], [-6, -2]], OV_WALL);
       b.setRec(cx, cy + 6, { clearOv: OV_WALL, ov: OV_ROAD_STONE });
       b.setRec(cx + 1, cy + 6, { clearOv: OV_WALL, ov: OV_ROAD_STONE });
@@ -1490,15 +1498,15 @@
             (tly > 0 && ground[tidx - CHUNK_SIZE] === G_FOREST) ||
             (tly + 1 < CHUNK_SIZE && ground[tidx + CHUNK_SIZE] === G_FOREST);
           if (adjF && hash2(ttx, tty, 829) < 0.24) isEdgeScatter = true;
-        } else if (!isForestTile && tg === G_SAND && activeBps.length > 0) {
-          // Sparse coastal olive/shade courtyard trees inside sandy harbor towns (keeps pure G_SAND ground underneath!)
+        } else if (!isForestTile && (tg === G_SAND || tg === G_COBBLE) && activeBps.length > 0) {
+          // Sparse coastal olive/shade courtyard trees inside walled harbor town residential blocks (keeps clear of open harbor quay!)
           for (var bpi = 0; bpi < activeBps.length; bpi++) {
             var abp = activeBps[bpi];
             if (abp.slug === 'white_gull_harbor') {
               var wghT = shared.townBySlug.get('white_gull_harbor');
               if (wghT) {
                 var wdx = ttx - wghT.tile[0], wdy = tty - wghT.tile[1];
-                if (wdx >= -12 && wdx <= 7 && wdy >= -13 && wdy <= 14 && (Math.abs(wdx) > 2 || Math.abs(wdy) > 2)) {
+                if (wdx >= -12 && wdx <= 8 && wdy >= -13 && wdy <= 14 && (Math.abs(wdx) > 2 || Math.abs(wdy) > 2)) {
                   if (hash2(ttx, tty, 913) < 0.10) isEdgeScatter = true;
                 }
               }
@@ -2463,7 +2471,9 @@
         var nt = sampleTileFull(x, y);
         return (nt.ov & OV_RIVER) !== 0 || nt.g <= G_SHALLOW;
       });
-      drawContinuousRibbon(ctx, sx, sy, s, rm, 0.90, '#c7b48a', null, 0);
+      var selfTileR = sampleTileFull(tx, ty);
+      var bankCol = (selfTileR && selfTileR.g === G_COBBLE) ? '#7f796e' : '#c7b48a';
+      drawContinuousRibbon(ctx, sx, sy, s, rm, 0.90, bankCol, null, 0);
       ctx.save();
       buildRibbonPath(ctx, sx, sy, s, rm, 0.74);
       ctx.clip();
@@ -2507,7 +2517,10 @@
         var scCm = (s * 1.15) / (shared.tiles.cobble.naturalWidth || 160);
         cobPatMicro.setTransform(new DOMMatrix().translate(oxC, oyC).scale(scCm, scCm));
       }
-      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.82, cobPatMicro || '#c6b494');
+      // Dark stone ashlar avenue with crisp curb so main roads pop cleanly off light port flagstone blocks!
+      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.88, 'rgba(38, 34, 28, 0.42)');
+      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.82, cobPatMicro || '#9c9282');
+      strokeOrganicRoadTile(ctx, sx, sy, s, sm8, 0.82, 'rgba(42, 46, 54, 0.36)');
     }
     if (ov & OV_BRIDGE) {
       var bm = neighborMask(tx, ty, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE);
@@ -3179,13 +3192,18 @@
     mctx.putImageData(mImg, 0, 0);
     bctx.drawImage(shared._chunkWashCanvas, -s, -s, mwW * s, mwH * s);
 
-    // 3. Single pass over chunk tiles: sand / cobble / farmland / sea + collect overlays, walls, fences
+    // 3. Single pass over chunk tiles: sand / light port flagstone (G_COBBLE) / farmland / sea + collect overlays, seawalls, walls, fences
     var sandPat = getCachedPattern(bctx, shared.tiles.sand);
     if (sandPat && sandPat.setTransform && typeof DOMMatrix !== 'undefined') {
       var scSd = (s * 1.65) / ((shared.tiles.sand && shared.tiles.sand.naturalWidth) || 160);
       sandPat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scSd, scSd));
     }
-    var waterTiles = [], deepTiles = [], ovTiles = [], walls = [], fences = [];
+    var cobblePat = getCachedPattern(bctx, shared.tiles.cobble);
+    if (cobblePat && cobblePat.setTransform && typeof DOMMatrix !== 'undefined') {
+      var scCbG = (s * 1.18) / ((shared.tiles.cobble && shared.tiles.cobble.naturalWidth) || 160);
+      cobblePat.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scCbG, scCbG));
+    }
+    var waterTiles = [], deepTiles = [], cobbleTiles = [], ovTiles = [], walls = [], fences = [];
     for (var ly = 0; ly < chunkTiles; ly++) {
       var ty = baseTy + ly, sy = ly * s;
       for (var lx = 0; lx < chunkTiles; lx++) {
@@ -3197,7 +3215,14 @@
         } else if (t.g === G_SAND) {
           bctx.fillStyle = sandPat || '#f2dfa8';
           bctx.fillRect(sx - 0.5, sy - 0.5, s + 1.0, s + 1.0);
-        } else if (t.g === G_COBBLE || t.g === G_FARMLAND) {
+        } else if (t.g === G_COBBLE) {
+          // Light warm harbor flagstone/ashlar paving (distinctly brighter than dark stone avenues!)
+          bctx.fillStyle = cobblePat || '#e2d8c2';
+          bctx.fillRect(sx - 0.5, sy - 0.5, s + 1.0, s + 1.0);
+          bctx.fillStyle = 'rgba(246, 240, 226, 0.46)';
+          bctx.fillRect(sx - 0.5, sy - 0.5, s + 1.0, s + 1.0);
+          if (!(t.ov & OV_RIVER)) cobbleTiles.push(tx, ty, sx, sy);
+        } else if (t.g === G_FARMLAND) {
           bctx.drawImage(tileImageForGround(t.g), sx, sy, s + 0.6, s + 0.6);
         }
         if (t.ov) {
@@ -3268,9 +3293,97 @@
       bctx.restore();
     }
 
-    // 5. Rivers, stone avenues, dirt roads, bridges & wooden piers
-    for (var oi = 0; oi < ovTiles.length; oi += 5) {
-      drawTileOverlay(bctx, ovTiles[oi], ovTiles[oi + 1], ovTiles[oi + 2], ovTiles[oi + 3], s, ovTiles[oi + 4]);
+    // 4b. Continuous Harbor Stone Quay Seawall Coping wherever G_COBBLE meets open harbor sea (G_SEA / G_SHALLOW)
+    if (cobbleTiles.length > 0) {
+      var qThick = Math.max(3.0, s * 0.20);
+      var qShad = Math.max(2.2, s * 0.14);
+      var qOut = Math.max(1.2, s * 0.032);
+      var qHi = Math.max(1.0, s * 0.048);
+      bctx.save();
+      for (var qi = 0; qi < cobbleTiles.length; qi += 4) {
+        var qtx = cobbleTiles[qi], qty = cobbleTiles[qi + 1], qsx = cobbleTiles[qi + 2], qsy = cobbleTiles[qi + 3];
+        var wE = sampleTileFull(qtx + 1, qty).g <= G_SHALLOW;
+        var wW = sampleTileFull(qtx - 1, qty).g <= G_SHALLOW;
+        var wN = sampleTileFull(qtx, qty - 1).g <= G_SHALLOW;
+        var wS = sampleTileFull(qtx, qty + 1).g <= G_SHALLOW;
+        if (!wE && !wW && !wN && !wS) continue;
+        if (wE) {
+          bctx.fillStyle = 'rgba(14, 34, 46, 0.36)';
+          bctx.fillRect(qsx + s, qsy - 0.5, qShad, s + 1.0);
+          bctx.fillStyle = '#7e786d';
+          bctx.fillRect(qsx + s - qThick, qsy - 0.5, qThick + 0.5, s + 1.0);
+          bctx.fillStyle = '#efe8d6';
+          bctx.fillRect(qsx + s - qThick, qsy - 0.5, qHi, s + 1.0);
+          bctx.fillStyle = '#2b2723';
+          bctx.fillRect(qsx + s - qOut * 0.5, qsy - 0.5, qOut, s + 1.0);
+        }
+        if (wW) {
+          bctx.fillStyle = 'rgba(14, 34, 46, 0.36)';
+          bctx.fillRect(qsx - qShad, qsy - 0.5, qShad, s + 1.0);
+          bctx.fillStyle = '#7e786d';
+          bctx.fillRect(qsx - 0.5, qsy - 0.5, qThick + 0.5, s + 1.0);
+          bctx.fillStyle = '#efe8d6';
+          bctx.fillRect(qsx + qThick - qHi, qsy - 0.5, qHi, s + 1.0);
+          bctx.fillStyle = '#2b2723';
+          bctx.fillRect(qsx - qOut * 0.5, qsy - 0.5, qOut, s + 1.0);
+        }
+        if (wS) {
+          bctx.fillStyle = 'rgba(14, 34, 46, 0.38)';
+          bctx.fillRect(qsx - 0.5, qsy + s, s + 1.0, qShad);
+          bctx.fillStyle = '#7e786d';
+          bctx.fillRect(qsx - 0.5, qsy + s - qThick, s + 1.0, qThick + 0.5);
+          bctx.fillStyle = '#efe8d6';
+          bctx.fillRect(qsx - 0.5, qsy + s - qThick, s + 1.0, qHi);
+          bctx.fillStyle = '#2b2723';
+          bctx.fillRect(qsx - 0.5, qsy + s - qOut * 0.5, s + 1.0, qOut);
+        }
+        if (wN) {
+          bctx.fillStyle = 'rgba(14, 34, 46, 0.34)';
+          bctx.fillRect(qsx - 0.5, qsy - qShad, s + 1.0, qShad);
+          bctx.fillStyle = '#7e786d';
+          bctx.fillRect(qsx - 0.5, qsy - 0.5, s + 1.0, qThick + 0.5);
+          bctx.fillStyle = '#efe8d6';
+          bctx.fillRect(qsx - 0.5, qsy + qThick - qHi, s + 1.0, qHi);
+          bctx.fillStyle = '#2b2723';
+          bctx.fillRect(qsx - 0.5, qsy - qOut * 0.5, s + 1.0, qOut);
+        }
+      }
+      bctx.restore();
+    }
+
+    // 5. Rivers, seamless 2-pass dark stone avenues, dirt roads, bridges & wooden piers
+    var stoneRoadTiles = [];
+    for (var oi0 = 0; oi0 < ovTiles.length; oi0 += 5) {
+      var oMask0 = ovTiles[oi0 + 4];
+      if (oMask0 & OV_ROAD_STONE) {
+        stoneRoadTiles.push(ovTiles[oi0], ovTiles[oi0 + 1], ovTiles[oi0 + 2], ovTiles[oi0 + 3]);
+      }
+      var preOv = oMask0 & ~(OV_ROAD_STONE | OV_BRIDGE | OV_PIER);
+      if (preOv) drawTileOverlay(bctx, ovTiles[oi0], ovTiles[oi0 + 1], ovTiles[oi0 + 2], ovTiles[oi0 + 3], s, preOv);
+    }
+    if (stoneRoadTiles.length > 0) {
+      var cobPatRoad = shared.tiles.cobble ? getCachedPattern(bctx, shared.tiles.cobble) : null;
+      if (cobPatRoad && cobPatRoad.setTransform && typeof DOMMatrix !== 'undefined') {
+        var scRd = (s * 1.15) / (shared.tiles.cobble.naturalWidth || 160);
+        cobPatRoad.setTransform(new DOMMatrix().translate(oxW, oyW).scale(scRd, scRd));
+      }
+      // Pass 5a: unified outer dark stone curb (ZERO internal tile-border scallops!)
+      for (var sri1 = 0; sri1 < stoneRoadTiles.length; sri1 += 4) {
+        var rtx1 = stoneRoadTiles[sri1], rty1 = stoneRoadTiles[sri1 + 1], rsx1 = stoneRoadTiles[sri1 + 2], rsy1 = stoneRoadTiles[sri1 + 3];
+        var rsm1 = rawMask8(rtx1, rty1, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
+        strokeOrganicRoadTile(bctx, rsx1, rsy1, s, rsm1, 0.88, 'rgba(38, 34, 28, 0.42)');
+      }
+      // Pass 5b: unified stone cobble fill + deep granite avenue wash
+      for (var sri2 = 0; sri2 < stoneRoadTiles.length; sri2 += 4) {
+        var rtx2 = stoneRoadTiles[sri2], rty2 = stoneRoadTiles[sri2 + 1], rsx2 = stoneRoadTiles[sri2 + 2], rsy2 = stoneRoadTiles[sri2 + 3];
+        var rsm2 = rawMask8(rtx2, rty2, OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER);
+        strokeOrganicRoadTile(bctx, rsx2, rsy2, s, rsm2, 0.82, cobPatRoad || '#9c9282');
+        strokeOrganicRoadTile(bctx, rsx2, rsy2, s, rsm2, 0.82, 'rgba(42, 46, 54, 0.36)');
+      }
+    }
+    for (var oi1 = 0; oi1 < ovTiles.length; oi1 += 5) {
+      var postOv = ovTiles[oi1 + 4] & (OV_BRIDGE | OV_PIER);
+      if (postOv) drawTileOverlay(bctx, ovTiles[oi1], ovTiles[oi1 + 1], ovTiles[oi1 + 2], ovTiles[oi1 + 3], s, postOv);
     }
 
     // 6. Unified seamless stone city walls (with 1-tile neighbor mask8 across chunk boundaries!)
@@ -5934,9 +6047,9 @@
           var gtx1 = Math.min(shared.worldTiles - 1, Math.ceil(gMax[0]) + 1), gty1 = Math.min(shared.worldTiles - 1, Math.ceil(gMax[1]) + 1);
           var tileSpanCount = (gtx1 - gtx0 + 1) * (gty1 - gty0 + 1);
 
-          // GPU-baked 16×16 terrain/road/river/bridge/pier/wall/fence chunks (100% opaque by s>=24 so roads & city walls NEVER fade out!)
-          if (s >= 14 && tileSpanCount <= 12000) {
-            var chunkFade = Math.min(1, Math.max(0, (s - 14) / 10));
+          // GPU-baked 16×16 terrain/road/river/bridge/pier/wall/fence chunks (100% opaque by s>=15 so full-city zoom shows crisp paved stone & zero sand inset bleed!)
+          if (s >= 9 && tileSpanCount <= 16000) {
+            var chunkFade = Math.min(1, Math.max(0, (s - 9) / 6));
             if (chunkFade > 0.02) {
               gl.drawMicroTerrainChunks(effCam, viewW, viewH, gtx0, gty0, gtx1, gty1, chunkFade, bakeStaticTerrainChunk);
             }
@@ -6404,7 +6517,7 @@
         var maskWater = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
         var maskDeep = useStaticBasemapFloor ? null : new Uint8Array(totalPix);
         var hasSand = false, hasFarm = false, hasWater = false, hasDeep = false;
-        var townRoads = [], townDirtPaths = [], townCanals = [], townWalls = [], townFences = [], townPiers = [], townBridges = [], townRoofs = [];
+        var townCobble = [], townRoads = [], townDirtPaths = [], townCanals = [], townWalls = [], townFences = [], townPiers = [], townBridges = [], townRoofs = [];
 
         for (var my = 0; my < mh; my++) {
           var tyM = Math.min(shared.worldTiles - 1, bty0 + my * stride);
@@ -6419,6 +6532,7 @@
               else if (tM.g === G_SHALLOW) { maskWater[piM] = 255; hasWater = true; }
               else if (tM.g === G_SEA) { maskWater[piM] = 255; maskDeep[piM] = 255; hasWater = true; hasDeep = true; }
             }
+            if (tM.g === G_COBBLE && !(tM.ov & OV_RIVER)) townCobble.push(txM, tyM);
             if (tM.ov & OV_ROAD_DIRT) townDirtPaths.push(txM, tyM);
             if (tM.ov & OV_ROAD_STONE) townRoads.push(txM, tyM);
             if (tM.ov & OV_RIVER) townCanals.push(txM, tyM);
@@ -6614,6 +6728,66 @@
           ctx.stroke();
           ctx.restore();
         };
+        if (townCobble.length > 0) {
+          var cobBasePat = getCachedPattern(ctx, shared.tiles.cobble);
+          if (cobBasePat && cobBasePat.setTransform && typeof DOMMatrix !== 'undefined') {
+            var scCbBase = (s * 1.18) / (shared.tiles.cobble.naturalWidth || 160);
+            cobBasePat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCbBase, scCbBase));
+          }
+          ctx.save();
+          ctx.fillStyle = cobBasePat || '#e2d8c2';
+          for (var cbi = 0; cbi < townCobble.length; cbi += 2) {
+            var cbx = (townCobble[cbi] - cam.x) * s + viewW * 0.5;
+            var cby = (townCobble[cbi + 1] - cam.y) * s + viewH * 0.5;
+            ctx.fillRect(cbx - 0.4, cby - 0.4, tileDraw + 0.8, tileDraw + 0.8);
+          }
+          ctx.fillStyle = 'rgba(246, 240, 226, 0.46)';
+          for (var cbi2 = 0; cbi2 < townCobble.length; cbi2 += 2) {
+            var cbx2 = (townCobble[cbi2] - cam.x) * s + viewW * 0.5;
+            var cby2 = (townCobble[cbi2 + 1] - cam.y) * s + viewH * 0.5;
+            ctx.fillRect(cbx2 - 0.4, cby2 - 0.4, tileDraw + 0.8, tileDraw + 0.8);
+          }
+          // Stone Quay Seawall Coping along water-facing edges in Canvas2D mid-zoom
+          var mqThick = Math.max(2.6, tileDraw * 0.22);
+          var mqShad = Math.max(2.0, tileDraw * 0.16);
+          var mqOut = Math.max(1.1, tileDraw * 0.045);
+          var mqHi = Math.max(0.9, tileDraw * 0.055);
+          for (var cbi3 = 0; cbi3 < townCobble.length; cbi3 += 2) {
+            var mqtx = townCobble[cbi3], mqty = townCobble[cbi3 + 1];
+            var mqsx = (mqtx - cam.x) * s + viewW * 0.5;
+            var mqsy = (mqty - cam.y) * s + viewH * 0.5;
+            var mwE = sampleTileFull(mqtx + stride, mqty).g <= G_SHALLOW;
+            var mwW = sampleTileFull(mqtx - stride, mqty).g <= G_SHALLOW;
+            var mwN = sampleTileFull(mqtx, mqty - stride).g <= G_SHALLOW;
+            var mwS = sampleTileFull(mqtx, mqty + stride).g <= G_SHALLOW;
+            if (!mwE && !mwW && !mwN && !mwS) continue;
+            if (mwE) {
+              ctx.fillStyle = 'rgba(14, 34, 46, 0.36)'; ctx.fillRect(mqsx + tileDraw, mqsy - 0.4, mqShad, tileDraw + 0.8);
+              ctx.fillStyle = '#7e786d'; ctx.fillRect(mqsx + tileDraw - mqThick, mqsy - 0.4, mqThick + 0.4, tileDraw + 0.8);
+              ctx.fillStyle = '#efe8d6'; ctx.fillRect(mqsx + tileDraw - mqThick, mqsy - 0.4, mqHi, tileDraw + 0.8);
+              ctx.fillStyle = '#2b2723'; ctx.fillRect(mqsx + tileDraw - mqOut * 0.5, mqsy - 0.4, mqOut, tileDraw + 0.8);
+            }
+            if (mwW) {
+              ctx.fillStyle = 'rgba(14, 34, 46, 0.36)'; ctx.fillRect(mqsx - mqShad, mqsy - 0.4, mqShad, tileDraw + 0.8);
+              ctx.fillStyle = '#7e786d'; ctx.fillRect(mqsx - 0.4, mqsy - 0.4, mqThick + 0.4, tileDraw + 0.8);
+              ctx.fillStyle = '#efe8d6'; ctx.fillRect(mqsx + mqThick - mqHi, mqsy - 0.4, mqHi, tileDraw + 0.8);
+              ctx.fillStyle = '#2b2723'; ctx.fillRect(mqsx - mqOut * 0.5, mqsy - 0.4, mqOut, tileDraw + 0.8);
+            }
+            if (mwS) {
+              ctx.fillStyle = 'rgba(14, 34, 46, 0.38)'; ctx.fillRect(mqsx - 0.4, mqsy + tileDraw, tileDraw + 0.8, mqShad);
+              ctx.fillStyle = '#7e786d'; ctx.fillRect(mqsx - 0.4, mqsy + tileDraw - mqThick, tileDraw + 0.8, mqThick + 0.4);
+              ctx.fillStyle = '#efe8d6'; ctx.fillRect(mqsx - 0.4, mqsy + tileDraw - mqThick, tileDraw + 0.8, mqHi);
+              ctx.fillStyle = '#2b2723'; ctx.fillRect(mqsx - 0.4, mqsy + tileDraw - mqOut * 0.5, tileDraw + 0.8, mqOut);
+            }
+            if (mwN) {
+              ctx.fillStyle = 'rgba(14, 34, 46, 0.34)'; ctx.fillRect(mqsx - 0.4, mqsy - mqShad, tileDraw + 0.8, mqShad);
+              ctx.fillStyle = '#7e786d'; ctx.fillRect(mqsx - 0.4, mqsy - 0.4, tileDraw + 0.8, mqThick + 0.4);
+              ctx.fillStyle = '#efe8d6'; ctx.fillRect(mqsx - 0.4, mqsy + mqThick - mqHi, tileDraw + 0.8, mqHi);
+              ctx.fillStyle = '#2b2723'; ctx.fillRect(mqsx - 0.4, mqsy - mqOut * 0.5, tileDraw + 0.8, mqOut);
+            }
+          }
+          ctx.restore();
+        }
         if (townDirtPaths.length > 0) {
           var dirtSrcM = shared.dirtTileCanvas || shared.tiles.sand;
           var dirtPatM = dirtSrcM ? getCachedPattern(ctx, dirtSrcM) : null;
@@ -6629,7 +6803,9 @@
             var scCb = (s * 1.2) / (shared.tiles.cobble.naturalWidth || 160);
             cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCb, scCb));
           }
-          strokeConnectedNetwork(townRoads, 0.88, cobPat || '#c6b494', 1.0);
+          strokeConnectedNetwork(townRoads, 0.92, 'rgba(38, 34, 28, 0.40)', 1.0);
+          strokeConnectedNetwork(townRoads, 0.86, cobPat || '#9c9282', 1.0);
+          strokeConnectedNetwork(townRoads, 0.86, 'rgba(42, 46, 54, 0.36)', 1.0);
         }
         if (townCanals.length > 0) {
           // Only draw procedural river/pond overlays OUTSIDE hand-painted town watercolor insets (keeps WGH's pure watercolor Zeon River untouched!)
