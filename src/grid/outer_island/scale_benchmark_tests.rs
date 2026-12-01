@@ -605,3 +605,205 @@ fn benchmark_full_live_1k_3k_5k_10k_and_commit_payload() {
         );
     }
 }
+
+#[test]
+fn population_v6_history_lineage_and_full_memory_reconcile_invariants() {
+    let doc = load_static_world_doc();
+    let mut delta = fresh_world_delta(&doc);
+
+    // 記錄既有五鎮創世原住民精修列傳，確認重跑歷史變革絕不破壞原有精修成果
+    let orig_wgh_head = "res:white_gull_harbor:shop_0_0";
+    let orig_bio = delta
+        .actors
+        .get(orig_wgh_head)
+        .expect("shop_0_0")
+        .bio_core_zh
+        .clone();
+
+    let spawned = super::population_v6::apply_population_v6_upgrade(&doc, &mut delta, 6680, false);
+    assert_eq!(spawned, super::population_v6::POPULATION_V6_TARGET_NEW_ACTORS);
+    assert_eq!(delta.conservation_diff(&doc), 0);
+
+    // 模擬線上異常記憶殘留（超 64 槽、過期 target_name、空白 region、重複 event_id），再重跑一次歷史盤整驗證完全修復與冪等
+    if let Some(a) = delta.actors.get_mut(orig_wgh_head) {
+        for idx in 0..75 {
+            a.mind.ltm.social.insert(
+                format!("res:white_gull_harbor:v6_south_suburb_h_01_{}", idx % 6),
+                super::mind::SocialEvidenceSummary {
+                    target_id: format!("res:white_gull_harbor:v6_south_suburb_h_01_{}", idx % 6),
+                    target_name: "舊名字殘留".to_string(),
+                    target_region_zh: String::new(),
+                    familiarity: 10,
+                    warmth: 0,
+                    ..Default::default()
+                },
+            );
+        }
+        if let Some(first_ep) = a.mind.ltm.episodic.first().cloned() {
+            a.mind.ltm.episodic.push(first_ep);
+        }
+    }
+
+    let stats = super::population_v6_history::apply_population_v6_history_and_memory_reconcile(
+        &doc, &mut delta, 6680,
+    );
+    assert_eq!(delta.conservation_diff(&doc), 0);
+    assert!(stats.bios_preserved >= 600, "must preserve refined five-town native bios");
+    assert_eq!(
+        delta.actors.get(orig_wgh_head).expect("shop_0_0").bio_core_zh,
+        orig_bio,
+        "five-town native refined bio must remain untouched"
+    );
+
+    // 1. 驗證全島 3,000 名活著的 NPC 零通用工種、零樣板列傳、100% 通過文學守門員，且無任何完全重複的列傳
+    let mut full_bios = std::collections::BTreeSet::new();
+    let mut v6_with_hist = 0usize;
+    let mut v6_with_arc = 0usize;
+    let mut v6_with_weave = 0usize;
+    let mut v6_by_hh: std::collections::BTreeMap<String, Vec<&UnifiedMindBody>> =
+        std::collections::BTreeMap::new();
+
+    for a in delta.actors.values() {
+        if a.controller_id.is_some() || a.actor_id.starts_with("pl:") || !a.alive {
+            continue;
+        }
+        assert!(
+            a.role != "家眷" && a.role != "年輕幫手",
+            "generic role left on {}",
+            a.actor_id
+        );
+        let tslug = super::world_weave_bio::settlement_slug_of(&a.household_id);
+        let tzh = super::world_weave_bio::settlement_name_zh(&doc, a);
+        super::causal_arcs::validate_biography_prose(&a.display_name, tslug, &tzh, &a.bio_core_zh)
+            .unwrap_or_else(|e| panic!("bio gate failed for {} ({tslug}/{tzh}): {e}\n{}", a.actor_id, a.bio_core_zh));
+        assert!(
+            full_bios.insert(a.bio_core_zh.clone()),
+            "duplicate full bio detected on {}",
+            a.actor_id
+        );
+
+        // 記憶盤整不變量：上限、零自我指涉、零過期名、零空白 region、零重複 event_id
+        assert!(
+            a.mind.ltm.social.len() <= super::mind::MAX_SOCIAL_JUDGMENTS,
+            "social overflow on {}: {}",
+            a.actor_id,
+            a.mind.ltm.social.len()
+        );
+        assert!(a.mind.ltm.episodic.len() <= super::mind::MAX_HOT_EPISODIC_LTM);
+        assert!(a.mind.ltm.turning_points.len() <= super::mind::MAX_TURNING_POINTS);
+        assert!(!a.mind.ltm.social.contains_key(&a.actor_id));
+        for (tid, soc) in &a.mind.ltm.social {
+            if let Some(target) = delta.actors.get(tid) {
+                assert_eq!(
+                    soc.target_name, target.display_name,
+                    "stale target_name in {} -> {}",
+                    a.actor_id, tid
+                );
+            }
+            assert!(
+                !soc.tie_label_zh.contains("同屋親人"),
+                "legacy pop_v6 label leaked in {} -> {}: {}",
+                a.actor_id,
+                tid,
+                soc.tie_label_zh
+            );
+            assert!(
+                !soc.target_region_zh.is_empty(),
+                "empty target_region_zh in {} -> {}",
+                a.actor_id,
+                tid
+            );
+        }
+        let mut ev_seen = std::collections::BTreeSet::new();
+        for ep in &a.mind.ltm.episodic {
+            if !ep.event_id.is_empty() {
+                assert!(
+                    ev_seen.insert(ep.event_id.as_str()),
+                    "dup event_id {} on {}",
+                    ep.event_id,
+                    a.actor_id
+                );
+            }
+            assert!(!ep.event_id.starts_with("pop_v6:"));
+        }
+
+        if a.origin_pack == "island_v6_expansion" {
+            v6_by_hh.entry(a.household_id.clone()).or_default().push(a);
+            if a.mind
+                .ltm
+                .episodic
+                .iter()
+                .any(|e| e.event_id.starts_with("hist:"))
+            {
+                v6_with_hist += 1;
+            }
+            if a.mind
+                .ltm
+                .episodic
+                .iter()
+                .any(|e| e.event_id.starts_with("arc:v3:"))
+            {
+                v6_with_arc += 1;
+            }
+            if a.mind.ltm.social.values().any(|s| {
+                s.folded_events
+                    .iter()
+                    .any(|ev| ev.starts_with("weave:") || ev.starts_with("rural_v5:"))
+            }) {
+                v6_with_weave += 1;
+            }
+        }
+    }
+
+    assert!(v6_with_hist >= 1_800, "expected v6 actors anchored to island public history, got {v6_with_hist}");
+    assert_eq!(v6_with_arc, 2_006, "every v6 actor must receive bilateral canonical arcs");
+    assert_eq!(v6_with_weave, 2_006, "every v6 actor must be woven into world_weave social web");
+
+    // 2. 驗證 674 戶 v6 家庭姓氏／氏族一致、配偶與寄居學徒異姓／異氏族、世代年齡嚴格單調
+    let clan_of = |race: &str, name: &str| -> String {
+        if race == "人類" {
+            name.chars().next().map_or_else(String::new, |c| c.to_string())
+        } else {
+            super::world_weave_bio::extract_clan_prefix(name)
+                .unwrap_or("")
+                .to_string()
+        }
+    };
+    for (hh_id, mut mems) in v6_by_hh {
+        mems.sort_by(|a, b| a.actor_id.cmp(&b.actor_id));
+        let head = mems[0];
+        let head_clan = clan_of(&head.race, &head.display_name);
+        assert!(!head_clan.is_empty(), "empty clan on {}", head.display_name);
+        for m in mems.iter().skip(1) {
+            let mc = clan_of(&m.race, &m.display_name);
+            if matches!(m.household_bond.as_str(), "同堂伴侶" | "寄居學徒") {
+                assert_ne!(
+                    mc, head_clan,
+                    "spouse/apprentice in {hh_id} should have external clan ({} vs {})",
+                    m.display_name, head.display_name
+                );
+            } else {
+                assert_eq!(
+                    mc, head_clan,
+                    "blood kin in {hh_id} must share clan ({} vs {})",
+                    m.display_name, head.display_name
+                );
+            }
+            if m.household_bond.contains("老輩") || m.household_bond.contains("長老") {
+                assert!(
+                    m.birth_year <= head.birth_year - 20,
+                    "elder age inversion in {hh_id}: {} vs {}",
+                    m.birth_year,
+                    head.birth_year
+                );
+            } else if m.household_bond == "隨業大輩" {
+                assert!(
+                    m.birth_year >= head.birth_year + 18,
+                    "parent-child gap too small in {hh_id}: {} vs {}",
+                    m.birth_year,
+                    head.birth_year
+                );
+            }
+        }
+    }
+}

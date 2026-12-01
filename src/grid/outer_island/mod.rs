@@ -9,6 +9,7 @@ pub mod body_gear_craft;
 #[cfg(test)]
 mod body_gear_tests;
 pub mod causal_arc_catalog;
+mod causal_arc_rural;
 pub mod causal_arcs;
 pub mod cell_maps;
 pub mod cell_resources;
@@ -95,6 +96,7 @@ pub mod persona;
 pub mod phase_and_vessels;
 pub mod place_registry;
 pub mod population_v6;
+pub mod population_v6_history;
 pub mod population_v6_nodes;
 #[cfg(test)]
 mod rural_ecosystem_tests;

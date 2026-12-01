@@ -11,64 +11,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::combat::wordplate::splitmix64;
 
-use super::causal_arcs::render_deterministic_shiji_bio;
 use super::economy_valves::town_tavern_larder_cap;
 use super::harbor_lineage::CURRENT_SOLAR_YEAR;
 use super::household_economy::{
     count_box_home_rations_only, find_town_tavern_and_keeper, make_home_ration,
 };
-use super::mind::{CognitiveMind, EvidenceTier, tie_flags};
+use super::mind::CognitiveMind;
 use super::movement::add_carry_item;
+use super::population_v6_history::generate_family_member_name;
 use super::population_v6_nodes::{CORE_EXPANSION_DISTRICTS, RURAL_EXPANSION_HOUSES_PER_BURG};
 use super::sim_tick::default_tool_for_role;
 use super::supply_transfer::town_safe_ration_reserve;
 use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
-use super::world_weave_bio::{racial_adult_age, settlement_name_zh, settlement_slug_of};
+use super::world_weave_bio::racial_adult_age;
 
 pub const POPULATION_V6_TARGET_NEW_ACTORS: usize = 2_006;
 pub const POPULATION_V6_TREASURY_INJECTION: i64 = 56_000;
 pub const POPULATION_V6_SILVER_BANK_INJECTION: i64 = 34_000;
-
-const HUMAN_SURNAMES: &[&str] = &[
-    "林", "陳", "周", "許", "吳", "郭", "沈", "韓", "謝", "羅", "梁", "宋", "唐", "馮", "曹",
-    "嚴", "董", "程", "袁", "盧", "蘇", "葉", "魏", "薛", "杜", "鍾", "江", "崔", "石", "白",
-    "田", "范", "方", "彭", "潘", "戴", "夏", "汪", "侯", "邵",
-];
-const HUMAN_GIVEN_A: &[&str] = &[
-    "海", "浪", "潮", "松", "風", "石", "青", "遠", "明", "安", "平", "順", "長", "永", "清",
-    "秋", "春", "冬", "山", "川", "舟", "帆", "港", "汀", "嵐", "柏", "楓", "桐", "泉", "溪",
-];
-const HUMAN_GIVEN_B: &[&str] = &[
-    "生", "郎", "伯", "叔", "娘", "芳", "英", "梅", "蘭", "枝", "雲", "川", "明", "強", "宏",
-    "傑", "民", "福", "財", "旺", "成", "達", "信", "義", "和", "慶", "豐", "康", "寧", "舟",
-];
-
-const ELF_CLANS: &[&str] = &[
-    "苦艾", "松木", "林蹤", "北辰", "風向", "青苔", "晨露", "海霧", "銀葉", "寒松", "白鷗",
-    "潮聲",
-];
-const ELF_GIVEN: &[&str] = &[
-    "艾琳", "萊恩", "希爾", "瑟蘭", "露娜", "奧蘭", "菲雅", "凱爾", "薇拉", "諾亞", "伊芙", "梅爾",
-    "瑞安", "索菲", "達倫", "卡琳", "提亞", "米蘭", "芙蕾", "格溫", "阿蘭", "辛迪", "佩拉", "妮雅",
-];
-
-const DWARF_CLANS: &[&str] = &[
-    "赤爐", "鐵砧", "石錘", "方石", "灰鑿", "鐵楔", "碎岩", "銅秤", "硬靴", "熟革", "船肋",
-    "重擔",
-];
-const DWARF_GIVEN: &[&str] = &[
-    "巴爾", "托林", "多林", "布倫", "奧力", "格林", "杜林", "索林", "哈根", "馬格", "博爾", "諾力",
-    "比爾", "芙麗", "赫拉", "達格", "卡茲", "羅克", "格羅", "泰倫", "柯恩", "摩根", "斯通", "雷納",
-];
-
-const ORC_CLANS: &[&str] = &[
-    "寬肩", "鐵鉤", "粗繩", "浪花", "鹹網", "魚叉", "號角", "鐵矛", "疾風", "黑麥", "重擔",
-    "潮聲",
-];
-const ORC_GIVEN: &[&str] = &[
-    "格魯", "布洛", "卡格", "塔克", "莫格", "巴克", "杜隆", "薩爾", "雷克", "瑪格", "烏爾", "納茲",
-    "庫爾", "博格", "達克", "古爾", "霍克", "托格", "拉格", "瓦爾", "克魯", "扎克", "阿格", "魯克",
-];
 
 fn pick_race(town_slug: &str, h_hash: u64) -> &'static str {
     let r = (h_hash % 100) as u8;
@@ -118,65 +77,6 @@ fn pick_race(town_slug: &str, h_hash: u64) -> &'static str {
             }
         }
     }
-}
-
-fn generate_unique_name(
-    race: &str,
-    seed: u64,
-    used_names: &mut BTreeSet<String>,
-) -> String {
-    for attempt in 0..64u64 {
-        let h = splitmix64(seed ^ attempt.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let candidate = match race {
-            "精靈" => {
-                let c = ELF_CLANS[(h as usize) % ELF_CLANS.len()];
-                let g = ELF_GIVEN[((h >> 12) as usize) % ELF_GIVEN.len()];
-                if attempt < 16 {
-                    format!("{c}{g}")
-                } else {
-                    let b = HUMAN_GIVEN_A[((h >> 24) as usize) % HUMAN_GIVEN_A.len()];
-                    format!("{c}{b}{g}")
-                }
-            }
-            "矮人" => {
-                let c = DWARF_CLANS[(h as usize) % DWARF_CLANS.len()];
-                let g = DWARF_GIVEN[((h >> 12) as usize) % DWARF_GIVEN.len()];
-                if attempt < 16 {
-                    format!("{c}{g}")
-                } else {
-                    let b = HUMAN_GIVEN_A[((h >> 24) as usize) % HUMAN_GIVEN_A.len()];
-                    format!("{c}{b}{g}")
-                }
-            }
-            "獸人" => {
-                let c = ORC_CLANS[(h as usize) % ORC_CLANS.len()];
-                let g = ORC_GIVEN[((h >> 12) as usize) % ORC_GIVEN.len()];
-                if attempt < 16 {
-                    format!("{c}{g}")
-                } else {
-                    let b = HUMAN_GIVEN_A[((h >> 24) as usize) % HUMAN_GIVEN_A.len()];
-                    format!("{c}{b}{g}")
-                }
-            }
-            _ => {
-                let s = HUMAN_SURNAMES[(h as usize) % HUMAN_SURNAMES.len()];
-                let a = HUMAN_GIVEN_A[((h >> 12) as usize) % HUMAN_GIVEN_A.len()];
-                let b = HUMAN_GIVEN_B[((h >> 24) as usize) % HUMAN_GIVEN_B.len()];
-                format!("{s}{a}{b}")
-            }
-        };
-        if used_names.insert(candidate.clone()) {
-            return candidate;
-        }
-    }
-    let fallback = format!(
-        "{}{}{}",
-        HUMAN_SURNAMES[(seed as usize) % HUMAN_SURNAMES.len()],
-        HUMAN_GIVEN_A[((seed >> 8) as usize) % HUMAN_GIVEN_A.len()],
-        HUMAN_GIVEN_B[((seed >> 16) as usize) % HUMAN_GIVEN_B.len()]
-    );
-    used_names.insert(fallback.clone());
-    fallback
 }
 
 /// 依據點特色與戶內成員序位（0=戶主、1=成丁副業、2=壯丁、3=年輕幫手、4=工匠/漁農、5=家眷）分配物理合理工種。
@@ -428,27 +328,13 @@ pub fn apply_population_v6_upgrade(
         return 0;
     }
 
-    // 收集既有已使用名稱、靈魂種子與五鎮既有成年居民（用於織入同業熟人網）
+    // 收集既有已使用名稱與靈魂種子
     let mut used_names: BTreeSet<String> = delta
         .actors
         .values()
         .map(|a| a.display_name.clone())
         .collect();
     let mut used_seeds: BTreeSet<u64> = delta.actors.values().map(|a| a.soul_seed).collect();
-
-    let mut town_veterans: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (aid, a) in &delta.actors {
-        if a.alive && a.controller_id.is_none() && !aid.starts_with("pl:") {
-            let slug = settlement_slug_of(&a.household_id);
-            town_veterans
-                .entry(slug.to_string())
-                .or_default()
-                .push(aid.clone());
-        }
-    }
-    for v in town_veterans.values_mut() {
-        v.sort();
-    }
 
     let mut cell_public_nodes: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for (nid, nd) in &doc.nodes {
@@ -462,7 +348,6 @@ pub fn apply_population_v6_upgrade(
 
     let mut spawned = 0usize;
     let mut added_resident_copper: i64 = 0;
-    let mut created_households: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut seq: u64 = 0;
 
     // A. 五大核心城鎮擴建坊巷（白鷗港全在牆外關廂，總計 291 戶 × 6 口 = 1,746 人）
@@ -485,7 +370,7 @@ pub fn apply_population_v6_upgrade(
                 0x6000_0000_0000_0000u64 ^ ((spec.cell_id as u64) << 20) ^ (seq.wrapping_mul(131)),
             );
             let race = pick_race(spec.town_slug, hh_hash);
-            let mut hh_members: Vec<String> = Vec::with_capacity(spec.members_per_house);
+            let hh_clan_idx = (hh_hash as usize) % 1_000_003;
 
             for m_idx in 0..spec.members_per_house {
                 seq += 1;
@@ -507,7 +392,13 @@ pub fn apply_population_v6_upgrade(
                     m_idx,
                     "",
                 );
-                let name = generate_unique_name(race, seed, &mut used_names);
+                let name = generate_family_member_name(
+                    race,
+                    hh_clan_idx,
+                    m_idx == 1,
+                    seed,
+                    &mut used_names,
+                );
                 let work_node = work_node_for_new_actor(doc, spec.town_slug, &street_id, role);
                 let start_node = if is_night || m_idx == 5 {
                     house_id.clone()
@@ -577,11 +468,6 @@ pub fn apply_population_v6_upgrade(
                 delta.upsert_actor(actor);
                 added_resident_copper += init_copper;
                 spawned += 1;
-                hh_members.push(aid);
-            }
-
-            if !hh_members.is_empty() {
-                created_households.push((spec.town_slug.to_string(), hh_id, hh_members));
             }
         }
     }
@@ -632,7 +518,7 @@ pub fn apply_population_v6_upgrade(
             let hh_id = format!("hh:{burg_slug}:v6_stead_{h_idx:02}");
             let hh_hash = splitmix64(0x7000_0000_0000_0000u64 ^ ((cid as u64) << 16) ^ seq);
             let race = pick_race(&burg_slug, hh_hash);
-            let mut hh_members = Vec::new();
+            let hh_clan_idx = (hh_hash as usize) % 1_000_003;
             let count_this_house = 3usize.min(rural_quota - rural_spawned);
 
             for m_idx in 0..count_this_house {
@@ -646,7 +532,13 @@ pub fn apply_population_v6_upgrade(
                     seed = seed.wrapping_add(1);
                 }
                 let role = pick_role_for_member(&burg_slug, "square", h_idx, m_idx, res_slug);
-                let name = generate_unique_name(race, seed, &mut used_names);
+                let name = generate_family_member_name(
+                    race,
+                    hh_clan_idx,
+                    m_idx == 1,
+                    seed,
+                    &mut used_names,
+                );
                 let start_node = if is_night || m_idx == 2 {
                     house_id.clone()
                 } else {
@@ -714,11 +606,6 @@ pub fn apply_population_v6_upgrade(
                 added_resident_copper += init_copper;
                 spawned += 1;
                 rural_spawned += 1;
-                hh_members.push(aid);
-            }
-
-            if !hh_members.is_empty() {
-                created_households.push((burg_slug.clone(), hh_id, hh_members));
             }
         }
     }
@@ -733,106 +620,10 @@ pub fn apply_population_v6_upgrade(
     delta.genesis_total_copper +=
         added_resident_copper + POPULATION_V6_TREASURY_INJECTION + POPULATION_V6_SILVER_BANK_INJECTION;
 
-    // D. 編織同戶血親雙向記憶 ＋ 戶主與同鎮既有老居民之雙向同業鄰里網
-    for (hh_idx, (town_slug, hh_id, members)) in created_households.iter().enumerate() {
-        for i in 0..members.len() {
-            for j in (i + 1)..members.len() {
-                fold_v6_pair(
-                    doc,
-                    delta,
-                    &format!("pop_v6:cohab:{hh_id}:{i}:{j}"),
-                    &members[i],
-                    &members[j],
-                    tie_flags::BLOOD_KIN,
-                    "同屋親人",
-                    "同屋親人",
-                    true,
-                    82,
-                    52,
-                    "同住一屋簷下、彼此照應柴米鹽火的親眷",
-                );
-            }
-        }
-        if let Some(head_id) = members.first()
-            && let Some(vets) = town_veterans.get(town_slug)
-            && !vets.is_empty()
-        {
-            let v1 = &vets[hh_idx % vets.len()];
-            fold_v6_pair(
-                doc,
-                delta,
-                &format!("pop_v6:peer:{hh_id}:0"),
-                head_id,
-                v1,
-                tie_flags::PEER_COHORT,
-                "同坊熟識",
-                "新坊鄰居",
-                false,
-                56,
-                28,
-                "常在市集碼頭打照面、互相搭把手搬貨換訊的同鎮街坊",
-            );
-            if vets.len() >= 2 {
-                let v2 = &vets[(hh_idx * 7 + 3) % vets.len()];
-                if v2 != v1 {
-                    fold_v6_pair(
-                        doc,
-                        delta,
-                        &format!("pop_v6:peer:{hh_id}:1"),
-                        head_id,
-                        v2,
-                        tie_flags::TRADE_BROKER,
-                        "往來主顧",
-                        "坊間主顧",
-                        false,
-                        50,
-                        24,
-                        "平日在坊間換糧買料、守信結清銅幣的老熟客",
-                    );
-                }
-            }
-        }
-    }
-
-    // D2. 織完血親與同業熟人網後，統一合成史記體列傳並 100% 通過文學守門員驗證
-    for (_, _, members) in &created_households {
-        for aid in members {
-            let bio = {
-                let Some(ro) = delta.actors.get(aid) else {
-                    continue;
-                };
-                let t_slug = settlement_slug_of(&ro.household_id).to_string();
-                let t_zh = settlement_name_zh(doc, ro);
-                let is_coastal = doc
-                    .nodes
-                    .get(&ro.home_node)
-                    .and_then(|n| doc.cells.get(&n.cell_id.to_string()))
-                    .is_some_and(|c| c.is_coast)
-                    && t_slug != "greypine_post";
-                let mut text = render_deterministic_shiji_bio(doc, ro, &[]);
-                if text.trim().chars().count() < 290 {
-                    let scene_add = if is_coastal {
-                        format!(
-                            "\n\n平日每逢暖寒洋流交會起霧或秋暴將至，{}總會先替屋頂壓緊防風石塊、檢點院裡乾柴、粗鹽與醃魚木桶，再順道赴{}市集與碼頭街坊核對糧價與往來船訊；遇見同巷老鄰手頭吃緊或急缺人手拉纜卸貨時也樂意搭把手，把這一家人的日常生計與坊間情分照料得井井有條。",
-                            ro.display_name, t_zh
-                        )
-                    } else {
-                        format!(
-                            "\n\n平日每逢山嵐轉厚或入冬落霜封嶺之前，{}總會先檢點屋簷松木板門、囤妥粗麥口糧、石炭與防潮藥柴，再順道赴{}驛道市集與過路篷車隊打聽東西兩岸物價與路況；遇見同坊老鄰急缺人手修補屋瓦車輪時也樂意搭把手，把這一家人的日常生計與鄰里情分照料得井井有條。",
-                            ro.display_name, t_zh
-                        )
-                    };
-                    text.push_str(&scene_add);
-                }
-                text
-            };
-            if let Some(a) = delta.actors.get_mut(aid) {
-                a.bio_core_zh = bio.clone();
-                a.personal_bio_zh = bio;
-                a.mark_mutated();
-            }
-        }
-    }
+    // D. 全島背景重鑄 × 歷史變革重跑 × 因果本末與關係網羅織 × 個人史對齊 × 全人口記憶盤整
+    let _stats = super::population_v6_history::apply_population_v6_history_and_memory_reconcile(
+        doc, delta, game_day,
+    );
 
     // E. 依新人口水位替五鎮酒館補足開埠週轉儲糧（防止擴編當日酒館仍停留在舊 1,000 人存量瞬間被吃穿）
     for c in doc.cells.values() {
@@ -854,75 +645,7 @@ pub fn apply_population_v6_upgrade(
         }
     }
 
-    // F. 為所有新入籍居民種下親見地圖記憶與 860×930 連續步行格點
-    for (_, _, members) in &created_households {
-        for aid in members {
-            super::map_memory::seed_actor_initial_map_witness(doc, delta, aid, game_day);
-        }
-    }
-    super::map_walk::seed_missing_actor_grid_positions_once(doc, delta);
     delta.rebuild_indexes();
     delta.extras_dirty = true;
     spawned
-}
-
-#[expect(clippy::too_many_arguments, reason = "explicit bilateral tie parameters")]
-fn fold_v6_pair(
-    doc: &WorldStaticDoc,
-    delta: &mut IslandWorldDelta,
-    ev_id: &str,
-    aid: &str,
-    bid: &str,
-    tie_mask: u8,
-    label_ab: &str,
-    label_ba: &str,
-    cohabiting: bool,
-    fam: u8,
-    warmth: i8,
-    note: &str,
-) {
-    if aid == bid {
-        return;
-    }
-    let (Some(a_ro), Some(b_ro)) = (delta.actors.get(aid), delta.actors.get(bid)) else {
-        return;
-    };
-    let a_name = a_ro.display_name.clone();
-    let b_name = b_ro.display_name.clone();
-    let a_town = settlement_name_zh(doc, a_ro);
-    let b_town = settlement_name_zh(doc, b_ro);
-    let a_home = a_ro.home_node.clone();
-    let origin_day = (CURRENT_SOLAR_YEAR as i64 - 315).max(1) * 364;
-
-    if let Some(a) = delta.actors.get_mut(aid) {
-        if cohabiting {
-            a.mind.ingest_historical_episode(
-                ev_id,
-                origin_day,
-                &a_home,
-                bid,
-                &b_name,
-                EvidenceTier::DirectWitness,
-                88,
-                84,
-                72,
-                5,
-                format!("與{b_name}同住一屋，共守海島風雨與柴米。"),
-            );
-        }
-        if a.mind.fold_social_memory_from_episode(
-            ev_id, origin_day, bid, &b_name, &b_town, tie_mask, label_ab, true, cohabiting, fam,
-            warmth, note, "",
-        ) {
-            a.mark_mutated();
-        }
-    }
-    if let Some(b) = delta.actors.get_mut(bid)
-        && b.mind.fold_social_memory_from_episode(
-            ev_id, origin_day, aid, &a_name, &a_town, tie_mask, label_ba, true, cohabiting, fam,
-            warmth, note, "",
-        )
-    {
-        b.mark_mutated();
-    }
 }

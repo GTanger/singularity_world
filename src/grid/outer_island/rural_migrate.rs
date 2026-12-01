@@ -526,6 +526,7 @@ pub fn apply_rural_v5_weave_and_init(
         .map(|(aid, _)| aid.clone())
         .collect();
 
+    let (_all_arcs, arcs_by_actor) = super::causal_arcs::generate_island_canonical_arcs(doc, delta);
     for aid in target_ids {
         let composed = compose_personal_biography_zh(doc, delta, &aid, None);
         let Some(ro) = delta.actors.get(&aid) else {
@@ -533,21 +534,13 @@ pub fn apply_rural_v5_weave_and_init(
         };
         let t_slug = settlement_slug_of(&ro.household_id).to_string();
         let t_zh = settlement_name_zh(doc, ro);
-        let mut final_bio =
+        let my_arcs = arcs_by_actor.get(&aid).map_or(&[][..], Vec::as_slice);
+        let final_bio =
             if validate_biography_prose(&ro.display_name, &t_slug, &t_zh, &composed).is_ok() {
                 composed
             } else {
-                render_deterministic_shiji_bio(doc, ro, &[])
+                render_deterministic_shiji_bio(doc, ro, my_arcs)
             };
-        if final_bio.trim().chars().count() < 268 {
-            final_bio.push_str(&format!(
-                "平日每逢雙馬驛車或沿岸貨駁經過{}路口，{}總會到門前與相熟車夫招呼寒暄，把家裡生計與鄰里往來照顧得格外妥貼。",
-                t_zh, ro.display_name
-            ));
-            if validate_biography_prose(&ro.display_name, &t_slug, &t_zh, &final_bio).is_err() {
-                final_bio = render_deterministic_shiji_bio(doc, ro, &[]);
-            }
-        }
         if let Some(act) = delta.actors.get_mut(&aid) {
             act.bio_core_zh = final_bio.clone();
             act.personal_bio_zh = final_bio;

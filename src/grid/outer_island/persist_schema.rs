@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS oi_world_globals (
     living_chronicler_v4 BOOLEAN NOT NULL DEFAULT false,
     rural_v5 BOOLEAN NOT NULL DEFAULT false,
     population_v6 BOOLEAN NOT NULL DEFAULT false,
+    population_v6_history BOOLEAN NOT NULL DEFAULT false,
     genesis_total_copper BIGINT NOT NULL DEFAULT 0,
     extras_json TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -43,6 +44,7 @@ ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS chronicle_gazetteer_v3 BOO
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS living_chronicler_v4 BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS rural_v5 BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS population_v6 BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS population_v6_history BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS genesis_total_copper BIGINT NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS oi_actors (
     actor_id TEXT PRIMARY KEY,

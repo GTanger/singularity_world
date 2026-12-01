@@ -45,7 +45,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         "SELECT persist_seq, last_settled_bell, municipal_treasury_copper, silver_bank_reserve_copper,
                 mainland_clearing_copper, ledger_seq_counter, genesis_initialized, unified_v2,
                 genesis_total_copper, extras_json, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3,
-                living_chronicler_v4, rural_v5, population_v6
+                living_chronicler_v4, rural_v5, population_v6, population_v6_history
          FROM oi_world_globals WHERE singleton = 1",
         &[],
     ) {
@@ -76,6 +76,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
     let living_chronicler_v4: bool = g_row.get(13);
     let rural_v5: bool = g_row.get(14);
     let population_v6: bool = g_row.get(15);
+    let population_v6_history: bool = g_row.get(16);
 
     let extras: WorldExtrasBlob = match serde_json::from_str(&extras_raw) {
         Ok(ex) => ex,
@@ -339,6 +340,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         || !living_chronicler_v4
         || !rural_v5
         || !population_v6
+        || !population_v6_history
     {
         if !harbor_history_v1 {
             let touched = super::harbor_history::apply_island_history_backfill(doc, &mut delta);
@@ -388,9 +390,30 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
                 delta.genesis_total_copper,
                 delta.conservation_diff(doc)
             );
+        } else if !population_v6_history {
+            let clk = super::clock_and_lang::current_solar_clock();
+            let st = super::population_v6_history::apply_population_v6_history_and_memory_reconcile(
+                doc,
+                &mut delta,
+                clk.game_days,
+            );
+            tracing::info!(
+                "[outer_island] upgraded population_v6_history (recast={}, bios_upgraded={}, bios_preserved={}, stale_names_fixed={}, empty_regions_filled={}, social_trimmed={}, ep_deduped={}, conservation_diff={})",
+                st.actors_recast,
+                st.bios_upgraded,
+                st.bios_preserved,
+                st.stale_names_fixed,
+                st.empty_regions_filled,
+                st.social_trimmed,
+                st.episodic_deduped,
+                delta.conservation_diff(doc)
+            );
         }
-        let flush_all =
-            !unified_v2 || !harbor_history_v1 || !world_lineage_v2 || !chronicle_gazetteer_v3;
+        let flush_all = !unified_v2
+            || !harbor_history_v1
+            || !world_lineage_v2
+            || !chronicle_gazetteer_v3
+            || !population_v6_history;
         if let Err(err) = commit_delta_atomic(doc, pool, &mut delta, flush_all) {
             tracing::error!("[outer_island] atomic lineage/v5/v6 upgrade commit failed: {err}");
             return NormalizedLoadOutcome::Unavailable;
@@ -659,8 +682,8 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
             "INSERT INTO oi_world_globals (
                 singleton, persist_seq, last_settled_bell, municipal_treasury_copper,
                 silver_bank_reserve_copper, mainland_clearing_copper, ledger_seq_counter,
-                genesis_initialized, unified_v2, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3, living_chronicler_v4, rural_v5, population_v6, genesis_total_copper, extras_json, updated_at
-            ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, true, true, true, true, true, true, true, $8, $9, now())
+                genesis_initialized, unified_v2, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3, living_chronicler_v4, rural_v5, population_v6, population_v6_history, genesis_total_copper, extras_json, updated_at
+            ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, true, true, true, true, true, true, true, true, $8, $9, now())
             ON CONFLICT (singleton) DO UPDATE SET
                 persist_seq = EXCLUDED.persist_seq,
                 last_settled_bell = EXCLUDED.last_settled_bell,
@@ -676,6 +699,7 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
                 living_chronicler_v4 = true,
                 rural_v5 = true,
                 population_v6 = true,
+                population_v6_history = true,
                 genesis_total_copper = EXCLUDED.genesis_total_copper,
                 extras_json = EXCLUDED.extras_json,
                 updated_at = now()

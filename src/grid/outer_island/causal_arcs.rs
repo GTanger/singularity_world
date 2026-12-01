@@ -6,7 +6,7 @@
 //! 3. 事件 ID 級無損合併（僅替換 `hist:micro:*` 舊罐頭前史，100% 保留執行期記憶、`TavernHearsay`、契約與 `120,805` 銅幣守恆）；
 //! 4. 內建雙重機械守門員 `validate_biography_prose`（零簡體字、零文言腔、零 AI 雞湯詞、零地景穿幫、零 `pl:` 洩漏）與高水準白話列傳保底。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -101,9 +101,17 @@ pub fn validate_biography_prose(
             return Err(format!("含 AI 雞湯腔禁詞：{bad}"));
         }
     }
-    for bad in ["咱們", "喝西北風", "一碼歸一碼", "抽冷子"] {
+    for bad in [
+        "咱們",
+        "喝西北風",
+        "一碼歸一碼",
+        "抽冷子",
+        "暖寒洋流交會起霧",
+        "山嵐轉厚或入冬落霜",
+        "平日每逢雙馬驛車或沿岸貨駁經過",
+    ] {
         if trimmed.contains(bad) {
-            return Err(format!("含非台灣正體口語禁詞：{bad}"));
+            return Err(format!("含非台灣正體口語或重複樣板禁詞：{bad}"));
         }
     }
     if town_slug == "greypine_post" {
@@ -132,8 +140,7 @@ pub fn generate_island_canonical_arcs(
     Vec<CanonicalArcFact>,
     BTreeMap<String, Vec<CanonicalArcFact>>,
 ) {
-    let mut by_town_heads: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut hh_seen = BTreeSet::new();
+    let mut hh_candidates: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for a in delta.actors.values() {
         if a.controller_id.is_some()
             || a.actor_id.starts_with("pl:")
@@ -142,12 +149,35 @@ pub fn generate_island_canonical_arcs(
         {
             continue;
         }
-        if hh_seen.insert(a.household_id.clone()) {
-            let slug = settlement_slug_of(&a.household_id).to_string();
-            by_town_heads
-                .entry(slug)
-                .or_default()
-                .push(a.actor_id.clone());
+        hh_candidates
+            .entry(a.household_id.clone())
+            .or_default()
+            .push(a.actor_id.clone());
+    }
+    let mut by_town_heads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (hh_id, mut mems) in hh_candidates {
+        mems.sort_by(|a, b| {
+            let score = |id: &str| -> u8 {
+                delta.actors.get(id).map_or(3, |x| {
+                    if x.origin_pack == "island_born" {
+                        3
+                    } else if x.household_bond.contains("當家")
+                        || x.household_bond.contains("掌櫃")
+                        || x.household_bond.contains("鋪主")
+                        || x.household_bond.contains("堂主")
+                        || x.household_bond == "一家之主"
+                    {
+                        0
+                    } else {
+                        1
+                    }
+                })
+            };
+            score(a).cmp(&score(b)).then_with(|| a.cmp(b))
+        });
+        if let Some(hid) = mems.first() {
+            let slug = settlement_slug_of(&hh_id).to_string();
+            by_town_heads.entry(slug).or_default().push(hid.clone());
         }
     }
 
@@ -188,11 +218,18 @@ pub fn generate_island_canonical_arcs(
                     CURRENT_SOLAR_YEAR - 1
                 };
                 let town_zh = settlement_name_zh(doc, ha);
+                let is_coastal = town_slug != "greypine_post"
+                    && doc
+                        .nodes
+                        .get(&ha.home_node)
+                        .and_then(|nd| doc.cells.get(&nd.cell_id.to_string()))
+                        .is_some_and(|c| c.is_coast);
                 let arc_id = format!("arc:v3:{town_slug}:{i}:{j}:{slot}");
                 let arc = build_town_ecological_arc(
                     arc_id,
                     town_slug,
                     &town_zh,
+                    is_coastal,
                     ev_year,
                     pair_seed >> 8,
                     &ha.actor_id,
@@ -293,12 +330,18 @@ pub fn render_deterministic_shiji_bio(
         .next()
         .unwrap_or(&a.appearance)
         .trim_end_matches('。');
-    let is_inland_town = !matches!(
-        town_slug,
-        "white_gull_harbor" | "gull_tail_port" | "west_strait_ferry" | "north_cape_beacon"
-    ) && !town_zh.contains('灣')
-        && !town_zh.contains('塢')
-        && !town_zh.contains('濱');
+    let is_inland_town = town_slug == "greypine_post"
+        || doc
+            .nodes
+            .get(&a.home_node)
+            .and_then(|nd| doc.cells.get(&nd.cell_id.to_string()))
+            .is_some_and(|c| !c.is_coast)
+        || (!matches!(
+            town_slug,
+            "white_gull_harbor" | "gull_tail_port" | "west_strait_ferry" | "north_cape_beacon"
+        ) && !town_zh.contains('灣')
+            && !town_zh.contains('塢')
+            && !town_zh.contains('濱'));
     let clean_app = if is_inland_town && raw_app.contains("潮間鹽漬") {
         format!(
             "山林風霜鍛出的結實身板，衣角沾著松針與紅土細泥，常年操持{}營生",
@@ -308,10 +351,16 @@ pub fn render_deterministic_shiji_bio(
         raw_app.to_string()
     };
     let clean_prov = a.bound_weapon.provenance.trim_end_matches('。');
+    let anc_clean = a.ancestor_note_zh.trim().trim_end_matches('。');
+    let anc_clause = if !anc_clean.is_empty() && !anc_clean.chars().any(|c| c.is_ascii_digit()) {
+        format!("論起家世，{anc_clean}。")
+    } else {
+        String::new()
+    };
     let lens = (splitmix64(a.soul_seed ^ 0x7719) % 4) as usize;
     let p1 = match lens {
         0 => format!(
-            "走進{door_zh}，常能看見{name}操持{role}的身影。這位太陽曆{birth_zh}年出生的{race}{bond}，{clean_app}；手邊常年帶著那件{wname}，{clean_prov}。在{town_zh}街坊眼裡，{name}{ethos_clause}。",
+            "走進{door_zh}，常能看見{name}操持{role}的身影。這位太陽曆{birth_zh}年出生的{race}{bond}，{clean_app}；手邊常年帶著那件{wname}，{clean_prov}。{anc_clause}在{town_zh}街坊眼裡，{name}{ethos_clause}。",
             name = a.display_name,
             role = a.role,
             race = a.race,
@@ -319,21 +368,21 @@ pub fn render_deterministic_shiji_bio(
             wname = a.bound_weapon.name,
         ),
         1 => format!(
-            "{name}手裡那件{wname}，{clean_prov}，平日總隨身帶在{door_zh}的屋簷內外。{name}生於太陽曆{birth_zh}年，身為屋裡的{bond}，日常以{role}營生，{clean_app}；{ethos_clause}，在{town_zh}一帶算得上知根知底的熟面孔。",
+            "{name}手裡那件{wname}，{clean_prov}，平日總隨身帶在{door_zh}的屋簷內外。{name}生於太陽曆{birth_zh}年，身為屋裡的{bond}，日常以{role}營生，{clean_app}；{anc_clause}{ethos_clause}，在{town_zh}一帶算得上知根知底的熟面孔。",
             name = a.display_name,
             wname = a.bound_weapon.name,
             bond = a.household_bond,
             role = a.role,
         ),
         2 => format!(
-            "在{town_zh}提起{door_zh}的{name}，熟識的鄰里多半先想到那件不離身的{wname}，{clean_prov}。{name}於太陽曆{birth_zh}年出生，{clean_app}，在門戶裡擔著{bond}與{role}的擔子，{ethos_clause}。",
+            "在{town_zh}提起{door_zh}的{name}，熟識的鄰里多半先想到那件不離身的{wname}，{clean_prov}。{name}於太陽曆{birth_zh}年出生，{clean_app}，在門戶裡擔著{bond}與{role}的擔子；{anc_clause}{ethos_clause}。",
             name = a.display_name,
             wname = a.bound_weapon.name,
             bond = a.household_bond,
             role = a.role,
         ),
         _ => format!(
-            "{name}是{door_zh}的{bond}，太陽曆{birth_zh}年生，身為{race}{role}，{clean_app}。平日幹活總握著那把{wname}，{clean_prov}；在{town_zh}過日子，{ethos_clause}。",
+            "{name}是{door_zh}的{bond}，太陽曆{birth_zh}年生，身為{race}{role}，{clean_app}。平日幹活總握著那把{wname}，{clean_prov}；{anc_clause}在{town_zh}過日子，{ethos_clause}。",
             name = a.display_name,
             bond = a.household_bond,
             race = a.race,

@@ -29,6 +29,7 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
             && !a.household_id.is_empty()
             && !a.household_id.contains(":homestead:")
             && a.household_bond != "自立門戶屋主"
+            && a.origin_pack != "island_born"
         {
             hh_members
                 .entry(a.household_id.clone())
@@ -40,6 +41,7 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
     let mut touched_actors = 0usize;
 
     // 1. 第一步：以戶長為錨整戶逆推真實生年、單調世代輩分、具體行當與器物祖傳銘記
+    //    （若該戶已具備完整輩分且非新擴編／非通用工種，則僅補齊缺漏不改動既定生年！）
     for (hh_id, mem_ids) in &hh_members {
         let is_shop = hh_id.contains(":shop_");
         let is_porter = hh_id.ends_with(":porter");
@@ -59,6 +61,16 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
             continue;
         };
 
+        let hh_needs_schedule = mem_ids.iter().any(|id| {
+            delta.actors.get(id).is_some_and(|a| {
+                a.birth_year <= 0
+                    || a.household_bond.is_empty()
+                    || a.household_bond == "一家之主"
+                    || a.household_bond == "同戶親族"
+                    || a.household_bond == "家中眷屬"
+                    || a.origin_pack == "island_v6_expansion"
+            })
+        });
         let schedule = infer_household_birth_years_and_bonds(
             &head_race, is_shop, is_porter, fam_size, hh_seed,
         );
@@ -70,10 +82,15 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
             };
             let race = ro.race.clone();
             let seed = ro.soul_seed.max(1);
-            let (birth_year, bond) = schedule
-                .get(idx)
-                .copied()
-                .unwrap_or((CURRENT_SOLAR_YEAR - 25, "同屋親眷"));
+            let (birth_year, bond_str) = if hh_needs_schedule {
+                let (by, bd) = schedule
+                    .get(idx)
+                    .copied()
+                    .unwrap_or((CURRENT_SOLAR_YEAR - 25, "同屋親眷"));
+                (by, bd.to_string())
+            } else {
+                (ro.birth_year, ro.household_bond.clone())
+            };
             let new_role = if !is_shop
                 && !is_porter
                 && idx > 0
@@ -83,10 +100,30 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
             } else {
                 ro.role.clone()
             };
-            let anc_note = if is_shop && idx > 0 {
+            let anc_note = if !ro.ancestor_note_zh.is_empty()
+                && ro.origin_pack != "island_v6_expansion"
+            {
+                ro.ancestor_note_zh.clone()
+            } else if is_shop && idx > 0 {
                 format!("拜在{}門下學藝，鋪裡規矩嚴實", head_name)
             } else if is_porter {
                 "早年隨遠洋木船在風浪裡討生活，落腳港務碼頭多年".to_string()
+            } else if ro.home_node.contains("south_suburb_h_")
+                || ro.home_node.contains("wagon_wright_h_")
+            {
+                format!(
+                    "{}一門自太陽曆二七四年東西官道貫通後便在白鷗港南門關廂起屋立業，專伺過嶺車馬與行商貨路",
+                    head_name
+                )
+            } else if ro.home_node.contains("outer_shipyard_h_")
+                || ro.home_node.contains("salt_kiln_h_")
+            {
+                format!(
+                    "{}一脈自太陽曆二九六年海峽關稅改制後落腳東灣外港船塢與鹽窯一帶，憑遠洋修船與醃魚手藝安身",
+                    head_name
+                )
+            } else if hh_id.starts_with("hh:burg_") {
+                format!("{}一戶世居銀鷗島鄉野村塢，靠田海山林手藝自食其力", head_name)
             } else {
                 match race.as_str() {
                     "精靈" => format!("{}一脈自開港早年便在島上林灣定居", head_name),
@@ -100,12 +137,17 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
                     "精靈" => format!("{}長年順手養出的舊器，木柄溫潤合手", head_name),
                     _ => format!("{}接手家業時重打整修的隨身吃飯傢伙", head_name),
                 }
-            } else if is_shop {
-                format!("入鋪拜師時由師父{}親手交下的學藝傢伙", head_name)
+            } else if is_shop || bond_str == "寄居學徒" {
+                format!("入戶拜師時由師父{}親手交下的學藝傢伙", head_name)
             } else {
                 format!("由家裡當家{}分派操持活計的隨身器具", head_name)
             };
             let is_inland = hh_id.starts_with("hh:greypine_post:")
+                || doc
+                    .nodes
+                    .get(&ro.home_node)
+                    .and_then(|n| doc.cells.get(&n.cell_id.to_string()))
+                    .is_some_and(|c| !c.is_coast)
                 || doc
                     .households
                     .iter()
@@ -115,9 +157,14 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
 
             if let Some(actor) = delta.actors.get_mut(aid) {
                 actor.birth_year = birth_year;
-                actor.household_bond = bond.to_string();
+                actor.household_bond = bond_str.clone();
                 actor.role = new_role.clone();
-                if actor.appearance.starts_with("常年在島上從事") || actor.appearance.contains('・')
+                if actor.appearance.starts_with("常年在島上從事")
+                    || actor.appearance.starts_with("常年在海島坊巷從事")
+                    || actor.appearance.starts_with("扎根鄉野村塢的")
+                    || actor.appearance.starts_with("日常以")
+                    || actor.appearance.contains('・')
+                    || actor.origin_pack == "island_v6_expansion"
                 {
                     actor.appearance =
                         natural_age_appearance(&race, &new_role, birth_year, seed, is_inland);
@@ -136,7 +183,7 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
                 actor.rev = actor.rev.saturating_add(1);
                 actor.dirty = true;
                 touched_actors += 1;
-                member_profiles.push((aid.clone(), actor.display_name.clone(), bond.to_string()));
+                member_profiles.push((aid.clone(), actor.display_name.clone(), bond_str));
             }
         }
 
@@ -403,11 +450,9 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
 
     // 4. 跨戶日常雙邊因果本末已全面升格由 `causal_arcs::apply_gazetteer_v3_upgrade`（`arc:v3:*` 五鎮生態自洽引擎）統一掌管
 
-    // 5. 第四步：按種族壽命與行業地緣，精準銜接白鷗公史歷史脈絡點（避免自我指涉！）
+    // 5. 第四步：按種族壽命、街巷與地理分區，精準銜接銀鷗島五大公史歷史脈絡點（123 開港／238 封坑／274 官道關廂／296 關稅船塢／326 南岸船疫）
+    //    嚴守公史 <= 20%、微歷史 >= 80%，避免自我指涉！
     for (hh_id, mems) in &hh_members {
-        if !hh_id.starts_with("hh:white_gull_harbor:") {
-            continue;
-        }
         let Some(head_id) = mems.first() else {
             continue;
         };
@@ -417,112 +462,352 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
         let race = head_ro.race.clone();
         let role = head_ro.role.clone();
         let home_node = head_ro.home_node.clone();
+        let is_wgh = hh_id.starts_with("hh:white_gull_harbor:");
+        let is_v6 = head_ro.origin_pack == "island_v6_expansion";
+        let home_cell = doc.nodes.get(&home_node).map_or(0, |n| n.cell_id);
+        let cell_res = doc
+            .cells
+            .get(&home_cell.to_string())
+            .map_or("", |c| c.resource_slug.as_str());
 
-        if race == "矮人" || home_node.contains("iron_anvil_ln") || home_node.contains("bal_forge")
-        {
-            for aid in mems {
-                let stance = if race == "矮人" {
-                    PartyStance::BeneficiaryOrDebtor
-                } else {
-                    PartyStance::WitnessOrPeer
-                };
-                let (cp_id, cp_name) = if aid == "res:white_gull_harbor:shop_0_0" {
-                    ("ghost:north_mine", "北林封坑先輩")
-                } else {
-                    ("res:white_gull_harbor:shop_0_0", "鐵砧巴爾")
-                };
-                inject_event_into_actor(
-                    delta,
-                    aid,
-                    "hist:wgh:epoch_238_mine_seal",
-                    238,
-                    "oi:white_gull_harbor:smithy_st",
-                    cp_id,
-                    cp_name,
-                    stance,
-                    EventLayer::PublicSkeleton,
-                    0xE238,
-                    "當年北林深坑挖穿荒氣地隙驚出吞石巨蛛，矮人匠師打入重鐵楔封死坑口，入城合築北段八角石牆",
-                    "北林老礦坑被迫打入鐵楔封死那年，矮人先輩帶著最後幾爐精鐵退入白鷗港闢出鐵匠街，老坑暗門至今留在灰松斷橋下",
-                    "鐵匠街與鐵砧巷的石基，正是太陽曆 238 年北林矮人封坑入城時與港方合龍築起的",
-                    aid == "res:white_gull_harbor:shop_0_0",
-                );
+        if is_wgh {
+            // 白鷗港牆內外：238 北林矮人封坑
+            if race == "矮人"
+                || home_node.contains("iron_anvil_ln")
+                || home_node.contains("bal_forge")
+            {
+                for aid in mems {
+                    let stance = if race == "矮人" {
+                        PartyStance::BeneficiaryOrDebtor
+                    } else {
+                        PartyStance::WitnessOrPeer
+                    };
+                    let (cp_id, cp_name) = if aid == "res:white_gull_harbor:shop_0_0" {
+                        ("ghost:north_mine", "北林封坑先輩")
+                    } else {
+                        ("res:white_gull_harbor:shop_0_0", "鐵砧巴爾")
+                    };
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:wgh:epoch_238_mine_seal",
+                        238,
+                        "oi:white_gull_harbor:smithy_st",
+                        cp_id,
+                        cp_name,
+                        stance,
+                        EventLayer::PublicSkeleton,
+                        0xE238,
+                        "當年北林深坑挖穿荒氣地隙驚出吞石巨蛛，矮人匠師打入重鐵楔封死坑口，入城合築北段八角石牆",
+                        "北林老礦坑被迫打入鐵楔封死那年，矮人先輩帶著最後幾爐精鐵退入白鷗港闢出鐵匠街，老坑暗門至今留在灰松斷橋下",
+                        "鐵匠街與鐵砧巷的石基，正是太陽曆 238 年北林矮人封坑入城時與港方合龍築起的",
+                        aid == "res:white_gull_harbor:shop_0_0",
+                    );
+                }
             }
-        }
 
-        if race != "矮人"
-            && (race == "精靈"
-                || hh_id.ends_with(":porter")
-                || home_node.contains("old_well_ln")
-                || home_node.contains("south_wall_ln"))
-        {
-            for aid in mems {
-                let (stance, cp_id, cp_name) = if race == "獸人" {
-                    (
-                        PartyStance::BeneficiaryOrDebtor,
-                        "ghost:first_settlers",
-                        "東灣開港船隊",
-                    )
-                } else if race == "精靈" {
-                    (
+            // 白鷗港牆內老戶與長壽精靈：123 開港立寨
+            if race != "矮人"
+                && !is_v6
+                && (race == "精靈"
+                    || hh_id.ends_with(":porter")
+                    || home_node.contains("old_well_ln")
+                    || home_node.contains("south_wall_ln"))
+            {
+                for aid in mems {
+                    let (stance, cp_id, cp_name) = if race == "獸人" {
+                        (
+                            PartyStance::BeneficiaryOrDebtor,
+                            "ghost:first_settlers",
+                            "東灣開港船隊",
+                        )
+                    } else if race == "精靈" {
+                        (
+                            PartyStance::WitnessOrPeer,
+                            "ghost:wild_clan",
+                            "灰松林原住散部",
+                        )
+                    } else {
+                        (
+                            PartyStance::BenefactorOrCreditor,
+                            "ghost:wild_clan",
+                            "灰松林原住散部",
+                        )
+                    };
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:wgh:epoch_123_founding",
+                        123,
+                        "oi:white_gull_harbor:dock",
+                        cp_id,
+                        cp_name,
+                        stance,
+                        EventLayer::PublicSkeleton,
+                        0xE123,
+                        "先遣船隊在東灣拋錨平荒立寨，靠幾代人聚起百戶煙火才鎮住海岬荒氣",
+                        "當年開港征荒把不肯入城的原住散部逼進北面灰松林深谷，如今林裡的灰耳部族便是那時退入山林的遠支",
+                        "白鷗港最初只是東灣亂石灘上的木埠哨寨，歷經兩百餘年拋石築堤才成今日規模",
+                        false,
+                    );
+                }
+            }
+
+            // 白鷗港南門關廂（車行木匠巷、南關街）：274 東西百五十里官道貫通與南門關廂起市
+            if home_node.contains("south_suburb_h_") || home_node.contains("wagon_wright_h_") {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:island:epoch_274_highway",
+                        274,
+                        "oi:white_gull_harbor:south_suburb_st",
+                        "ghost:highway_builders",
+                        "東西官道築路工隊",
                         PartyStance::WitnessOrPeer,
-                        "ghost:wild_clan",
-                        "灰松林原住散部",
-                    )
-                } else {
-                    (
-                        PartyStance::BenefactorOrCreditor,
-                        "ghost:wild_clan",
-                        "灰松林原住散部",
-                    )
-                };
-                inject_event_into_actor(
-                    delta,
-                    aid,
-                    "hist:wgh:epoch_123_founding",
-                    123,
-                    "oi:white_gull_harbor:dock",
-                    cp_id,
-                    cp_name,
-                    stance,
-                    EventLayer::PublicSkeleton,
-                    0xE123,
-                    "先遣船隊在東灣拋錨平荒立寨，靠幾代人聚起百戶煙火才鎮住海岬荒氣",
-                    "當年開港征荒把不肯入城的原住散部逼進北面灰松林深谷，如今林裡的灰耳部族便是那時退入山林的遠支",
-                    "白鷗港最初只是東灣亂石灘上的木埠哨寨，歷經兩百餘年拋石築堤才成今日規模",
-                    false,
-                );
+                        EventLayer::PublicSkeleton,
+                        0xE274,
+                        "太陽曆二七四年貫通東西百五十里碎石官道並在灰松林設驛換馬後，南門石牆外開始聚起車行與客棧關廂",
+                        "當年石牆內屋地已滿，修官道留下的車匠與商戶索性在南門官道口搭起木石關廂，成了進出島心的頭一站",
+                        "白鷗港南門關廂正是太陽曆二七四年貫通東西碎石官道後，隨雙馬篷車往來漸漸興起的城外新坊",
+                        false,
+                    );
+                }
             }
+
+            // 白鷗港商巷 ＋ 東灣外港船塢與鹽窯巷：296 海峽二成關稅與深水外港興起
+            if home_node.contains("sail_ln")
+                || home_node.contains("copper_ln")
+                || home_node.contains("cooper_ln")
+                || home_node.contains("outer_shipyard_h_")
+                || home_node.contains("salt_kiln_h_")
+                || role.contains("酒館")
+                || role.contains("車行")
+            {
+                for aid in mems {
+                    let (cp_id, cp_name) = if aid == "res:white_gull_harbor:shop_1_0" {
+                        ("ghost:harbor_customs", "港務稅司")
+                    } else {
+                        ("res:white_gull_harbor:shop_1_0", "瑪莎")
+                    };
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:wgh:epoch_296_tariff",
+                        296,
+                        "oi:white_gull_harbor:plaza",
+                        cp_id,
+                        cp_name,
+                        PartyStance::WitnessOrPeer,
+                        EventLayer::PublicSkeleton,
+                        0xE296,
+                        "自從對主陸九邦反課二成關稅、改與羅泉等七邦免稅通商後，港裡黑煤與鹽漬魚全改走熟客航線",
+                        "海峽那頭九國加稅、本港反課二成關稅後，吃水深的遠洋大船全湧進東灣外港修補船殼，帶旺了城外船塢與鹽窯",
+                        "港務公庫靠關稅與路權標金養護防波石堤，只是苦了夾在兩岸稅單中間的小行商",
+                        false,
+                    );
+                }
+            }
+            continue;
         }
 
-        if home_node.contains("sail_ln")
-            || home_node.contains("copper_ln")
-            || home_node.contains("cooper_ln")
-            || role.contains("酒館")
-            || role.contains("車行")
-        {
+        // 五鎮外其餘四鎮與 29 鄉村：每戶按地緣與種族精準銜接至多 1 樁契合的公史脈絡點
+        if hh_id.starts_with("hh:greypine_post:") {
+            if home_node.contains("warm_slope_herb") || role.contains("草藥") {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:island:epoch_326_plague",
+                        326,
+                        "oi:greypine_post:plaza",
+                        "ghost:south_quarantine",
+                        "南岸防疫封鎖隊",
+                        PartyStance::BenefactorOrCreditor,
+                        EventLayer::PublicSkeleton,
+                        0xE326,
+                        "太陽曆三二六年南岸船疫拉起封鎖木欄時，灰松林驛草藥戶連夜上暖坡採焙苦艾裝車送往南線救急",
+                        "南岸船疫封村那年林驛山坡的乾苦艾一度採空，各家藥棚連熬三旬藥湯才穩住東西驛道不染疫氣",
+                        "三二六年南岸船疫震動全島，幸虧灰松林驛高坡苦艾及時南運才守住中路驛道平安",
+                        false,
+                    );
+                }
+            } else if race == "矮人" {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:wgh:epoch_238_mine_seal",
+                        238,
+                        "oi:greypine_post:plaza",
+                        "ghost:north_mine",
+                        "北林封坑先輩",
+                        PartyStance::BeneficiaryOrDebtor,
+                        EventLayer::PublicSkeleton,
+                        0xE238,
+                        "北林深坑當年鑿穿荒氣地隙驚出吞石巨蛛，矮人匠師以重鐵楔封死坑口後分赴白鷗港與灰松林驛落腳",
+                        "老礦坑封死在灰松斷橋深處後，部分矮人先輩不願遠離山林便就近在灰松林驛支起石爐與木工坊",
+                        "灰松林北谷至今留著太陽曆二三八年矮人封死礦坑的鐵楔遺址，進山伐木者無不繞道而行",
+                        false,
+                    );
+                }
+            } else {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:island:epoch_274_highway",
+                        274,
+                        "oi:greypine_post:plaza",
+                        "ghost:highway_builders",
+                        "東西官道築路工隊",
+                        PartyStance::WitnessOrPeer,
+                        EventLayer::PublicSkeleton,
+                        0xE274,
+                        "東西百五十里碎石官道在太陽曆二七四年貫通，灰松林驛成為單程兩日路途唯一過夜換馬的心臟樞紐",
+                        "官道修通前這片林谷只是獵戶歇腳棚，自從雙馬篷車必在此地換馬過夜，驛坊才聚起客棧車棚與鋸木巷",
+                        "灰松林驛能從冷杉林間小哨長成百戶山驛，全賴太陽曆二七四年東西官道貫通之功",
+                        false,
+                    );
+                }
+            }
+        } else if hh_id.starts_with("hh:west_strait_ferry:") {
             for aid in mems {
-                let (cp_id, cp_name) = if aid == "res:white_gull_harbor:shop_1_0" {
-                    ("ghost:harbor_customs", "港務稅司")
-                } else {
-                    ("res:white_gull_harbor:shop_1_0", "瑪莎")
-                };
                 inject_event_into_actor(
                     delta,
                     aid,
                     "hist:wgh:epoch_296_tariff",
                     296,
-                    "oi:white_gull_harbor:plaza",
-                    cp_id,
-                    cp_name,
+                    "oi:west_strait_ferry:plaza",
+                    "ghost:harbor_customs",
+                    "海峽稅關與船會",
                     PartyStance::WitnessOrPeer,
                     EventLayer::PublicSkeleton,
                     0xE296,
-                    "自從對主陸九邦反課二成關稅、改與羅泉等七邦免稅通商後，港裡黑煤與鹽漬魚全改走熟客航線",
-                    "海峽那頭九國加稅、本港反課二成關稅後，跑舊線的小船商撐不住，不少改跑島內馬車貨運或私下摸黑走水路",
-                    "港務公庫靠關稅與路權標金養護防波石堤，只是苦了夾在兩岸稅單中間的小行商",
+                    "太陽曆二九六年兩岸互課二成關稅後，西峽渡口憑淺吃水平底渡輪與環島貨駁撐起了西岸短途轉運命脈",
+                    "海峽九邦加稅那年舊遠洋商行紛紛收縮，西峽渡口人家改做淺水擺渡與島內陸路接駁才保住滿街煙火",
+                    "西峽水淺流急容不下遠洋深船，反倒在二九六年關稅風波後成了靈活的環島貨駁要衝",
                     false,
                 );
+            }
+        } else if hh_id.starts_with("hh:gull_tail_port:") {
+            if home_node.contains("south_cape") || home_node.contains("salt_pan") {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:island:epoch_326_plague",
+                        326,
+                        "oi:gull_tail_port:plaza",
+                        "ghost:south_quarantine",
+                        "南岸防疫巡船",
+                        PartyStance::WitnessOrPeer,
+                        EventLayer::PublicSkeleton,
+                        0xE326,
+                        "太陽曆三二六年南岸爆發船疫時，鷗尾南岬漁船嚴守檢疫航道、趕曬防腐粗鹽支援北線才未波及漁港",
+                        "那場南岸船疫逼得南岬漁戶整整兩季不敢靠南岸孤礁，全靠外海黑潮魚汛與鹽埕粗鹽撐過來",
+                        "鷗尾漁港緊鄰南岸隔離帶邊緣，三二六年船疫之後港裡對陌生靠岸小船查驗格外嚴實",
+                        false,
+                    );
+                }
+            } else {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:wgh:epoch_296_tariff",
+                        296,
+                        "oi:gull_tail_port:plaza",
+                        "ghost:harbor_customs",
+                        "東灣船行",
+                        PartyStance::WitnessOrPeer,
+                        EventLayer::PublicSkeleton,
+                        0xE296,
+                    "二九六年改與羅泉等七邦免稅通商後，鷗尾漁港的鹽漬魚桶經白鷗港深水大船遠銷海外，外灣魚市與修船棚連年擴建",
+                    "兩岸關稅改制反倒讓黑潮鹽漬魚成了硬通貨，鷗尾外灣修船補網的活計這三十年來一直沒斷過",
+                    "鷗尾漁港守著暖寒洋流交會漁場，每逢秋汛魚市連白鷗港商船都要派人下來搶訂鹽魚桶",
+                    false,
+                );
+                }
+            }
+        } else if hh_id.starts_with("hh:north_cape_beacon:") {
+            for aid in mems {
+                inject_event_into_actor(
+                    delta,
+                    aid,
+                    "hist:wgh:epoch_123_founding",
+                    123,
+                    "oi:north_cape_beacon:plaza",
+                    "ghost:first_settlers",
+                    "北岬燈塔守望先輩",
+                    PartyStance::WitnessOrPeer,
+                    EventLayer::PublicSkeleton,
+                    0xE123,
+                    "自開港早年先人在北岬玄武岩斷崖築起鯨油燈塔以來，海風北塢世代替過海商船守住北航道這盞不滅孤火",
+                    "寒流霧季裡北岬峭壁暗礁密布，若非開港早年便立下燈塔與背風石塢，遠洋船根本繞不過島北",
+                    "海風北塢雖偏遠寒冷，卻是開港兩百年來全島最不能斷火的北航道指路燈塔",
+                    false,
+                );
+            }
+        } else if hh_id.starts_with("hh:burg_") {
+            // 29 鄉村按資源與區位銜接一樁對應公史（南岸疫區／北礦矮人／官道沿線）
+            if matches!(home_cell, 4777 | 4776) || cell_res == "quarantine_wormwood" {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:island:epoch_326_plague",
+                        326,
+                        &home_node,
+                        "ghost:south_quarantine",
+                        "南岸防疫木欄",
+                        PartyStance::BeneficiaryOrDebtor,
+                        EventLayer::PublicSkeleton,
+                        0xE326,
+                        "太陽曆三二六年南岸船疫封村那年，倖存鄉親靠熬煮苦艾湯與隔欄換糧才熬過最險峻的秋冬",
+                        "三二六年封鎖木欄立起後南岸村塢便與主鎮隔絕往來，活下來的人靠採艾與守望鄰里硬是撐住村火",
+                        "南岸隔離帶裡留下的村莊都記得三二六年那場船疫，對草藥與潔淨井水看得比銅板還重",
+                        false,
+                    );
+                }
+            } else if race == "矮人" || matches!(cell_res, "iron_ore" | "black_coal") {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:wgh:epoch_238_mine_seal",
+                        238,
+                        &home_node,
+                        "ghost:north_mine",
+                        "北林封坑先輩",
+                        PartyStance::WitnessOrPeer,
+                        EventLayer::PublicSkeleton,
+                        0xE238,
+                        "自太陽曆二三八年北林深坑封閉後，全島打鐵所需的黑煤與粗鐵改由外圍淺層礦村分散開採供應五鎮",
+                        "北林老礦坑驚出巨蛛封死後，鄉間煤鐵村落便嚴守只挖淺層露天礦脈的老規矩，絕不往荒氣深處掘進",
+                        "老一輩採礦人都拿二三八年北林封坑當戒尺，進坑前必先試風驗氣",
+                        false,
+                    );
+                }
+            } else if is_v6 {
+                for aid in mems {
+                    inject_event_into_actor(
+                        delta,
+                        aid,
+                        "hist:island:epoch_274_highway",
+                        274,
+                        &home_node,
+                        "ghost:highway_builders",
+                        "東西官道車隊",
+                        PartyStance::WitnessOrPeer,
+                        EventLayer::PublicSkeleton,
+                        0xE274,
+                        "太陽曆二七四年東西官道貫通後，鄉野村塢的粗麥、乾魚與林材才有了穩當銷往五鎮的車船活路",
+                        "以前鄉下村落過冬全靠自給自足，自從官道篷車與環島貨駁定班往來，村口才陸續添起新屋灶火",
+                        "鄉野村塢雖人煙稀疏，但每逢官道篷車或環島貨駁經過總能把山海土產換回粗鹽與農具",
+                        false,
+                    );
+                }
             }
         }
     }

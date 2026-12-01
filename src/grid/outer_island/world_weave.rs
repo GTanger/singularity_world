@@ -257,15 +257,37 @@ pub fn apply_world_lineage_and_memory_weave(
                     } else {
                         (tie_flags::MASTER_DISCIPLE, "同鋪師兄弟", "同鋪師兄弟")
                     }
+                } else if sa.bond == "寄居學徒" || sb.bond == "寄居學徒" {
+                    if i == 0 {
+                        (tie_flags::MASTER_DISCIPLE, "寄居學徒", "授業東家")
+                    } else if j == 0 {
+                        (tie_flags::MASTER_DISCIPLE, "授業東家", "寄居學徒")
+                    } else if sa.bond == "寄居學徒" {
+                        (tie_flags::PEER_COHORT, "東家屋裡人", "寄居學徒")
+                    } else {
+                        (tie_flags::PEER_COHORT, "寄居學徒", "東家屋裡人")
+                    }
                 } else if sa.bond == "同堂伴侶" || sb.bond == "同堂伴侶" {
                     if i == 0 || j == 0 {
                         (tie_flags::IN_LAW, "結髮伴侶", "結髮伴侶")
-                    } else if sb.bond.contains("大輩") || sb.bond.contains("小輩") {
+                    } else if sb.bond.contains("大輩")
+                        || sb.bond.contains("小輩")
+                        || sb.bond.contains("幼輩")
+                        || sb.bond == "新生接班晚輩"
+                    {
                         (tie_flags::BLOOD_KIN, "膝下晚輩", "屋內尊長")
-                    } else if sa.bond.contains("大輩") || sa.bond.contains("小輩") {
+                    } else if sa.bond.contains("大輩")
+                        || sa.bond.contains("小輩")
+                        || sa.bond.contains("幼輩")
+                        || sa.bond == "新生接班晚輩"
+                    {
                         (tie_flags::BLOOD_KIN, "屋內尊長", "膝下晚輩")
                     } else if sb.bond.contains("長老") || sb.bond.contains("老輩") {
                         (tie_flags::IN_LAW, "屋內老輩", "入門伴侶")
+                    } else if sa.bond.contains("長老") || sa.bond.contains("老輩") {
+                        (tie_flags::IN_LAW, "入門伴侶", "屋內老輩")
+                    } else if sa.bond == "同宗手足" || sb.bond == "同宗手足" {
+                        (tie_flags::IN_LAW, "妯娌叔伯親眷", "妯娌叔伯親眷")
                     } else {
                         (tie_flags::IN_LAW, "入門伴侶", "屋內老輩")
                     }
@@ -273,8 +295,17 @@ pub fn apply_world_lineage_and_memory_weave(
                     (tie_flags::BLOOD_KIN, "家中老輩", "當家晚輩")
                 } else if sa.bond.contains("長老") || sa.bond.contains("老輩") {
                     (tie_flags::BLOOD_KIN, "膝下孫輩", "家中長老")
-                } else if i == 0 && (sb.bond.contains("大輩") || sb.bond.contains("小輩")) {
-                    (tie_flags::BLOOD_KIN, "膝下晚輩", "當家尊長")
+                } else if (i == 0 || sa.bond == "同宗手足")
+                    && (sb.bond.contains("大輩")
+                        || sb.bond.contains("小輩")
+                        || sb.bond.contains("幼輩")
+                        || sb.bond == "新生接班晚輩")
+                {
+                    if sa.bond == "同宗手足" {
+                        (tie_flags::BLOOD_KIN, "侄輩晚生", "叔伯長輩")
+                    } else {
+                        (tie_flags::BLOOD_KIN, "膝下晚輩", "當家尊長")
+                    }
                 } else {
                     (tie_flags::BLOOD_KIN, "同屋手足", "同屋手足")
                 };
@@ -601,12 +632,16 @@ pub fn apply_world_lineage_and_memory_weave(
             "",
             "",
         );
-        // 屋內隨業大輩／小輩連向舅姨外家（讓年輕一代天然擁有跨巷／跨鎮外家親戚！）
+        // 屋內隨業大輩／小輩／幼輩連向舅姨外家（讓年輕一代天然擁有跨巷／跨鎮外家親戚！）
         for child_id in mems.iter().skip(1) {
             let Some(cs) = snaps.get(child_id) else {
                 continue;
             };
-            if !cs.bond.contains("大輩") && !cs.bond.contains("小輩") {
+            if !cs.bond.contains("大輩")
+                && !cs.bond.contains("小輩")
+                && !cs.bond.contains("幼輩")
+                && cs.bond != "新生接班晚輩"
+            {
                 continue;
             }
             let visit_yr = (cs.birth_year + 10).min(CURRENT_SOLAR_YEAR - 1);
@@ -662,7 +697,11 @@ pub fn apply_world_lineage_and_memory_weave(
                 .push(aid.clone());
         } else if s.bond.contains("大輩")
             || s.bond.contains("小輩")
+            || s.bond.contains("幼輩")
             || s.bond == "入室學徒"
+            || s.bond == "寄居學徒"
+            || s.bond == "同宗手足"
+            || s.bond == "新生接班晚輩"
             || !s.bond.contains("當家")
         {
             craft_youth

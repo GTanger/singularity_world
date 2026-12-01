@@ -137,6 +137,7 @@ pub(super) fn concrete_member_craft_role(
     seed: u64,
 ) -> &'static str {
     let pick_b = (seed & 1) == 0;
+    let pick_c = ((seed >> 2) % 3) as usize;
     if head_role.contains("鍛鐵") {
         match member_idx {
             1 => {
@@ -146,18 +147,30 @@ pub(super) fn concrete_member_craft_role(
                     "選炭理鐵匠"
                 }
             }
-            _ => {
+            2 => {
                 if pick_b {
                     "鍛坊幫錘"
                 } else {
                     "淬火磨刃手"
                 }
             }
+            _ => match pick_c {
+                0 => "選炭理鐵匠",
+                1 => "淬火磨刃手",
+                _ => "鍛坊幫錘",
+            },
         }
     } else if head_role.contains("石工") {
         match member_idx {
             1 => "刻石理縫工",
-            _ => "鑿石搬料手",
+            2 => "鑿石搬料手",
+            _ => {
+                if pick_b {
+                    "砌基修石工"
+                } else {
+                    "鑿石搬料手"
+                }
+            }
         }
     } else if head_role.contains("木匠") {
         match member_idx {
@@ -168,18 +181,30 @@ pub(super) fn concrete_member_craft_role(
                     "桐油上漆手"
                 }
             }
-            _ => {
+            2 => {
                 if pick_b {
                     "鋸木幫手"
                 } else {
                     "箍桶學徒"
                 }
             }
+            _ => match pick_c {
+                0 => "修船填縫手",
+                1 => "桐油上漆手",
+                _ => "鋸木幫手",
+            },
         }
     } else if head_role.contains("皮匠") {
         match member_idx {
             1 => "鞣革縫線匠",
-            _ => "刮皮硝製手",
+            2 => "刮皮硝製手",
+            _ => {
+                if pick_b {
+                    "製鞍縫革手"
+                } else {
+                    "刮皮硝製手"
+                }
+            }
         }
     } else if head_role.contains("漁") {
         match member_idx {
@@ -190,44 +215,82 @@ pub(super) fn concrete_member_craft_role(
                     "鹽漬剖魚手"
                 }
             }
-            _ => {
+            2 => {
                 if pick_b {
                     "搖櫓隨船手"
                 } else {
                     "曬魚收網工"
                 }
             }
+            _ => match pick_c {
+                0 => "補網理線手",
+                1 => "曬魚收網工",
+                _ => "鹽漬剖魚手",
+            },
         }
     } else if head_role.contains("獵") {
         match member_idx {
             1 => "燻肉製革手",
-            _ => "巡林削箭手",
+            2 => "巡林削箭手",
+            _ => {
+                if pick_b {
+                    "設套循跡手"
+                } else {
+                    "燻肉製革手"
+                }
+            }
         }
     } else if head_role.contains("草藥") {
         match member_idx {
             1 => "焙藥分揀師",
-            _ => "採藥熬湯手",
+            2 => "採藥熬湯手",
+            _ => {
+                if pick_b {
+                    "晾艾製膏手"
+                } else {
+                    "採藥熬湯手"
+                }
+            }
         }
     } else if head_role.contains("農") {
         match member_idx {
             1 => "播種理畦農戶",
-            _ => "挑水刈麥手",
+            2 => "挑水刈麥手",
+            _ => match pick_c {
+                0 => "打穀曬麥手",
+                1 => "播種理畦農戶",
+                _ => "挑水刈麥手",
+            },
         }
     } else if head_role.contains("苦力") || head_role.contains("水手") || head_role.contains("船")
     {
         match member_idx {
             1 => "絞繩補帆手",
-            _ => "扛包理艙手",
+            2 => "扛包理艙手",
+            _ => {
+                if pick_b {
+                    "點箱記籌手"
+                } else {
+                    "絞繩補帆手"
+                }
+            }
         }
     } else {
         match member_idx {
             1 => "理貨記籌手",
-            _ => "跑街送貨手",
+            2 => "跑街送貨手",
+            _ => {
+                if pick_b {
+                    "盤庫點料手"
+                } else {
+                    "跑街送貨手"
+                }
+            }
         }
     }
 }
 
-/// 以當家屋主年齡為錨點，整戶一次推算所有成員之出生年與中性輩分稱謂，嚴格保證世代年齡單調合理！
+/// 以當家屋主年齡為錨點，整戶一次推算所有成員之出生年與中性輩分稱謂，嚴格保證世代年齡單調合理（支援 1..=6+ 口大戶）！
 pub(super) fn infer_household_birth_years_and_bonds(
     race: &str,
     is_shop: bool,
@@ -277,12 +340,32 @@ pub(super) fn infer_household_birth_years_and_bonds(
                     out.push((CURRENT_SOLAR_YEAR - sp_age, "同堂伴侶"));
                 }
             }
+            let mut c2_age = 60i16;
             if fam_size >= 3 {
                 let c1_age = 72 + ((r >> 16) % 24) as i16; // 比當家年輕至少 79 歲
                 out.push((CURRENT_SOLAR_YEAR - c1_age, "隨業大輩"));
                 if fam_size >= 4 {
-                    let c2_age = c1_age - (12 + ((r >> 22) % 14) as i16);
+                    c2_age = c1_age - (12 + ((r >> 22) % 14) as i16);
                     out.push((CURRENT_SOLAR_YEAR - c2_age, "隨業小輩"));
+                }
+            }
+            if fam_size >= 5 {
+                if has_elder {
+                    let sib_age = head_age - (16 + ((r >> 28) % 18) as i16);
+                    out.push((CURRENT_SOLAR_YEAR - sib_age, "同宗手足"));
+                } else {
+                    let elder_age = head_age + 65 + ((r >> 28) % 24) as i16;
+                    out.push((CURRENT_SOLAR_YEAR - elder_age, "家中長老"));
+                }
+            }
+            for extra in 5..fam_size {
+                let is_app = ((r >> (34 + extra)) % 2) == 0;
+                if is_app {
+                    let app_age = 58 + ((r >> 40) % 18) as i16;
+                    out.push((CURRENT_SOLAR_YEAR - app_age, "寄居學徒"));
+                } else {
+                    let yng_age = (c2_age - (10 + ((extra as i16 - 4) * 6))).max(24);
+                    out.push((CURRENT_SOLAR_YEAR - yng_age, "隨業幼輩"));
                 }
             }
         }
@@ -298,35 +381,75 @@ pub(super) fn infer_household_birth_years_and_bonds(
                     out.push((CURRENT_SOLAR_YEAR - sp_age, "同堂伴侶"));
                 }
             }
+            let mut c2_age = 40i16;
             if fam_size >= 3 {
                 let c1_age = 48 + ((r >> 16) % 18) as i16; // 比當家年輕至少 46 歲
                 out.push((CURRENT_SOLAR_YEAR - c1_age, "隨業大輩"));
                 if fam_size >= 4 {
-                    let c2_age = c1_age - (6 + ((r >> 22) % 9) as i16);
+                    c2_age = c1_age - (6 + ((r >> 22) % 9) as i16);
                     out.push((CURRENT_SOLAR_YEAR - c2_age, "隨業小輩"));
+                }
+            }
+            if fam_size >= 5 {
+                if has_elder {
+                    let sib_age = head_age - (10 + ((r >> 28) % 12) as i16);
+                    out.push((CURRENT_SOLAR_YEAR - sib_age, "同宗手足"));
+                } else {
+                    let elder_age = head_age + 52 + ((r >> 28) % 18) as i16;
+                    out.push((CURRENT_SOLAR_YEAR - elder_age, "家中老輩"));
+                }
+            }
+            for extra in 5..fam_size {
+                let is_app = ((r >> (34 + extra)) % 2) == 0;
+                if is_app {
+                    let app_age = 40 + ((r >> 40) % 14) as i16;
+                    out.push((CURRENT_SOLAR_YEAR - app_age, "寄居學徒"));
+                } else {
+                    let yng_age = (c2_age - (6 + ((extra as i16 - 4) * 4))).max(18);
+                    out.push((CURRENT_SOLAR_YEAR - yng_age, "隨業幼輩"));
                 }
             }
         }
         _ => {
-            // 人類與獸人：若有晚輩（fam_size >= 3），當家必 >= 38 歲，確保父母至少比長輩子女大 19 歲！
-            let min_head = if fam_size >= 3 { 39 } else { 28 };
-            let head_age = min_head + (r % 13) as i16; // 39..=51 或 28..=40
+            // 人類與獸人：若有晚輩（fam_size >= 3），當家必 >= 39 歲，確保父母至少比長輩子女大 20 歲！
+            let min_head = if fam_size >= 3 { 41 } else { 28 };
+            let head_age = min_head + (r % 12) as i16; // 41..=52 或 28..=39
             out.push((CURRENT_SOLAR_YEAR - head_age, "當家屋主"));
             if fam_size >= 2 {
                 if has_elder {
-                    let elder_age = head_age + 21 + ((r >> 10) % 8) as i16; // 60..=79
+                    let elder_age = head_age + 21 + ((r >> 10) % 8) as i16; // 62..=80
                     out.push((CURRENT_SOLAR_YEAR - elder_age, "家中老輩"));
                 } else {
                     let sp_age = head_age - 2 + ((r >> 10) % 5) as i16;
                     out.push((CURRENT_SOLAR_YEAR - sp_age, "同堂伴侶"));
                 }
             }
+            let mut c2_age = 16i16;
             if fam_size >= 3 {
-                let c1_age = (head_age - (20 + ((r >> 16) % 4) as i16)).clamp(18, 26);
+                let c1_age = (head_age - (20 + ((r >> 16) % 4) as i16)).clamp(19, 27);
                 out.push((CURRENT_SOLAR_YEAR - c1_age, "隨業大輩"));
                 if fam_size >= 4 {
-                    let c2_age = (c1_age - (2 + ((r >> 22) % 3) as i16)).max(15);
+                    c2_age = (c1_age - (2 + ((r >> 22) % 3) as i16)).max(16);
                     out.push((CURRENT_SOLAR_YEAR - c2_age, "隨業小輩"));
+                }
+            }
+            if fam_size >= 5 {
+                if has_elder {
+                    let sib_age = (head_age - (4 + ((r >> 28) % 6) as i16)).max(24);
+                    out.push((CURRENT_SOLAR_YEAR - sib_age, "同宗手足"));
+                } else {
+                    let elder_age = head_age + 21 + ((r >> 28) % 8) as i16;
+                    out.push((CURRENT_SOLAR_YEAR - elder_age, "家中老輩"));
+                }
+            }
+            for extra in 5..fam_size {
+                let is_app = ((r >> (34 + extra)) % 2) == 0;
+                if is_app {
+                    let app_age = 17 + ((r >> 40) % 5) as i16;
+                    out.push((CURRENT_SOLAR_YEAR - app_age, "寄居學徒"));
+                } else {
+                    let yng_age = (c2_age - (2 + ((extra as i16 - 4) * 2))).max(13);
+                    out.push((CURRENT_SOLAR_YEAR - yng_age, "隨業幼輩"));
                 }
             }
         }
@@ -342,36 +465,88 @@ pub(super) fn natural_age_appearance(
     is_inland: bool,
 ) -> String {
     let lived = (CURRENT_SOLAR_YEAR - birth_year).max(14);
+    let h1 = splitmix64(seed ^ 0x51A3);
     let stage = match race {
         "精靈" => {
             if lived >= 210 {
                 if is_inland {
-                    "眼尾帶著見過百餘年山嵐雪線的沉靜細紋"
-                } else {
+                    if h1.is_multiple_of(2) {
+                        "眼尾帶著見過百餘年山嵐雪線的沉靜細紋"
+                    } else {
+                        "長眉入鬢、舉止從容，衣褶裡似還帶著老松林的清冽氣息"
+                    }
+                } else if h1.is_multiple_of(2) {
                     "眼尾帶著見過百餘年潮汐的沉靜細紋"
+                } else {
+                    "眉宇透著久居海島的淡定氣韻，指節纖長卻留著風鹽薄繭"
                 }
             } else if lived >= 110 {
-                "神色清朗沉穩，指腹留著長年操持器物的薄繭"
-            } else {
+                if h1.is_multiple_of(2) {
+                    "神色清朗沉穩，指腹留著長年操持器物的薄繭"
+                } else {
+                    "身形修長俐落，雙眼總習慣先掃量屋簷風向與料件成色"
+                }
+            } else if h1.is_multiple_of(2) {
                 "眉目清雋年輕，舉止還帶著幾分新奇銳氣"
+            } else {
+                "腳步輕捷、神情專注，束髮麻帶繫得一絲不苟"
             }
         }
         "矮人" => {
             if lived >= 145 {
-                "濃密的鬢鬚已染灰霜，虎口老繭厚如鐵片"
+                if h1.is_multiple_of(2) {
+                    "濃密的鬢鬚已染灰霜，虎口老繭厚如鐵片"
+                } else {
+                    "眉骨寬厚、雙肩穩如岩柱，長鬚編了兩道銅環防著沾火"
+                }
             } else if lived >= 85 {
-                "肩背敦實如石墩，雙臂筋肉結實有力"
-            } else {
+                if h1.is_multiple_of(2) {
+                    "肩背敦實如石墩，雙臂筋肉結實有力"
+                } else {
+                    "厚實的前臂佈滿細碎炭印，站姿像釘在石板上一樣沉穩"
+                }
+            } else if h1.is_multiple_of(2) {
                 "鬍鬚剛蓄不久，手背還留著學藝時燙出的淺疤"
+            } else {
+                "嗓門洪亮、手腳麻利，厚布圍裙磨得邊緣起毛"
+            }
+        }
+        "獸人" => {
+            if lived >= 55 {
+                if h1.is_multiple_of(2) {
+                    "寬闊肩背帶著長年風霜壓出的厚實稜角，一雙大手掌紋深如刻痕"
+                } else {
+                    "灰白短髮襯著風霜臉龐，左腕纏著舊麻布護腕"
+                }
+            } else if lived >= 30 {
+                if h1.is_multiple_of(2) {
+                    "骨架寬厚結實，挽起的粗布袖下小臂繃著長年出力的線條"
+                } else {
+                    "步幅沉穩有力，粗礪手掌一看便知常年拉纜扛貨"
+                }
+            } else if h1.is_multiple_of(2) {
+                "眉眼爽利帶勁，扛活跑腿時總是衝在最前頭"
+            } else {
+                "精力充沛、肩頭寬厚，粗麻衫領口總敞著半截透氣"
             }
         }
         _ => {
             if lived >= 55 {
-                "兩鬢斑白、背脊微駝，一雙老手佈滿風霜裂紋"
+                if h1.is_multiple_of(2) {
+                    "兩鬢斑白、背脊微駝，一雙老手佈滿風霜裂紋"
+                } else {
+                    "眼角皺紋深似木紋，說話緩慢卻句句落在實處"
+                }
             } else if lived >= 30 {
-                "正值壯年當家，衣袖挽起、手掌磨得粗厚油亮"
-            } else {
+                if h1.is_multiple_of(2) {
+                    "正值壯年當家，衣袖挽起、手掌磨得粗厚油亮"
+                } else {
+                    "臉龐曬得略顯黝黑，神情俐落沉著，一看便知常年操持家計"
+                }
+            } else if h1.is_multiple_of(2) {
                 "眉眼尚帶少年氣，腳步輕快、袖口沾著活計碎屑"
+            } else {
+                "身板精瘦結實，束緊腰帶幹活時眼神格外認真"
             }
         }
     };
@@ -380,11 +555,27 @@ pub(super) fn natural_age_appearance(
     } else {
         "鞋緣沾著海港濕鹹泥印"
     };
+    let wind_cue = if is_inland {
+        "粗呢短襖領口總沾著幾根細碎松針"
+    } else {
+        "油布披肩邊角泛著海風吹出的淡白鹽霜"
+    };
+    let smell_cue = if is_inland {
+        "袖間常帶一股乾松木與灶煙混合的氣息"
+    } else {
+        "袖口常帶著淡淡桐油與鹹潮氣息"
+    };
     let detail_pool = [
         "腰間總別著順手小工具",
         mud_cue,
         "袖口縫補得乾淨俐落",
         "說話前習慣先打量來人手上的繭子",
+        wind_cue,
+        smell_cue,
+        "腰帶上繫著一隻磨得發亮的舊布錢袋",
+        "指節粗大有力，遞物接貨極為穩當",
+        "脖頸間常繞著一條禦寒粗毛巾",
+        "右腕綁著一條防磨的熟牛皮護帶",
     ];
     let pick = detail_pool[(splitmix64(seed ^ 0x9E37) as usize) % detail_pool.len()];
     format!("{}，{}（日常操持{}）", stage, pick, role)
