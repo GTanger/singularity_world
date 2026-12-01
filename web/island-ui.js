@@ -62,6 +62,7 @@
   };
 
   var SESSION_IDLE_MS = 30 * 60 * 1000;
+  var REGISTRATION_OPEN = false;
   var mapEnginesPromise = null;
 
   function ensureMapEnginesLoaded() {
@@ -69,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261130r65';
+    var ver = window.__OI_ASSET_VER || '20261130r66';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -537,7 +538,10 @@
     var submitBtn = byId('oi-auth-submit');
     var toggleBtn = byId('oi-auth-toggle');
     if (submitBtn) submitBtn.disabled = false;
-    if (toggleBtn) toggleBtn.disabled = false;
+    if (toggleBtn) {
+      toggleBtn.disabled = !REGISTRATION_OPEN;
+      toggleBtn.setAttribute('aria-disabled', REGISTRATION_OPEN ? 'false' : 'true');
+    }
     var msgEl = byId('oi-auth-msg');
     if (msgEl && typeof errMsg === 'string') {
       msgEl.textContent = errMsg;
@@ -560,11 +564,17 @@
     function setAuthBusy(busy) {
       appState.authInFlight = !!busy;
       submitBtn.disabled = !!busy;
-      toggleBtn.disabled = !!busy;
+      toggleBtn.disabled = !REGISTRATION_OPEN || !!busy;
+    }
+
+    if (!REGISTRATION_OPEN) {
+      appState.authMode = 'login';
+      toggleBtn.disabled = true;
+      toggleBtn.setAttribute('aria-disabled', 'true');
     }
 
     toggleBtn.addEventListener('click', function () {
-      if (appState.authInFlight) return;
+      if (!REGISTRATION_OPEN || appState.authInFlight) return;
       if (appState.authMode === 'login') {
         appState.authMode = 'create';
         submitBtn.textContent = '登記新身世';
@@ -608,7 +618,7 @@
       setAuthBusy(true);
       if (msgEl) msgEl.textContent = '正在核對港務通行冊……';
       apiJson('/api/rim/auth', 'POST', {
-        action: appState.authMode === 'create' ? 'create' : 'login',
+        action: (REGISTRATION_OPEN && appState.authMode === 'create') ? 'create' : 'login',
         player_id: pid,
         password: pw
       }).then(function (res) {

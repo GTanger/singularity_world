@@ -51,6 +51,11 @@ pub(super) fn handle_login(conn: &WsConnection, msg: &ClientMsg) {
 }
 
 pub(super) fn handle_create_character(conn: &WsConnection, msg: &ClientMsg) {
+    const REGISTRATION_OPEN: bool = false;
+    if !REGISTRATION_OPEN {
+        conn.send_error("目前暫停開放新帳號登記，請使用既有旅人帳號登入。");
+        return;
+    }
     if msg.player_id.is_empty() {
         conn.send_error(gametext::client("create_need_id"));
         return;

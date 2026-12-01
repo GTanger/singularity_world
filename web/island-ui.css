@@ -190,6 +190,22 @@ button, input, select {
   transform: scale(0.98);
 }
 
+.oi-btn:disabled,
+.oi-btn-disabled {
+  opacity: 0.48;
+  color: var(--ink-muted);
+  background: rgba(120, 114, 104, 0.16);
+  border-color: rgba(120, 114, 104, 0.28);
+  cursor: not-allowed;
+  filter: grayscale(0.6);
+  transform: none;
+}
+
+.oi-btn:disabled:hover,
+.oi-btn-disabled:hover {
+  background: rgba(120, 114, 104, 0.16);
+}
+
 .oi-btn-primary {
   flex: 1;
   background: var(--accent-main);

@@ -18,6 +18,8 @@ use crate::grid::substrate::rim_sim::global_rim;
 use crate::pg::{self, rim_persist};
 
 const SESSION_COOKIE_NAME: &str = "sw_rim_sid";
+/// 是否開放新旅人帳號登記（目前暫停開放，需改回 true 才會解鎖前後端註冊）。
+const REGISTRATION_OPEN: bool = false;
 /// 伺服器端工作階段絕對硬上限（12 小時）。
 const SESSION_HARD_TTL_SECS: i64 = 12 * 3600;
 /// 伺服器端背景／閒置逾時上限（30 分鐘；前端切分頁或背景時不送心跳，超時自動失效）。
@@ -153,6 +155,13 @@ fn authenticate_or_create_entity(
     let pid = body.player_id.trim().to_string();
     let password = body.password;
     let is_create = body.action == "create";
+
+    if is_create && !REGISTRATION_OPEN {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "目前暫停開放新帳號登記，請使用既有旅人帳號登入。".to_string(),
+        ));
+    }
 
     if pid.is_empty() {
         let key = if is_create {
@@ -461,5 +470,19 @@ mod tests {
         };
         assert!(!active_near_cap.is_expired(base + SESSION_HARD_TTL_SECS - 1));
         assert!(active_near_cap.is_expired(base + SESSION_HARD_TTL_SECS));
+    }
+
+    #[test]
+    fn registration_is_closed_when_flag_disabled() {
+        let res = authenticate_or_create_entity(RimAuthBody {
+            action: "create".to_string(),
+            player_id: "new_traveler".to_string(),
+            password: "password123".to_string(),
+            display_char: String::new(),
+            gender: String::new(),
+        });
+        assert!(!REGISTRATION_OPEN);
+        let err = res.expect_err("registration must reject create while closed");
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
     }
 }
