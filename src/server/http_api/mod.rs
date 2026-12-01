@@ -15,6 +15,7 @@ mod rooms;
 mod substrate_atlas;
 
 pub use admin::{AdminQuery, design_constants, wipe_entities};
+pub(crate) use admin::{is_admin_authorized, is_admin_request_authorized};
 pub use chronicle_api::{
     chronicle_actor_get, chronicle_article_get, chronicle_export_md_post, chronicle_index_get,
     chronicle_page_get, world_atlas_node_get, world_atlas_page_get, world_atlas_snapshot_get,
@@ -32,6 +33,9 @@ pub use island_api::{
 pub use player::{climate, game_time, player_room, topology};
 pub use rim_api::{rim_cmd, rim_state, spawn_rim_tick_loop};
 pub use rim_auth::{rim_auth_logout, rim_auth_me, rim_auth_post};
+pub(crate) use rim_auth::resolve_viewer_pid;
+#[cfg(test)]
+pub(crate) use rim_auth::insert_test_session_for_router;
 pub use rim_portrait_api::{rim_byok_get, rim_byok_post, rim_portrait_image, rim_portrait_regen};
 pub use rim_talk_api::{rim_talk_post, rim_trade_post};
 pub use rooms::{

@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261130r66';
+    var ver = window.__OI_ASSET_VER || '20261130r67';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -546,8 +546,7 @@
     if (msgEl && typeof errMsg === 'string') {
       msgEl.textContent = errMsg;
     }
-    // 登入畫面已秒開可操作，背景悄悄預載地圖引擎，玩家輸入完密語即可瞬間進港
-    setTimeout(function () { ensureMapEnginesLoaded(); }, 120);
+    // 遊戲地圖引擎屬 Zone 2 登入後資產，於 loadWorldAndMap 通過認證後並行載入
   }
 
   function bindAuthEvents() {

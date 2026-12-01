@@ -10,10 +10,7 @@ use crate::{config, model, store};
 use super::types::{RoomEditorExit, RoomEditorPos, RoomEditorRoomFile};
 
 pub(super) fn is_admin_authorized(cfg: &config::Server, query: &AdminQuery) -> bool {
-    if cfg.management_key.is_empty() {
-        return true;
-    }
-    query.mg_key.as_deref() == Some(&cfg.management_key)
+    crate::server::http_api::is_admin_authorized(cfg, query)
 }
 
 // ── 路徑常數 ──

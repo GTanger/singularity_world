@@ -26,6 +26,9 @@ const SESSION_HARD_TTL_SECS: i64 = 12 * 3600;
 const SESSION_IDLE_TTL_SECS: i64 = 30 * 60;
 /// 資料庫活動時間寫回節流間隔（秒），避免高頻心跳造成無謂寫鎖。
 const SESSION_DB_TOUCH_INTERVAL_SECS: i64 = 300;
+/// 登入失敗滑動視窗限流（5 分鐘內最多 10 次失敗，防暴力猜密語）。
+const AUTH_RATE_WINDOW_SECS: i64 = 300;
+const AUTH_RATE_MAX_FAILS: usize = 10;
 
 #[derive(Clone, Debug)]
 struct RimSessionRecord {
@@ -44,10 +47,95 @@ impl RimSessionRecord {
 
 static RIM_SESSIONS: LazyLock<RwLock<HashMap<String, RimSessionRecord>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+static AUTH_FAILURES: LazyLock<RwLock<HashMap<String, Vec<i64>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 
-fn build_session_cookie(sid: &str) -> String {
+fn is_https_request(headers: &HeaderMap) -> bool {
+    if headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+    {
+        return true;
+    }
+    headers
+        .get("cf-visitor")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("\"https\""))
+}
+
+fn extract_client_ip_key(headers: &HeaderMap) -> String {
+    if let Some(ip) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ip.to_string();
+    }
+    if let Some(ip) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ip.to_string();
+    }
+    "local".to_string()
+}
+
+fn is_auth_rate_limited(keys: &[String], now: i64) -> bool {
+    let Ok(mut guard) = AUTH_FAILURES.write() else {
+        return false;
+    };
+    let cutoff = now.saturating_sub(AUTH_RATE_WINDOW_SECS);
+    for key in keys {
+        if let Some(ts) = guard.get_mut(key) {
+            ts.retain(|&t| t > cutoff);
+            if ts.len() >= AUTH_RATE_MAX_FAILS {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn record_auth_failure(keys: &[String], now: i64) {
+    let Ok(mut guard) = AUTH_FAILURES.write() else {
+        return;
+    };
+    let cutoff = now.saturating_sub(AUTH_RATE_WINDOW_SECS);
+    if guard.len() > 2048 {
+        guard.retain(|_, ts| {
+            ts.retain(|&t| t > cutoff);
+            !ts.is_empty()
+        });
+    }
+    for key in keys {
+        let entry = guard.entry(key.clone()).or_default();
+        entry.retain(|&t| t > cutoff);
+        entry.push(now);
+    }
+}
+
+fn clear_auth_failures(keys: &[String]) {
+    if let Ok(mut guard) = AUTH_FAILURES.write() {
+        for key in keys {
+            guard.remove(key);
+        }
+    }
+}
+
+fn build_session_cookie(sid: &str, secure: bool) -> String {
     // 故意不設 Max-Age / Expires，維持瀏覽器 Session Cookie（關閉瀏覽器即失效）
-    format!("{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax")
+    let sec = if secure { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax{sec}")
+}
+
+fn build_clear_cookie(secure: bool) -> String {
+    let sec = if secure { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{sec}")
 }
 
 #[derive(Deserialize)]
@@ -95,7 +183,7 @@ pub(super) fn extract_sid_from_headers(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-pub(super) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
     let sid = extract_sid_from_headers(headers)?;
     let now = now_unix();
     let cached = RIM_SESSIONS.read().ok().and_then(|g| g.get(&sid).cloned());
@@ -295,11 +383,32 @@ fn authenticate_or_create_entity(
     Ok((pid, glyph, gender, seed))
 }
 
-pub async fn rim_auth_post(Json(body): Json<RimAuthBody>) -> Response {
+pub async fn rim_auth_post(headers: HeaderMap, Json(body): Json<RimAuthBody>) -> Response {
+    let now = now_unix();
+    let secure_cookie = is_https_request(&headers);
+    let ip_key = format!("ip:{}", extract_client_ip_key(&headers));
+    let pid_trim = body.player_id.trim().to_string();
+    let mut rate_keys = vec![ip_key];
+    if !pid_trim.is_empty() {
+        rate_keys.push(format!("pid:{pid_trim}"));
+    }
+    if is_auth_rate_limited(&rate_keys, now) {
+        return json_err(
+            StatusCode::TOO_MANY_REQUESTS,
+            "嘗試次數過多，請稍候 5 分鐘後再試。",
+        );
+    }
+
     let res = tokio::task::spawn_blocking(move || authenticate_or_create_entity(body)).await;
     let (pid, glyph, gender, soul_seed) = match res {
-        Ok(Ok(info)) => info,
-        Ok(Err((st, msg))) => return json_err(st, &msg),
+        Ok(Ok(info)) => {
+            clear_auth_failures(&rate_keys);
+            info
+        }
+        Ok(Err((st, msg))) => {
+            record_auth_failure(&rate_keys, now);
+            return json_err(st, &msg);
+        }
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "認證執行逾時"),
     };
 
@@ -337,7 +446,7 @@ pub async fn rim_auth_post(Json(body): Json<RimAuthBody>) -> Response {
     }
 
     let (world_clock, sky_time) = build_sky_time_payload();
-    let cookie = build_session_cookie(&sid);
+    let cookie = build_session_cookie(&sid, secure_cookie);
     let mut resp = Json(json!({
         "ok": true,
         "player_id": pid,
@@ -428,7 +537,7 @@ pub async fn rim_auth_logout(headers: HeaderMap) -> Response {
             .await;
         }
     }
-    let clear_cookie = format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+    let clear_cookie = build_clear_cookie(is_https_request(&headers));
     let mut resp = Json(json!({ "ok": true })).into_response();
     if let Ok(val) = HeaderValue::from_str(&clear_cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, val);
@@ -442,12 +551,16 @@ mod tests {
 
     #[test]
     fn session_cookie_omits_max_age_and_expires() {
-        let cookie = build_session_cookie("abc123");
+        let cookie = build_session_cookie("abc123", false);
         assert!(cookie.contains("sw_rim_sid=abc123"));
         assert!(cookie.contains("HttpOnly"));
         assert!(cookie.contains("SameSite=Lax"));
         assert!(!cookie.contains("Max-Age"));
         assert!(!cookie.contains("Expires"));
+        assert!(!cookie.contains("Secure"));
+
+        let https_cookie = build_session_cookie("abc123", true);
+        assert!(https_cookie.contains("; Secure"));
     }
 
     #[test]
@@ -484,5 +597,44 @@ mod tests {
         assert!(!REGISTRATION_OPEN);
         let err = res.expect_err("registration must reject create while closed");
         assert_eq!(err.0, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn auth_rate_limiter_blocks_after_max_failures_and_clears_on_success() {
+        let now = 1_800_000_000_i64;
+        let keys = vec![
+            "ip:test_rl_198.51.100.7".to_string(),
+            "pid:test_rl_user".to_string(),
+        ];
+        clear_auth_failures(&keys);
+        for i in 0..AUTH_RATE_MAX_FAILS {
+            assert!(!is_auth_rate_limited(&keys, now + i as i64));
+            record_auth_failure(&keys, now + i as i64);
+        }
+        assert!(is_auth_rate_limited(&keys, now + AUTH_RATE_MAX_FAILS as i64));
+        // 視窗期滿自動解鎖
+        assert!(!is_auth_rate_limited(
+            &keys,
+            now + AUTH_RATE_MAX_FAILS as i64 + AUTH_RATE_WINDOW_SECS + 1
+        ));
+        record_auth_failure(&keys, now + 20);
+        clear_auth_failures(&keys);
+        assert!(!is_auth_rate_limited(&keys, now + 21));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn insert_test_session_for_router(sid: &str, player_id: &str) {
+    let now = now_unix();
+    if let Ok(mut guard) = RIM_SESSIONS.write() {
+        guard.insert(
+            sid.to_string(),
+            RimSessionRecord {
+                player_id: player_id.to_string(),
+                created_unix: now,
+                last_active_unix: now,
+                last_db_touch_unix: now,
+            },
+        );
     }
 }

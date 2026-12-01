@@ -1,20 +1,10 @@
-// PWA Service Worker（v20261130r66：PixiJS WebGL2 60fps 5m 大地圖＋GPU 圖塊烘焙＋古羊皮紙手繪門牌＋室內 1m×1m 逐格水彩地圖）
-const CACHE = 'sw-shell-v20261130r66';
+// PWA Service Worker（v20261130r67：僅快取 Zone 1 公開登入外殼，Zone 2 遊戲資產受登入邊界保護）
+const CACHE = 'sw-shell-v20261130r67';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261130r66',
-  '/town-basemaps.js?v=20261130r66',
-  '/static-node-map.js?v=20261130r66',
-  '/vendor/pixi.min.js?v=20261130r66',
-  '/island-5m-webgl.js?v=20261130r66',
-  '/island-5m-engine.js?v=20261130r66',
-  '/island-indoor-engine.js?v=20261130r66',
-  '/island-ui.js?v=20261130r66',
-  '/data/island-5m-world.json?v=20261130r66',
-  '/maps/basemap/manifest.json?v=20261130r66',
-  '/maps/basemap/0/0/0.webp?v=20261130r66',
-  '/maps/tiles5m/terrain_lut.png?v=20261130r66',
+  '/island-ui.css?v=20261130r67',
+  '/island-ui.js?v=20261130r67',
   '/icon.svg',
   '/manifest.webmanifest'
 ];
@@ -43,13 +33,13 @@ self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   try {
     var u = new URL(e.request.url);
-    if (u.pathname.indexOf('/api/') === 0) return;
+    if (u.pathname.indexOf('/api/') === 0 || u.pathname === '/ws') return;
   } catch (_) {}
   var dest = e.request.destination;
   if (e.request.mode === 'navigate' || dest === 'document' || dest === 'script' || dest === 'style') {
     e.respondWith(
       fetch(e.request, { cache: 'reload' }).then(function (resp) {
-        if (resp && resp.ok) {
+        if (resp && resp.ok && resp.status === 200 && !resp.redirected) {
           var copy = resp.clone();
           caches.open(CACHE).then(function (cache) { cache.put(e.request, copy); }).catch(function () {});
         }

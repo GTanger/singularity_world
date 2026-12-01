@@ -83,20 +83,36 @@ pub fn handle_message(conn: &WsConnection, raw: &[u8]) {
             return;
         }
     };
+    // 單一預設拒絕認證閘道：除 login / create_character / ping 外，未登入連線一律不得觸發任何世界指令或副作用
     match msg.msg_type.as_str() {
-        "login" => auth::handle_login(conn, &msg),
-        "create_character" => auth::handle_create_character(conn, &msg),
+        "login" => {
+            auth::handle_login(conn, &msg);
+            return;
+        }
+        "create_character" => {
+            auth::handle_create_character(conn, &msg);
+            return;
+        }
+        "ping" => {
+            conn.send_json(&PongMsg {
+                msg_type: "pong".into(),
+            });
+            return;
+        }
+        _ => {}
+    }
+    if player_id(conn).is_none() {
+        conn.send_error("login first");
+        return;
+    }
+
+    match msg.msg_type.as_str() {
         "move" | "grid_move" | "move_to" => movement::handle_move(conn, &msg),
         "enter_room" => {
             if msg.direction.is_empty() {
                 msg.direction = "進".to_string();
             }
             movement::handle_move(conn, &msg);
-        }
-        "ping" => {
-            conn.send_json(&PongMsg {
-                msg_type: "pong".into(),
-            });
         }
         "get_entity_status" | "get_status" => query::handle_get_status(conn, &msg),
         "set_offline_directive" => query::handle_set_offline_directive(conn, &msg),
@@ -190,4 +206,49 @@ pub(super) fn parse_activated_nodes(raw: &str) -> Vec<String> {
 
 pub(super) fn player_id(conn: &WsConnection) -> Option<String> {
     conn.player_id.read().ok().and_then(|g| g.clone())
+}
+
+#[cfg(test)]
+mod ws_auth_gate_tests {
+    use super::*;
+
+    fn unauthed_conn() -> (WsConnection, tokio::sync::mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let conn = WsConnection {
+            conn_id: Uuid::new_v4(),
+            tx,
+            player_id: RwLock::new(None),
+            sessions: Arc::new(SessionStore::new()),
+            hub: Arc::new(Hub::new(4)),
+            cfg: Server::load_default(),
+        };
+        (conn, rx)
+    }
+
+    #[test]
+    fn unauthenticated_ws_blocks_world_and_focus_commands_while_allowing_ping() {
+        let (conn, mut rx) = unauthed_conn();
+
+        handle_message(&conn, br#"{"type":"ping"}"#);
+        let pong_raw = rx.try_recv().expect("ping must reply pong");
+        let pong: serde_json::Value = serde_json::from_slice(&pong_raw).expect("valid pong json");
+        assert_eq!(pong.get("type").and_then(|v| v.as_str()), Some("pong"));
+
+        for raw in [
+            br#"{"type":"focus_entity","entity_id":"npc_harbor_master"}"#.as_slice(),
+            br#"{"type":"unfocus_entity","entity_id":"npc_harbor_master"}"#.as_slice(),
+            r#"{"type":"move","direction":"北"}"#.as_bytes(),
+            br#"{"type":"observe","entity_id":"npc_harbor_master"}"#.as_slice(),
+            br#"{"type":"get_inventory"}"#.as_slice(),
+        ] {
+            handle_message(&conn, raw);
+            let err_raw = rx.try_recv().expect("unauthed ws msg must return error");
+            let err: serde_json::Value = serde_json::from_slice(&err_raw).expect("valid error json");
+            assert_eq!(err.get("type").and_then(|v| v.as_str()), Some("error"));
+            assert_eq!(
+                err.get("message").and_then(|v| v.as_str()),
+                Some("login first")
+            );
+        }
+    }
 }
