@@ -298,8 +298,8 @@
       g.addProp({ kind: 'rug', x: 11, y: 2, w: 1, h: 3, color: 'red', solid: false });
       g.addProp({ kind: 'bed', x: 10, y: 1, w: 1, h: 2, dir: 'S' });
       g.addProp({ kind: 'cabinet', x: 12, y: 1, w: 1, h: 2, dir: 'W' });
-      // 東南兵器展櫃（2×1 櫃台 ＋ 1×2 武器架櫃）
-      g.addProp({ kind: 'counter', x: 10, y: 9, w: 2, h: 1 });
+      // 東南兵器展櫃（2×1 櫃台離南牆留走道 ＋ 1×2 武器架櫃）
+      g.addProp({ kind: 'counter', x: 9, y: 8, w: 2, h: 1 });
       g.addProp({ kind: 'cabinet', x: 12, y: 7, w: 1, h: 2, dir: 'W' });
       g.setSt(7, 10, ST_DOOR);
       if (mainExit) {
@@ -737,7 +737,8 @@
 
     if (k === 'rug') {
       var rugImg = PROP_SPRITES.rug_red;
-      if (rugImg && prop.color === 'red') {
+      var rugRatio = Math.max(pw / Math.max(1, ph), ph / Math.max(1, pw));
+      if (rugImg && prop.color === 'red' && rugRatio <= 2.2) {
         var rRot = ph > pw * 1.15 ? (Math.PI * 0.5) : 0;
         drawSpriteBox(ctx, rugImg, px, py, pw, ph, rRot, s * 0.02, false);
         ctx.restore();
@@ -1118,7 +1119,45 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function bindPropForObject(g, obName) {
+    function collectReachableFloor(g) {
+      var reach = new Set();
+      if (!g) return reach;
+      var sp = findNearestWalkableTile(g, g.spawn[0], g.spawn[1]);
+      var sx = Math.floor(sp[0]), sy = Math.floor(sp[1]);
+      var q = [[sx, sy]];
+      reach.add(sx + ',' + sy);
+      var dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      while (q.length) {
+        var cur = q.shift();
+        for (var i = 0; i < 4; i++) {
+          var nx = cur[0] + dirs[i][0], ny = cur[1] + dirs[i][1];
+          var nk = nx + ',' + ny;
+          if (reach.has(nk) || !isTileWalkable(g, nx, ny)) continue;
+          // Do not flood through closed partition doors (e.g. guestroom doors in inn_upstairs)
+          if (g.getSt(nx, ny) === ST_DOOR) continue;
+          reach.add(nk);
+          q.push([nx, ny]);
+        }
+      }
+      return reach;
+    }
+
+    function isPropReachable(g, pr, reach) {
+      if (!reach || !reach.size) return true;
+      var x0 = Math.floor(pr.x), y0 = Math.floor(pr.y);
+      var x1 = Math.ceil(pr.x + (pr.w || 1)) - 1, y1 = Math.ceil(pr.y + (pr.h || 1)) - 1;
+      for (var yy = y0 - 1; yy <= y1 + 1; yy++) {
+        for (var xx = x0 - 1; xx <= x1 + 1; xx++) {
+          var inside = (xx >= x0 && xx <= x1 && yy >= y0 && yy <= y1);
+          var orthAdj = (xx >= x0 && xx <= x1 && (yy === y0 - 1 || yy === y1 + 1)) ||
+                        (yy >= y0 && yy <= y1 && (xx === x0 - 1 || xx === x1 + 1));
+          if ((inside || orthAdj) && reach.has(xx + ',' + yy)) return true;
+        }
+      }
+      return false;
+    }
+
+    function bindPropForObject(g, obName, reach) {
       if (!g) return null;
       var nm = String(obName || '');
       var kinds = null;
@@ -1126,15 +1165,18 @@
       else if (/砧/.test(nm)) kinds = ['anvil'];
       else if (/木箱|公櫃|櫃|櫥|架|藥|藏/.test(nm)) kinds = ['chest', 'cabinet'];
       else if (/灶|爐|火|鍛|鍋|浴/.test(nm)) kinds = ['hearth', 'forge', 'trough'];
-      else if (/桌|案|帳|抄本|櫃台|牌|木欄/.test(nm)) kinds = ['counter', 'table', 'cabinet'];
+      else if (/牌/.test(nm)) kinds = ['cabinet', 'counter', 'table'];
+      else if (/桌|案|帳|抄本|櫃台|木欄/.test(nm)) kinds = ['counter', 'table', 'cabinet'];
       else if (/碑|壇|祭/.test(nm)) kinds = ['stele', 'altar'];
       if (!kinds) return null;
 
       var cands = g.props.filter(function (pr) {
-        return !pr.boundObjectId && kinds.indexOf(pr.kind) >= 0;
+        return !pr.boundObjectId && kinds.indexOf(pr.kind) >= 0 && isPropReachable(g, pr, reach);
       });
       if (!cands.length) return null;
       cands.sort(function (a, b) {
+        var pa = kinds.indexOf(a.kind), pb = kinds.indexOf(b.kind);
+        if (pa !== pb) return pa - pb;
         var da = Math.hypot((a.x + a.w * 0.5) - g.spawn[0], (a.y + a.h * 0.5) - g.spawn[1]);
         var db = Math.hypot((b.x + b.w * 0.5) - g.spawn[0], (b.y + b.h * 0.5) - g.spawn[1]);
         return da - db;
@@ -1178,12 +1220,13 @@
         return { id: n.id, name: nm, glyph: nm.replace(/^陌生的/, '').charAt(0) || '人', x: pos[0], y: pos[1] };
       });
 
-      // Reset prop bindings and bind live scene.objects directly onto physical floor props!
+      // Reset prop bindings and bind live scene.objects directly onto reachable physical floor props!
       if (state.grid) state.grid.props.forEach(function (pr) { pr.boundObjectId = null; });
       var rawObjs = Array.isArray(sc.objects) ? sc.objects : [];
       var oSpots = state.grid ? state.grid.objSpots : [];
+      var reachFloor = collectReachableFloor(state.grid);
       state.objects = rawObjs.slice(0, 6).map(function (ob, idx) {
-        var matchedProp = bindPropForObject(state.grid, ob.name);
+        var matchedProp = bindPropForObject(state.grid, ob.name, reachFloor);
         if (matchedProp) {
           matchedProp.boundObjectId = ob.object_id;
           var cx = matchedProp.x + matchedProp.w * 0.5;
@@ -1452,12 +1495,24 @@
         state.drawnObjects.push(oBox);
       }
 
-      // 門戶與樓梯標籤（統一古羊皮紙門牌風格）
+      // 門戶與樓梯標籤（統一古羊皮紙門牌風格；若底部 [E] 互動膠囊已接管此門則免重複疊字，且邊緣門牌不衝出外牆）
       state.drawnDoors = [];
+      var roomL = w2s(0, 0)[0], roomR = w2s(g.w, 0)[0];
       for (var di = 0; di < g.doors.length; di++) {
         var d = g.doors[di];
         var dsp = w2s(d.x + (d.w === 2 ? 1.0 : 0.5), d.y + 0.5);
-        var dBox = drawPill(ctx, dsp[0], dsp[1], d.label, true, isDarkLbl);
+        ctx.save();
+        ctx.font = '700 11.5px "Noto Serif TC", "Songti TC", Georgia, serif';
+        var estHalfW = Math.ceil(ctx.measureText(d.label).width + 18) * 0.5;
+        ctx.restore();
+        var drawX = Math.max(roomL + estHalfW + 4, Math.min(roomR - estHalfW - 4, dsp[0]));
+        var promptCovers = !!(state.activeDoor === d && doorPrompt && !doorPrompt.hidden);
+        var dBox;
+        if (promptCovers) {
+          dBox = { x0: drawX - estHalfW, y0: dsp[1] - 11, x1: drawX + estHalfW, y1: dsp[1] + 11 };
+        } else {
+          dBox = drawPill(ctx, drawX, dsp[1], d.label, true, isDarkLbl);
+        }
         dBox.door = d;
         state.drawnDoors.push(dBox);
       }
