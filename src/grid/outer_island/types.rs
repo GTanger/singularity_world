@@ -456,6 +456,10 @@ pub struct UnifiedMindBody {
     pub last_step_unix_ms: u64,
     pub last_talk_unix_ms: u64,
     pub last_active_unix: i64,
+    #[serde(default)]
+    pub venue_entered_bell: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue_cooldown: Option<(String, i64)>,
     pub drift: CharacterDriftState,
     pub mind: CowMind,
     pub dirty: bool,
@@ -537,6 +541,8 @@ impl Default for UnifiedMindBody {
             last_step_unix_ms: 0,
             last_talk_unix_ms: 0,
             last_active_unix: 0,
+            venue_entered_bell: 0,
+            venue_cooldown: None,
             drift: CharacterDriftState::default(),
             mind: CowMind::default(),
             dirty: true,

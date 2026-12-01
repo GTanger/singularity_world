@@ -168,6 +168,9 @@
     var nid = String((sc && sc.node_id) || '');
     var kind = String((sc && sc.kind) || '');
     if ((sc && sc.dungeon) || kind === 'dungeon' || nid.indexOf('oi:dng_pit:') === 0) return 'dungeon';
+    if (nid.indexOf(':saltwave_shack') >= 0) return 'saltwave_shack';
+    if (nid.indexOf(':grain_market_hall') >= 0) return 'grain_market_hall';
+    if (nid.indexOf(':tidewatch_teahouse') >= 0) return 'tidewatch_teahouse';
     if (nid.indexOf(':rusty_anchor_tavern') >= 0 || nid.indexOf(':tavern') >= 0) return 'tavern_1f';
     if (nid.indexOf(':inn_upstairs') >= 0) return 'inn_upstairs';
     if (kind === 'inn_room' || nid.indexOf(':inn_room_') >= 0) return 'inn_room';
@@ -229,6 +232,93 @@
       g.spawn = [7.8, 10.6];
       g.npcSpots = [[2.6, 6.5], [6.5, 4.3], [9.5, 5.5], [10.5, 8.5], [6.5, 8.5], [13.5, 6.5], [9.5, 10.3], [5.5, 10.3]];
       g.objSpots = [[3.5, 5.5], [5.5, 2.5], [10.5, 2.5], [13.5, 10.5]];
+    } else if (arch === 'saltwave_shack') {
+      // 白鷗港・鹹浪碼頭酒寮（15×12 碼頭熱湯酒寮：20 席長餐桌、滾燙湯鍋灶台、海鹽麥酒桶、西門直通東岸港道）
+      g = createRoom(15, 12, FL_PLANK, ST_WALL_STONE);
+      g.fillFl(1, 1, 13, 3, FL_STONE);
+      g.setSt(4, 0, ST_WINDOW); g.setSt(10, 0, ST_WINDOW);
+      g.setSt(14, 3, ST_WINDOW); g.setSt(14, 8, ST_WINDOW);
+      g.addProp({ kind: 'hearth', x: 6, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'counter', x: 4, y: 3, w: 6, h: 1 });
+      g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 });
+      g.addProp({ kind: 'barrel', x: 12, y: 1 }); g.addProp({ kind: 'barrel', x: 13, y: 1 });
+      g.addProp({ kind: 'crate', x: 13, y: 2 });
+      g.addProp({ kind: 'barrel', x: 1, y: 10 }); g.addProp({ kind: 'crate', x: 2, y: 10 });
+      g.addProp({ kind: 'crate', x: 13, y: 10 });
+      // 四張熱鬧碼頭長餐桌（每桌南北配圓凳，共 20 席翻桌客座）
+      [[3, 6], [8, 6], [3, 9], [8, 9]].forEach(function (tp) {
+        g.addProp({ kind: 'table', x: tp[0], y: tp[1], w: 2, h: 1 });
+        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] - 1, solid: false });
+        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] - 1, solid: false });
+        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] + 1, solid: false });
+        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] + 1, solid: false });
+      });
+      g.setSt(0, 6, ST_DOOR);
+      if (mainExit) {
+        g.doors.push({ x: 0, y: 6, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'W' });
+      }
+      g.spawn = [1.8, 6.5];
+      g.npcSpots = [
+        [6.5, 2.2], [4.5, 4.4], [8.5, 4.4],
+        [3.5, 5.4], [4.5, 7.4], [8.5, 5.4], [9.5, 7.4],
+        [3.5, 8.4], [4.5, 10.4], [8.5, 8.4], [9.5, 10.4],
+        [11.5, 6.5], [11.5, 9.5], [6.5, 7.5],
+      ];
+      g.objSpots = [[6.5, 4.4], [1.8, 8.4], [10.5, 4.4]];
+    } else if (arch === 'grain_market_hall') {
+      // 白鷗港・白鷗市集糧行（14×11 官核平價糧倉與秤米櫃台：無客座、寬敞即買即走排隊通道，南雙門面市集大道）
+      g = createRoom(14, 11, FL_STONE, ST_WALL_STONE);
+      g.theme = 'stone';
+      g.setSt(4, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
+      g.addProp({ kind: 'cabinet', x: 5, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'chest', x: 8, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'counter', x: 4, y: 4, w: 6, h: 1 });
+      // 東西兩側堆滿黑麥糧箱與麥桶
+      [[1, 1], [2, 1], [1, 2], [1, 4], [1, 5], [1, 7], [1, 8], [12, 1], [11, 1], [12, 2], [12, 4], [12, 5], [12, 7], [12, 8]].forEach(function (cp, idx) {
+        g.addProp({ kind: idx % 3 === 0 ? 'barrel' : 'crate', x: cp[0], y: cp[1] });
+      });
+      g.addProp({ kind: 'barrel', x: 2, y: 9 });
+      g.addProp({ kind: 'crate', x: 11, y: 9 });
+      g.setSt(6, 10, ST_DOOR); g.setSt(7, 10, ST_DOOR);
+      if (mainExit) {
+        g.doors.push({ x: 6, y: 10, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+      }
+      g.spawn = [6.8, 8.8];
+      g.npcSpots = [
+        [6.5, 2.8], [5.5, 5.5], [7.5, 5.5], [9.0, 5.5],
+        [4.5, 7.2], [8.8, 7.2], [3.5, 6.2], [10.2, 6.2],
+      ];
+      g.objSpots = [[6.5, 5.5], [4.5, 5.5], [9.5, 5.5]];
+    } else if (arch === 'tidewatch_teahouse') {
+      // 白鷗港・望潮茶酒樓（15×12 商賈工坊茶酒雅座：14 席、紅絨地毯、銅壺茶灶與臨港雕窗，東門面匠作南街）
+      g = createRoom(15, 12, FL_PLANK, ST_WALL_STONE);
+      g.setSt(4, 0, ST_WINDOW); g.setSt(10, 0, ST_WINDOW);
+      g.setSt(14, 3, ST_WINDOW); g.setSt(14, 9, ST_WINDOW);
+      g.addProp({ kind: 'rug', x: 3, y: 4.5, w: 8, h: 5, color: 'red', solid: false });
+      g.addProp({ kind: 'rug', x: 11, y: 5.5, w: 2.5, h: 2, color: 'ochre', solid: false });
+      g.addProp({ kind: 'counter', x: 2, y: 2, w: 5, h: 1 });
+      g.addProp({ kind: 'hearth', x: 8, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'cabinet', x: 11, y: 1, w: 2, h: 1, dir: 'S' });
+      g.addProp({ kind: 'chest', x: 1, y: 10, w: 2, h: 1, dir: 'N' });
+      g.addProp({ kind: 'pillar', x: 6, y: 4 }); g.addProp({ kind: 'pillar', x: 6, y: 10 });
+      // 四組寬敞雅座茶席
+      [[2, 5], [8, 5], [2, 8], [8, 8]].forEach(function (tp) {
+        g.addProp({ kind: 'table', x: tp[0], y: tp[1], w: 2, h: 1 });
+        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] + 1, solid: false });
+        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] + 1, solid: false });
+        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] - 1, solid: false });
+      });
+      g.setSt(14, 6, ST_DOOR);
+      if (mainExit) {
+        g.doors.push({ x: 14, y: 6, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'E' });
+      }
+      g.spawn = [12.4, 6.5];
+      g.npcSpots = [
+        [4.5, 1.4], [4.5, 3.5], [2.5, 6.4], [3.5, 6.4],
+        [8.5, 6.4], [9.5, 6.4], [2.5, 9.4], [3.5, 9.4],
+        [8.5, 9.4], [9.5, 9.4], [11.5, 4.5], [11.5, 8.5],
+      ];
+      g.objSpots = [[4.5, 3.5], [9.5, 6.4], [8.5, 3.5]];
     } else if (arch === 'inn_upstairs') {
       g = createRoom(16, 13, FL_PLANK, ST_WALL_STONE);
       // 走廊長條紅絨地毯（10×1 地上物）＋ 西牆 1×2 實木衣被長櫃
@@ -1303,10 +1393,12 @@
       var kinds = null;
       if (/床|臥|歇/.test(nm)) kinds = ['bed'];
       else if (/砧/.test(nm)) kinds = ['anvil'];
+      else if (/櫃台|茶櫃/.test(nm)) kinds = ['counter', 'cabinet', 'table'];
       else if (/木箱|公櫃|櫃|櫥|架|藥|藏/.test(nm)) kinds = ['chest', 'cabinet'];
       else if (/灶|爐|火|鍛|鍋|浴/.test(nm)) kinds = ['hearth', 'forge', 'trough'];
       else if (/牌/.test(nm)) kinds = ['cabinet', 'counter', 'table'];
-      else if (/桌|案|帳|抄本|櫃台|木欄/.test(nm)) kinds = ['counter', 'table', 'cabinet'];
+      else if (/桌|案|帳|抄本|木欄|茶席/.test(nm)) kinds = ['table', 'counter', 'cabinet'];
+      else if (/長椅|木凳/.test(nm)) kinds = ['stool', 'table'];
       else if (/碑|壇|祭/.test(nm)) kinds = ['stele', 'altar'];
       if (!kinds) return null;
 

@@ -395,6 +395,44 @@ pub fn broadcast_scene_event(
 }
 
 /// 全服單一規則推進迴圈：對全體 `UnifiedMindBody` 一視同仁推進步履、生計、睡眠記憶整合與語言遮罩傳聞
+fn ensure_wgh_commercial_venues_known_once(doc: &WorldStaticDoc, delta: &mut IslandWorldDelta) {
+    const NEW_VENUES: [&str; 3] = [
+        "oi:white_gull_harbor:saltwave_shack",
+        "oi:white_gull_harbor:grain_market_hall",
+        "oi:white_gull_harbor:tidewatch_teahouse",
+    ];
+    let present: Vec<&str> = NEW_VENUES
+        .iter()
+        .copied()
+        .filter(|nid| doc.nodes.contains_key(*nid))
+        .collect();
+    if present.is_empty() {
+        return;
+    }
+    let need_ids: Vec<String> = delta
+        .actors
+        .iter()
+        .filter(|(_, a)| {
+            a.alive
+                && (a.home_node.starts_with("oi:white_gull_harbor:")
+                    || a.work_node.starts_with("oi:white_gull_harbor:")
+                    || a.node_id.starts_with("oi:white_gull_harbor:"))
+                && present
+                    .iter()
+                    .any(|nid| !a.mind.ltm.known_nodes.contains(*nid))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for aid in need_ids {
+        if let Some(a) = delta.actors.get_mut(&aid) {
+            for nid in &present {
+                a.mind.ltm.known_nodes.insert((*nid).to_string());
+            }
+            a.mark_mutated();
+        }
+    }
+}
+
 pub fn tick_outer_island_world(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
@@ -404,6 +442,7 @@ pub fn tick_outer_island_world(
     seed_genesis_actors_once(doc, delta, clock.is_night);
     super::map_walk::seed_missing_actor_grid_positions_once(doc, delta);
     ensure_household_larders_seeded_once(delta);
+    ensure_wgh_commercial_venues_known_once(doc, delta);
     if super::live_commodities::ensure_shop_material_stocks_seeded(doc, delta) {
         delta.extras_dirty = true;
     }
@@ -505,9 +544,9 @@ pub fn tick_outer_island_world(
     let all_ids: Vec<String> = ranked_ids.into_iter().map(|(_, id)| id).collect();
     let parity_claimed =
         super::unified_kernel::execute_player_parity_bell_actions(doc, delta, clock, &all_ids);
-    let bell_idx_cache = BellDecisionIndex::build(delta);
+    let mut bell_idx_cache = BellDecisionIndex::build(delta);
     for aid in &all_ids {
-        let mut pay_innkeeper: Option<(String, String, i64, String)> = None;
+        let mut pay_innkeeper: Option<(String, String, String, i64, String)> = None;
         let mut open_meal_tab: Option<(String, String, i64, String)> = None;
         let mut arrived_effect: Option<(
             &'static str,
@@ -757,14 +796,21 @@ pub fn tick_outer_island_world(
                 }
             } else if let Some(dec) = desired_opt {
                 if dec.kind == "buy_meal" && a.node_id == dec.target_node {
+                    let venue_nid = a.node_id.clone();
+                    let venue_price = if venue_nid == "oi:white_gull_harbor:tidewatch_teahouse" {
+                        home_meal_price.max(4)
+                    } else {
+                        home_meal_price
+                    };
                     if let (Some(tn), Some(ik_id)) = (tav_opt.as_ref(), ik_opt.as_ref())
                         && ik_id != aid
                     {
-                        if a.copper >= home_meal_price {
+                        if a.copper >= venue_price {
                             pay_innkeeper = Some((
                                 ik_id.clone(),
                                 tn.clone(),
-                                home_meal_price,
+                                venue_nid,
+                                venue_price,
                                 a.display_name.clone(),
                             ));
                         } else if !has_unpaid_debt {
@@ -863,6 +909,7 @@ pub fn tick_outer_island_world(
                     if kind == "detour_avoid" {
                         a.mind.stm.last_detour_bell = (abs_bell + 100_000).max(1);
                     }
+                    bell_idx_cache.record_venue_route(&a.node_id, &dst_nid);
                     a.route_plan = full_path.into_iter().skip(1).collect();
                     if a.mind.stm.intentions.len() >= 4 {
                         a.mind.stm.intentions.pop_front();
@@ -911,42 +958,72 @@ pub fn tick_outer_island_world(
             );
         }
 
-        if let Some((ik_id, tn, amt, dname)) = pay_innkeeper
-            && try_consume_tavern_stock_one(delta, &ik_id, &tn)
-        {
-            if delta.transfer_copper(
-                clock.game_days,
-                clock.bell_index,
-                "npc_meal",
-                aid,
-                &ik_id,
-                amt,
-                format!("{}向酒館買熱食", dname),
-            ) {
-                if let Some(a) = delta.actors.get_mut(aid) {
-                    a.mind.stm.affect.hunger = a.mind.stm.affect.hunger.saturating_sub(48);
-                    a.mind
-                        .resolve_concerns_matching(ConcernCause::LivelihoodShortfall, None, 28);
-                    a.mind.stm.today_goal_progressed = true;
-                    a.mark_mutated();
-                }
-                broadcast_scene_event(
-                    doc,
-                    delta,
-                    clock,
-                    &tn,
-                    aid,
-                    &dname,
-                    EventPublicity::PublicLoud,
-                    Some("harbor_trade"),
-                    32,
-                    10,
-                    ValueAxis::SurvivalSafety,
-                    "npc_meal",
-                    &format!("{dname}在酒館櫃前點了一份熱騰騰的魚麥熱食"),
-                );
+        if let Some((ik_id, tn, venue_nid, amt, dname)) = pay_innkeeper {
+            let is_wgh_branch = matches!(
+                venue_nid.as_str(),
+                "oi:white_gull_harbor:saltwave_shack" | "oi:white_gull_harbor:tidewatch_teahouse"
+            );
+            let used_tav_stock = try_consume_tavern_stock_one(delta, &ik_id, &tn);
+            let payee: Option<&str> = if used_tav_stock {
+                Some(ik_id.as_str())
+            } else if is_wgh_branch {
+                Some("municipal_treasury")
             } else {
-                restore_tavern_stock_one(delta, &ik_id, &tn);
+                None
+            };
+            if let Some(to_acct) = payee {
+                let (memo, ev_msg) = match venue_nid.as_str() {
+                    "oi:white_gull_harbor:saltwave_shack" => (
+                        format!("{dname}在鹹浪碼頭酒寮吃魚湯熱食"),
+                        format!("{dname}在鹹浪碼頭酒寮點了一碗滾燙鹹魚麥湯"),
+                    ),
+                    "oi:white_gull_harbor:tidewatch_teahouse" => (
+                        format!("{dname}在望潮茶酒樓臨窗品茗用膳"),
+                        format!("{dname}在望潮茶酒樓臨窗點了壺香料紅茶與炙魚乾"),
+                    ),
+                    v if v.ends_with(":plaza") => (
+                        format!("{dname}在市集廣場露天食攤買熱餅魚湯"),
+                        format!("{dname}在市集廣場露天食攤買了份熱餅與鹹魚湯充飢"),
+                    ),
+                    _ => (
+                        format!("{dname}向酒館買熱食"),
+                        format!("{dname}在酒館櫃前點了一份熱騰騰的魚麥熱食"),
+                    ),
+                };
+                if delta.transfer_copper(
+                    clock.game_days,
+                    clock.bell_index,
+                    "npc_meal",
+                    aid,
+                    to_acct,
+                    amt,
+                    memo,
+                ) {
+                    if let Some(a) = delta.actors.get_mut(aid) {
+                        a.mind.stm.affect.hunger = a.mind.stm.affect.hunger.saturating_sub(48);
+                        a.mind
+                            .resolve_concerns_matching(ConcernCause::LivelihoodShortfall, None, 28);
+                        a.mind.stm.today_goal_progressed = true;
+                        a.mark_mutated();
+                    }
+                    broadcast_scene_event(
+                        doc,
+                        delta,
+                        clock,
+                        &venue_nid,
+                        aid,
+                        &dname,
+                        EventPublicity::PublicLoud,
+                        Some("harbor_trade"),
+                        32,
+                        10,
+                        ValueAxis::SurvivalSafety,
+                        "npc_meal",
+                        &ev_msg,
+                    );
+                } else if used_tav_stock {
+                    restore_tavern_stock_one(delta, &ik_id, &tn);
+                }
             }
         }
 

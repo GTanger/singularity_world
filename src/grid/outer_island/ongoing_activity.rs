@@ -661,8 +661,12 @@ pub fn start_inn_short_rest(
     aid: &str,
     node: &SpatialNodeDef,
 ) -> Result<String, String> {
-    if node.kind != "inn_room" && !(node.kind == "shop" && node.name.contains("酒館")) {
-        return Err("需在酒館大堂或二樓客房內才能靠椅短歇回氣。".to_string());
+    let is_lounge_shop = node.kind == "shop"
+        && (node.name.contains("酒館")
+            || node.name.contains("酒寮")
+            || node.name.contains("茶酒樓"));
+    if node.kind != "inn_room" && !is_lounge_shop {
+        return Err("需在酒館、碼頭酒寮、茶酒樓或二樓客房內才能靠椅短歇回氣。".to_string());
     }
     let rumor = compose_live_world_signal_zh(doc, delta);
     let a = delta.actors.get_mut(aid).ok_or("找不到旅人行蹤")?;

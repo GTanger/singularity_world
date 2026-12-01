@@ -423,7 +423,7 @@ pub fn step_staggered_minute_routines(
         return;
     }
 
-    let bell_idx_cache = BellDecisionIndex::build(delta);
+    let mut bell_idx_cache = BellDecisionIndex::build(delta);
     for aid in due_ids {
         let decision_opt: Option<(&'static str, String, String, bool)> = {
             let Some(a) = delta.actors.get(&aid) else {
@@ -508,6 +508,7 @@ pub fn step_staggered_minute_routines(
             if is_offline_pl {
                 a.mind.ltm.known_nodes.insert(dst_nid.clone());
             }
+            bell_idx_cache.record_venue_route(&a.node_id, &dst_nid);
             a.route_plan = full_path.into_iter().skip(1).collect();
             if a.mind.stm.intentions.len() >= 4 {
                 a.mind.stm.intentions.pop_front();
@@ -659,12 +660,25 @@ pub fn relocate_actor_at_xy_with_local_witness(
     }
 
     delta.relocate_actor(actor_id, to_nid, to_cell, knows_state);
-    if let Some([gx, gy]) = xy_override
-        && let Some(a) = delta.actors.get_mut(actor_id)
-    {
-        a.map_gx = gx;
-        a.map_gy = gy;
-        a.map_pos_seeded = true;
+    let abs_bell_now = clock.game_days * 12 + i64::from(clock.bell_index);
+    let entering_venue = super::desire_sim::venue_seat_capacity(to_nid).is_some();
+    let leaving_venue =
+        from_nid != to_nid && super::desire_sim::venue_seat_capacity(from_nid).is_some();
+    if xy_override.is_some() || entering_venue || leaving_venue {
+        if let Some(a) = delta.actors.get_mut(actor_id) {
+            if let Some([gx, gy]) = xy_override {
+                a.map_gx = gx;
+                a.map_gy = gy;
+                a.map_pos_seeded = true;
+            }
+            if entering_venue && from_nid != to_nid {
+                a.venue_entered_bell = abs_bell_now;
+            } else if leaving_venue {
+                a.venue_entered_bell = 0;
+                // 翻桌離席冷卻：離開剛消費完的室內場所後 2 鐘點內不再剛出門又回頭入座
+                a.venue_cooldown = Some((from_nid.to_string(), abs_bell_now + 2));
+            }
+        }
     }
     super::map_memory::record_local_witness_at_cur_node(doc, delta, actor_id, clock.game_days);
 

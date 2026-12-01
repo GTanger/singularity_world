@@ -268,6 +268,153 @@ pub fn build_scene_presence_sockets(
         }
     }
 
+    // C3b. 白鷗港三處分流飲食與糧行專屬櫃台（鹹浪碼頭酒寮／白鷗市集糧行／望潮茶酒樓）
+    if node.id == "oi:white_gull_harbor:saltwave_shack" {
+        objects.push(json!({
+            "object_id": "obj:saltwave_hearth",
+            "name": "鹹浪湯鍋木台",
+            "cue": "大鍋魚湯翻滾冒熱氣，黑麥餅與海鹽麥酒現點現取",
+            "desc": "碼頭工人與水手歇腳打牙祭的木板櫃台，翻桌快、分量足，銅板當場丟進鐵錢箱即可端走熱食。",
+            "direct_action": Value::Null,
+            "options": [
+                {
+                    "id": "venue_patron",
+                    "param": "fish_soup|2",
+                    "label": "點碗滾燙鹹魚麥湯配黑麥餅 · 2 枚銅幣",
+                    "sub": "快速飽腹並驅散海風寒氣（飢餓大減、消乏）",
+                },
+                {
+                    "id": "venue_patron",
+                    "param": "salt_ale|1",
+                    "label": "打大杯海鹽麥酒解乏 · 1 枚銅幣",
+                    "sub": "便宜解渴回氣，坐條凳喘口氣",
+                },
+            ],
+        }));
+        push_audit(
+            "venue_patron",
+            "fish_soup|2",
+            "點碗滾燙鹹魚麥湯配黑麥餅 · 2 枚銅幣",
+            "碼頭酒寮熱食",
+            "object",
+            "obj:saltwave_hearth",
+        );
+        push_audit(
+            "venue_patron",
+            "salt_ale|1",
+            "打大杯海鹽麥酒解乏 · 1 枚銅幣",
+            "碼頭酒寮麥酒",
+            "object",
+            "obj:saltwave_hearth",
+        );
+        if viewer.ongoing_activity.is_none() && viewer.fatigue >= 12 {
+            objects.push(json!({
+                "object_id": "obj:saltwave_bench",
+                "name": "靠門長板木凳",
+                "cue": "可坐下喝口湯歇氣，聽碼頭腳夫互報貨船行情",
+                "desc": "擦得發亮的松木條凳沿牆擺開，正對東碼頭潮聲與裝卸吆喝。",
+                "direct_action": Value::Null,
+                "options": [{
+                    "id": "rest_short",
+                    "param": "",
+                    "label": "坐條凳短歇回氣",
+                    "sub": "片刻消減奔波疲乏並旁聽碼頭風聲",
+                }],
+            }));
+            push_audit(
+                "rest_short",
+                "",
+                "坐條凳短歇回氣",
+                "酒寮短歇回氣",
+                "object",
+                "obj:saltwave_bench",
+            );
+        }
+    } else if node.id == "oi:white_gull_harbor:grain_market_hall" {
+        objects.push(json!({
+            "object_id": "obj:grain_counter",
+            "name": "白鷗糧行秤米櫃台",
+            "cue": "麻袋堆疊成牆，現秤黑麥乾糧即買即走（免佔酒館座）",
+            "desc": "白鷗港專供街坊家戶補倉與行商備糧的官核糧行，銅秤準、出袋快，不設座亦不耽擱工夫。",
+            "direct_action": Value::Null,
+            "options": [
+                {
+                    "id": "venue_patron",
+                    "param": "grain_pack|2",
+                    "label": "秤買一包黑麥乾糧 · 2 枚銅幣",
+                    "sub": "裝入背囊供遠行充飢或補入自家糧箱",
+                },
+                {
+                    "id": "venue_patron",
+                    "param": "grain_bulk|5",
+                    "label": "批買三包家常黑麥乾糧 · 5 枚銅幣",
+                    "sub": "一次備齊三份乾糧，省下 1 枚銅幣",
+                },
+            ],
+        }));
+        push_audit(
+            "venue_patron",
+            "grain_pack|2",
+            "秤買一包黑麥乾糧 · 2 枚銅幣",
+            "糧行零售乾糧",
+            "object",
+            "obj:grain_counter",
+        );
+        push_audit(
+            "venue_patron",
+            "grain_bulk|5",
+            "批買三包家常黑麥乾糧 · 5 枚銅幣",
+            "糧行整袋批購",
+            "object",
+            "obj:grain_counter",
+        );
+    } else if node.id == "oi:white_gull_harbor:tidewatch_teahouse" {
+        objects.push(json!({
+            "object_id": "obj:tidewatch_counter",
+            "name": "望潮臨窗茶櫃",
+            "cue": "銅壺慢煮遠洋香料紅茶，配炙烤鹹魚乾與細麥糕",
+            "desc": "面向白鷗港主航道的雅致茶酒樓，常有船東、商販、帳房與工坊主在此對帳談價。",
+            "direct_action": Value::Null,
+            "options": [{
+                "id": "venue_patron",
+                "param": "spiced_tea|4",
+                "label": "點壺香料紅茶配炙魚乾 · 4 枚銅幣",
+                "sub": "精緻茶點飽腹兼大幅恢復精神氣力",
+            }],
+        }));
+        push_audit(
+            "venue_patron",
+            "spiced_tea|4",
+            "點壺香料紅茶配炙魚乾 · 4 枚銅幣",
+            "茶酒樓品茗用膳",
+            "object",
+            "obj:tidewatch_counter",
+        );
+        if viewer.ongoing_activity.is_none() && viewer.fatigue >= 12 {
+            objects.push(json!({
+                "object_id": "obj:tidewatch_seat",
+                "name": "臨港雕木茶席",
+                "cue": "窗外桅帆林立，可靜坐歇氣並聽鄰桌商客論行情",
+                "desc": "鋪著紅絨墊的方木茶席清靜雅致，隔絕了碼頭的喧囂海風。",
+                "direct_action": Value::Null,
+                "options": [{
+                    "id": "rest_short",
+                    "param": "",
+                    "label": "臨窗坐席短歇回氣",
+                    "sub": "片刻消減疲乏並旁聽商客風聲",
+                }],
+            }));
+            push_audit(
+                "rest_short",
+                "",
+                "臨窗坐席短歇回氣",
+                "茶樓短歇回氣",
+                "object",
+                "obj:tidewatch_seat",
+            );
+        }
+    }
+
     // C4. 鍛爐出爐取件架（1 指直領已付費銘器）＆ 石砌鍛爐與鐵砧（玩家親手自鍛）
     let in_owned = viewer.owned_house_node.as_deref() == Some(node.id.as_str());
     let at_forge = node.name.contains("鍛鐵")

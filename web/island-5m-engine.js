@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r78';
+  var VER = '20261130r79';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -196,14 +196,20 @@
     'oi:white_gull_harbor:rope_ln': [-9, 0],
     'oi:white_gull_harbor:seabreeze_ln': [-5, 9],
     'oi:white_gull_harbor:south_wall_ln': [-5, 13],
+    'oi:white_gull_harbor:saltwave_shack': [11, 2],
+    'oi:white_gull_harbor:grain_market_hall': [7, -1],
+    'oi:white_gull_harbor:tidewatch_teahouse': [-1, -4],
   };
 
   // Permanent 1-tile (5m×5m) landmark shops in White Gull Harbor — NEVER jump houses or block cross-streets!
   // Each sits strictly 1 tile beside its main street with 360° walkable clearance and its single door facing the street.
   var WGH_PERMANENT_SHOPS = [
     { nodeId: 'oi:white_gull_harbor:herb_hall', label: '苦艾草藥堂', dx: 1, dy: -4, door: DOOR_W, bld: BLD_ROOF_SLATE },
+    { nodeId: 'oi:white_gull_harbor:tidewatch_teahouse', label: '望潮茶酒樓', dx: -1, dy: -4, door: DOOR_E, bld: BLD_ROOF_SLATE },
     { nodeId: 'oi:white_gull_harbor:bal_forge', label: '巴爾鍛鐵鋪', dx: -1, dy: -9, door: DOOR_E, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:civic_hall', label: '市政廳與公庫銀號', dx: -4, dy: -1, door: DOOR_S, bld: BLD_ROOF_SLATE },
+    { nodeId: 'oi:white_gull_harbor:grain_market_hall', label: '白鷗市集糧行', dx: 7, dy: -1, door: DOOR_S, bld: BLD_ROOF_RED },
+    { nodeId: 'oi:white_gull_harbor:saltwave_shack', label: '鹹浪碼頭酒寮', dx: 11, dy: 2, door: DOOR_W, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:rusty_anchor_tavern', label: '鏽錨酒館', dx: -1, dy: 8, door: DOOR_E, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:gale_carriage', label: '疾風驛馬行', dx: 1, dy: 12, door: DOOR_W, bld: BLD_ROOF_SLATE },
     { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
@@ -213,7 +219,6 @@
 
   // Permanent outdoor public/civic/commercial landmark buildings (visual hubs beside street nodes, no fake indoor portal)
   var WGH_OUTDOOR_LANDMARKS = [
-    { label: '白鷗市集館', dx: 7, dy: -1, door: DOOR_S, bld: BLD_ROOF_RED },
     { label: '內城要塞軍堡', dx: -6, dy: -1, door: DOOR_S, bld: BLD_ROOF_SLATE },
   ];
 
@@ -561,7 +566,7 @@
       { key: 'wgh_lm_south_beacon', tx: cx + 14.50, ty: cy + 10.50, sizeTiles: 1.66, rot: 0, doorTx: cx + 14, doorTy: cy + 10 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 2.05, sizeTiles: 1.28, rot: 0.72, padX: 0.85, padY: 0.85 },
       { key: 'barrels_crates', tx: cx + 11.75, ty: cy - 1.5, sizeTiles: 0.92, rot: 0.08, padX: 0.52, padY: 0.52 },
-      { key: 'strait_canopy_stall', tx: cx + 12.50, ty: cy + 2.4, sizeTiles: 1.36, rot: 0.03, padX: 0.85, padY: 0.80 },
+      { key: 'strait_canopy_stall', tx: cx + 13.15, ty: cy + 2.35, sizeTiles: 1.32, rot: 0.03, padX: 0.80, padY: 0.76 },
       { key: 'barrels_crates', tx: cx + 13.55, ty: cy + 3.7, sizeTiles: 0.95, rot: -0.12, padX: 0.55, padY: 0.55 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.05, sizeTiles: 1.28, rot: 0.78, padX: 0.85, padY: 0.85 },
       { key: 'barrels_crates', tx: cx + 11.75, ty: cy + 7.9, sizeTiles: 0.92, rot: -0.14, padX: 0.52, padY: 0.52 },

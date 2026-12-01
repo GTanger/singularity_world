@@ -11669,6 +11669,12 @@
           "dir": "西",
           "to_name": "白鷗港・鹹魚巷",
           "kind": "alley"
+        },
+        {
+          "to": "oi:white_gull_harbor:tidewatch_teahouse",
+          "dir": "進茶樓",
+          "to_name": "白鷗港・望潮茶酒樓",
+          "kind": "door"
         }
       ]
     },
@@ -11801,6 +11807,12 @@
           "dir": "北",
           "to_name": "白鷗港・桶匠巷",
           "kind": "alley"
+        },
+        {
+          "to": "oi:white_gull_harbor:grain_market_hall",
+          "dir": "進糧行",
+          "to_name": "白鷗港・白鷗市集糧行",
+          "kind": "door"
         }
       ]
     },
@@ -11834,6 +11846,12 @@
           "dir": "南",
           "to_name": "白鷗港・臨津石拱橋",
           "kind": "street"
+        },
+        {
+          "to": "oi:white_gull_harbor:saltwave_shack",
+          "dir": "進酒寮",
+          "to_name": "白鷗港・鹹浪碼頭酒寮",
+          "kind": "door"
         }
       ]
     },
@@ -42135,6 +42153,69 @@
           "to": "oi:north_cape_beacon:dock",
           "dir": "出塔",
           "to_name": "北岬燈塔・港務碼頭",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:white_gull_harbor:saltwave_shack": {
+      "id": "oi:white_gull_harbor:saltwave_shack",
+      "cell_id": 4616,
+      "name": "白鷗港・鹹浪碼頭酒寮",
+      "kind": "shop",
+      "desc": "緊貼東岸港坪搭起的半敞式厚木酒寮，大鐵鍋翻滾著鮮魚濃湯與海鹽香氣，四張粗木長桌供卸貨苦力與水手快吃快散，吧台邊永遠聽得到最新外洋船訊。",
+      "pos": [
+        1474.92,
+        700.92
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:white_gull_harbor:dock",
+          "dir": "出門",
+          "to_name": "白鷗港・港務北棧",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:white_gull_harbor:grain_market_hall": {
+      "id": "oi:white_gull_harbor:grain_market_hall",
+      "cell_id": 4616,
+      "name": "白鷗港・白鷗市集糧行",
+      "kind": "shop",
+      "desc": "木樑挑高的常設大糧行與市集外帶鋪，成排黑麥麵粉麻袋、鷗尾粗鹽魚桶與剛出爐的熱麥餅堆滿長櫃，街坊提籃快秤口糧、買完即走毫不耽擱。",
+      "pos": [
+        1474.08,
+        700.46
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:white_gull_harbor:market_avenue",
+          "dir": "出門",
+          "to_name": "白鷗港・白鷗市集館",
+          "kind": "door"
+        }
+      ]
+    },
+    "oi:white_gull_harbor:tidewatch_teahouse": {
+      "id": "oi:white_gull_harbor:tidewatch_teahouse",
+      "cell_id": 4616,
+      "name": "白鷗港・望潮茶酒樓",
+      "kind": "shop",
+      "desc": "廣場北畔臨街而立的雅緻茶酒樓，紅絨織毯映著四組雕花雅座，香料熱茶與燻肉切盤香氣沉穩，船商、記籌手與老匠師常在此低聲議價、商談外洋貨單。",
+      "pos": [
+        1473.12,
+        700.12
+      ],
+      "indoor": true,
+      "dungeon": false,
+      "exits": [
+        {
+          "to": "oi:white_gull_harbor:craft_south_st",
+          "dir": "出門",
+          "to_name": "白鷗港・百工南街",
           "kind": "door"
         }
       ]
