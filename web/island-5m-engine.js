@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r73';
+  var VER = '20261130r74';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -555,11 +555,17 @@
       { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_watergate_wheel', tx: cx - 12.66, ty: cy + 6.0, sizeTiles: 3.29, rot: 0, padX: 1.75, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.60, ty: cy - 3.6, sizeTiles: 2.35, rot: 0, padX: 1.35, padY: 0.90 },
+      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.60, ty: cy - 11.4, sizeTiles: 2.25, rot: 0, padX: 1.30, padY: 0.90 },
+      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 8.4, sizeTiles: 1.28, rot: -0.55, padX: 0.85, padY: 0.85 },
+      { key: 'barrels_crates', tx: cx + 12.10, ty: cy - 7.8, sizeTiles: 0.95, rot: 0.14, padX: 0.55, padY: 0.55 },
       { key: 'wgh_lm_lighthouse', tx: cx + 18.0, ty: cy - 2.0, sizeTiles: 2.15, rot: 0, doorTx: cx + 17, doorTy: cy - 2 },
       { key: 'wgh_lm_south_beacon', tx: cx + 18.0, ty: cy + 13.0, sizeTiles: 1.80, rot: 0, doorTx: cx + 18, doorTy: cy + 12 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 1.15, sizeTiles: 1.32, rot: 0.72, padX: 0.85, padY: 0.85 },
+      { key: 'strait_canopy_stall', tx: cx + 12.50, ty: cy + 2.4, sizeTiles: 1.36, rot: 0.03, padX: 0.85, padY: 0.80 },
+      { key: 'barrels_crates', tx: cx + 13.55, ty: cy + 3.7, sizeTiles: 0.95, rot: -0.12, padX: 0.55, padY: 0.55 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.85, sizeTiles: 1.30, rot: 0.78, padX: 0.85, padY: 0.85 },
-      { key: 'boat_drydock', tx: cx + 12.80, ty: cy + 12.6, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
+      { key: 'boat_drydock', tx: cx + 12.80, ty: cy + 12.4, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
+      { key: 'fish_rack_yard', tx: cx + 12.60, ty: cy + 14.3, sizeTiles: 1.25, rot: -0.06, padX: 0.80, padY: 0.75 },
     ];
 
     // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses, ZERO buried houses under landmarks!)
@@ -1247,12 +1253,20 @@
         var pondCy = cy + bDirY * 7;
         for (var py2 = -3; py2 <= 3; py2++) {
           for (var px2 = -3; px2 <= 3; px2++) {
-            if (Math.hypot(px2 / 2.8, py2 / 2.4) <= 1.0) {
+            var pondNoise = (smoothNoise(pondCx + px2, pondCy + py2, 2.4, town.cell_id + 91) - 0.5) * 0.32;
+            if (Math.hypot(px2 / 2.95, py2 / 2.55) + pondNoise <= 1.04) {
               b.setRec(pondCx + px2, pondCy + py2, { g: G_GRASS, ov: OV_RIVER });
             }
           }
         }
+        // Always guarantee water directly under the pier head so noise never disconnects the dock
+        for (var pwy2 = -1; pwy2 <= 1; pwy2++) {
+          for (var pwx2 = -1; pwx2 <= 1; pwx2++) {
+            b.setRec(pondCx + pwx2, pondCy + pwy2, { g: G_GRASS, ov: OV_RIVER });
+          }
+        }
         for (var jp = 4; jp <= 6; jp++) b.setRec(cx + bDirX * jp, cy + bDirY * jp, { ov: OV_PIER });
+        b.placeDecor(bDirX * 3.8 + (bDirX === 0 ? 1.8 * flipX : 0), bDirY * 3.8 + (bDirY === 0 ? -1.6 * flipY : 0), 'barrels_crates', 0.88, 0.14 * flipX);
       }
       b.placeDecor(2.4 * flipX, 1.8 * flipY, 'fish_rack_yard', 1.30, 0.08 * flipX);
       b.placeDecor(-2.8 * flipX, 2.8 * flipY, 'boat_drydock', 1.25, -0.10 * flipX);
@@ -2087,20 +2101,24 @@
       ];
     }
     if (site.kind === 'ruin') {
+      var rSeed = (site.seed || 17) % 4;
+      var baseAng = rSeed * 0.45;
       return [
-        { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
-        { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },
-        { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.65, rot: 0.12 },
-        { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.60, rot: 0.08 },
-        { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.70, rot: -0.10 },
+        { key: 'well_stone', tx: site.tx + 0.15, ty: site.ty - 0.10, sizeTiles: 0.96, rot: 0 },
+        { key: 'barrels_crates', tx: site.tx + 1.35, ty: site.ty + 0.65, sizeTiles: 0.86, rot: baseAng + 0.35 },
+        { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.72, rot: baseAng - 0.22 },
+        { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.58, rot: baseAng + 1.52 },
+        { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.64, rot: baseAng + 3.08 },
+        { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.68, rot: baseAng + 4.65 },
       ];
     }
     if (site.kind === 'camp') {
       return [
         { key: 'campfire_wagon_yard', tx: site.tx - 0.2, ty: site.ty - 0.5, sizeTiles: 1.85, rot: 0.10 },
-        { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.12 },
-        { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.50, rot: 0.14 },
-        { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.55, rot: 0.06 },
+        { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.22 },
+        { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.48, rot: 1.55 },
+        { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.52, rot: 0.12 },
+        { key: 'barrels_crates', tx: site.tx + 1.4, ty: site.ty + 0.8, sizeTiles: 0.90, rot: -0.18 },
         { key: 'north_watch_tower', tx: site.tx + 2.8, ty: site.ty + 2.0, sizeTiles: 1.45, rot: 0 },
       ];
     }
@@ -3918,31 +3936,8 @@
       var clX = (site.tx - cam.x) * s + viewW * 0.5;
       var clY = (site.ty - cam.y) * s + viewH * 0.5;
       gl.addSiteClearing(site.kind === 'coal_pit', clX, clY, 9.2 * s);
-      if (site.kind === 'coal_pit') {
-        items.push(
-          { key: 'harbor_crane_crates', tx: site.tx + 1.5, ty: site.ty - 0.9, sizeTiles: 1.40, rot: -0.22 },
-          { key: 'ruin_house', tx: site.tx - 2.8, ty: site.ty - 2.0, sizeTiles: 1.70, rot: -0.24 },
-          { key: 'pine_charcoal_hut', tx: site.tx + 2.8, ty: site.ty - 1.9, sizeTiles: 1.55, rot: 0.10 },
-          { key: 'ruin_house', tx: site.tx - 2.3, ty: site.ty + 2.4, sizeTiles: 1.65, rot: 1.48 },
-          { key: 'ruin_house', tx: site.tx + 2.6, ty: site.ty + 2.2, sizeTiles: 1.60, rot: 3.06 }
-        );
-      } else if (site.kind === 'ruin') {
-        items.push(
-          { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
-          { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },
-          { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.65, rot: 0.12 },
-          { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.60, rot: 0.08 },
-          { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.70, rot: -0.10 }
-        );
-      } else if (site.kind === 'camp') {
-        items.push(
-          { key: 'campfire_wagon_yard', tx: site.tx - 0.2, ty: site.ty - 0.5, sizeTiles: 1.85, rot: 0.10 },
-          { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.12 },
-          { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.50, rot: 0.14 },
-          { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.55, rot: 0.06 },
-          { key: 'north_watch_tower', tx: site.tx + 2.8, ty: site.ty + 2.0, sizeTiles: 1.45, rot: 0 }
-        );
-      }
+      var siteItemsGL = getSpecialSiteDecorItems(site);
+      for (var sigi = 0; sigi < siteItemsGL.length; sigi++) items.push(siteItemsGL[sigi]);
     }
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
@@ -4084,31 +4079,8 @@
         ctx.stroke();
       }
       ctx.restore();
-      if (site.kind === 'coal_pit') {
-        items.push(
-          { key: 'harbor_crane_crates', tx: site.tx + 1.5, ty: site.ty - 0.9, sizeTiles: 1.40, rot: -0.22 },
-          { key: 'ruin_house', tx: site.tx - 2.8, ty: site.ty - 2.0, sizeTiles: 1.70, rot: -0.24 },
-          { key: 'pine_charcoal_hut', tx: site.tx + 2.8, ty: site.ty - 1.9, sizeTiles: 1.55, rot: 0.10 },
-          { key: 'ruin_house', tx: site.tx - 2.3, ty: site.ty + 2.4, sizeTiles: 1.65, rot: 1.48 },
-          { key: 'ruin_house', tx: site.tx + 2.6, ty: site.ty + 2.2, sizeTiles: 1.60, rot: 3.06 }
-        );
-      } else if (site.kind === 'ruin') {
-        items.push(
-          { key: 'well_plaza_fountain', tx: site.tx + 0.2, ty: site.ty - 0.1, sizeTiles: 1.15, rot: 0 },
-          { key: 'ruin_house', tx: site.tx - 2.6, ty: site.ty - 2.0, sizeTiles: 1.75, rot: -0.06 },
-          { key: 'ruin_house', tx: site.tx + 2.5, ty: site.ty - 1.7, sizeTiles: 1.65, rot: 0.12 },
-          { key: 'ruin_house', tx: site.tx - 2.2, ty: site.ty + 2.3, sizeTiles: 1.60, rot: 0.08 },
-          { key: 'ruin_house', tx: site.tx + 2.7, ty: site.ty + 2.1, sizeTiles: 1.70, rot: -0.10 }
-        );
-      } else if (site.kind === 'camp') {
-        items.push(
-          { key: 'campfire_wagon_yard', tx: site.tx - 0.2, ty: site.ty - 0.5, sizeTiles: 1.85, rot: 0.10 },
-          { key: 'pine_charcoal_hut', tx: site.tx - 3.0, ty: site.ty - 2.2, sizeTiles: 1.55, rot: -0.12 },
-          { key: 'pine_charcoal_hut', tx: site.tx + 2.9, ty: site.ty - 1.8, sizeTiles: 1.50, rot: 0.14 },
-          { key: 'strait_canopy_stall', tx: site.tx - 2.4, ty: site.ty + 2.2, sizeTiles: 1.55, rot: 0.06 },
-          { key: 'north_watch_tower', tx: site.tx + 2.8, ty: site.ty + 2.0, sizeTiles: 1.45, rot: 0 }
-        );
-      }
+      var siteItems2D = getSpecialSiteDecorItems(site);
+      for (var si2d = 0; si2d < siteItems2D.length; si2d++) items.push(siteItems2D[si2d]);
     }
     ctx.save();
     ctx.imageSmoothingEnabled = true;

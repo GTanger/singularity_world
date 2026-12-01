@@ -350,9 +350,10 @@
       g.spawn = [6.5, 8.2];
       g.npcSpots = [[3.5, 2.2], [5.5, 5.5], [8.5, 4.5], [7.5, 6.5]];
       g.objSpots = [[4.5, 4.5], [8.5, 2.5], [10.5, 5.5]];
-    } else if (arch === 'herb_hall' || arch === 'workshop') {
+    } else if (arch === 'herb_hall') {
       g = createRoom(13, 10, FL_PLANK, ST_WALL_STONE);
-      g.addProp({ kind: 'rug', x: 6, y: 4, w: 4, h: 3, color: arch === 'herb_hall' ? 'sage' : 'ochre', solid: false });
+      g.setSt(3, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
+      g.addProp({ kind: 'rug', x: 6, y: 4, w: 4, h: 3, color: 'sage', solid: false });
       g.fillSt(5, 1, 5, 3, ST_WALL_WOOD);
       g.fillSt(5, 6, 5, 8, ST_WALL_WOOD);
       g.addProp({ kind: 'cabinet', x: 1, y: 1, w: 2, h: 1, dir: 'S' });
@@ -369,6 +370,30 @@
       g.spawn = [7.5, 8.2];
       g.npcSpots = [[8.5, 1.5], [7.5, 4.5], [3.5, 5.5], [9.5, 5.5]];
       g.objSpots = [[7.5, 3.5], [3.5, 3.5], [10.5, 7.5]];
+    } else if (arch === 'workshop') {
+      // 百工農具集坊：左半石磚鍛修工位（鐵砧、冷卻水槽、木箱木桶）、右半實木交貨櫃檯與工具貨架
+      g = createRoom(13, 10, FL_COBBLE, ST_WALL_STONE);
+      g.theme = 'stone';
+      g.fillFl(6, 1, 11, 8, FL_PLANK);
+      g.setSt(3, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
+      g.fillSt(5, 1, 5, 2, ST_WALL_WOOD);
+      g.fillSt(5, 7, 5, 8, ST_WALL_WOOD);
+      g.addProp({ kind: 'anvil', x: 2, y: 3 });
+      g.addProp({ kind: 'trough', x: 1, y: 1, w: 2, h: 1 });
+      g.addProp({ kind: 'crate', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
+      g.addProp({ kind: 'barrel', x: 2, y: 8 }); g.addProp({ kind: 'barrel', x: 3, y: 8 });
+      g.addProp({ kind: 'counter', x: 7, y: 2, w: 4, h: 1 });
+      g.addProp({ kind: 'cabinet', x: 11, y: 4, w: 1, h: 2, dir: 'W' });
+      g.addProp({ kind: 'chest', x: 11, y: 7, w: 1, h: 2, dir: 'W' });
+      g.addProp({ kind: 'crate', x: 10, y: 1 });
+      g.addProp({ kind: 'stool', x: 8, y: 4, solid: false });
+      g.setSt(7, 9, ST_DOOR);
+      if (mainExit) {
+        g.doors.push({ x: 7, y: 9, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+      }
+      g.spawn = [7.5, 8.2];
+      g.npcSpots = [[8.5, 1.5], [3.5, 3.5], [7.5, 5.5], [9.5, 5.5]];
+      g.objSpots = [[3.5, 2.5], [7.5, 3.5], [10.5, 7.5]];
     } else if (arch === 'civic_hall') {
       g = createRoom(18, 14, FL_STONE, ST_WALL_STONE);
       g.theme = 'stone';
@@ -814,9 +839,32 @@
       }
       ctx.fillStyle = col;
       ctx.fillRect(rx, ry, rw, rh);
+      // Subtle woven fabric cross-grain & corner/center tapestry motif (no flat solid rectangle!)
+      ctx.fillStyle = 'rgba(255, 245, 224, 0.06)';
+      for (var wyR = ry + 3; wyR < ry + rh - 2; wyR += Math.max(4, s * 0.14)) {
+        ctx.fillRect(rx + 2, wyR, rw - 4, 1);
+      }
+      var inPad = s * 0.11;
       ctx.strokeStyle = trim;
       ctx.lineWidth = Math.max(1.4, s * 0.042);
-      ctx.strokeRect(rx + s * 0.10, ry + s * 0.10, rw - s * 0.20, rh - s * 0.20);
+      ctx.strokeRect(rx + inPad, ry + inPad, rw - inPad * 2, rh - inPad * 2);
+      if (rw > s * 1.4 && rh > s * 1.4) {
+        var inPad2 = s * 0.22;
+        ctx.strokeStyle = 'rgba(255, 242, 210, 0.26)';
+        ctx.lineWidth = Math.max(1, s * 0.024);
+        ctx.strokeRect(rx + inPad2, ry + inPad2, rw - inPad2 * 2, rh - inPad2 * 2);
+        var rcx = rx + rw * 0.5, rcy = ry + rh * 0.5;
+        var dRx = Math.min(rw * 0.24, s * 0.85), dRy = Math.min(rh * 0.24, s * 0.85);
+        ctx.beginPath();
+        ctx.moveTo(rcx, rcy - dRy); ctx.lineTo(rcx + dRx, rcy);
+        ctx.lineTo(rcx, rcy + dRy); ctx.lineTo(rcx - dRx, rcy);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(255, 238, 198, 0.14)';
+        ctx.fill();
+        ctx.strokeStyle = trim;
+        ctx.lineWidth = Math.max(1.1, s * 0.03);
+        ctx.stroke();
+      }
       ctx.strokeStyle = 'rgba(42, 24, 14, 0.45)';
       ctx.lineWidth = 1;
       ctx.strokeRect(rx, ry, rw, rh);
