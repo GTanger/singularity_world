@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r84';
+  var VER = '20261202r85';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -199,29 +199,29 @@
     'oi:white_gull_harbor:saltwave_shack': [11, 2],
     'oi:white_gull_harbor:grain_market_hall': [7, -1],
     'oi:white_gull_harbor:tidewatch_teahouse': [-1, -4],
-    // Population v6: White Gull Harbor outer suburbs (strictly OUTSIDE the 2.32 ha stone walls!)
-    'oi:white_gull_harbor:south_suburb_st': [0, 21],
-    'oi:white_gull_harbor:wagon_wright_ln': [-6, 21],
+    // Population v6: White Gull Harbor outer suburbs (strictly OUTSIDE the 2.32 ha stone walls, dy = 18..34!)
+    'oi:white_gull_harbor:south_suburb_st': [0, 22],
+    'oi:white_gull_harbor:wagon_wright_ln': [-8, 25],
     'oi:white_gull_harbor:south_gate_inn': [1, 20],
-    'oi:white_gull_harbor:outer_shipyard_ln': [10, 18],
-    'oi:white_gull_harbor:salt_kiln_ln': [10, 22],
+    'oi:white_gull_harbor:outer_shipyard_ln': [11, 21],
+    'oi:white_gull_harbor:salt_kiln_ln': [11, 29],
     'oi:white_gull_harbor:shipyard_canteen': [9, 19],
   };
 
-  // Population v6 outer-town expansion lanes (walkable offsets relative to each core town center)
+  // Population v6 outer-town expansion lanes (strictly on real paved outer roads, ZERO wall/sea overlap!)
   var OUTER_TOWN_EXPANSION_OFFSETS = {
-    'oi:gull_tail_port:south_cape_fishery_ln': [2, 10],
-    'oi:gull_tail_port:salt_pan_ln': [6, 6],
-    'oi:gull_tail_port:hull_repair_ln': [-6, -8],
-    'oi:gull_tail_port:outer_fishmarket_ln': [-4, 11],
-    'oi:west_strait_ferry:shallow_ferry_ln': [-3, 9],
-    'oi:west_strait_ferry:north_barge_ln': [3, -9],
-    'oi:west_strait_ferry:strait_warehouse_ln': [5, 10],
-    'oi:greypine_post:relay_stable_ln': [2, 9],
-    'oi:greypine_post:greypine_lumber_ln': [-4, -9],
-    'oi:greypine_post:warm_slope_herb_ln': [-6, 10],
-    'oi:north_cape_beacon:leeward_cliff_ln': [-3, 9],
-    'oi:north_cape_beacon:whale_oil_store_ln': [5, 7],
+    'oi:gull_tail_port:outer_fishmarket_ln': [0, -15],
+    'oi:gull_tail_port:hull_repair_ln': [-11, -20],
+    'oi:gull_tail_port:salt_pan_ln': [11, -20],
+    'oi:gull_tail_port:south_cape_fishery_ln': [14, -25],
+    'oi:west_strait_ferry:north_barge_ln': [1, -16],
+    'oi:west_strait_ferry:shallow_ferry_ln': [1, 16],
+    'oi:west_strait_ferry:strait_warehouse_ln': [14, 0],
+    'oi:greypine_post:relay_stable_ln': [0, 16],
+    'oi:greypine_post:greypine_lumber_ln': [0, -16],
+    'oi:greypine_post:warm_slope_herb_ln': [-16, 4],
+    'oi:north_cape_beacon:leeward_cliff_ln': [-6, 12],
+    'oi:north_cape_beacon:whale_oil_store_ln': [6, 12],
   };
 
   // Permanent 1-tile (5m×5m) landmark shops in White Gull Harbor — NEVER jump houses or block cross-streets!
@@ -461,6 +461,7 @@
       if (patch.ov) cur.ov |= patch.ov;
       if (patch.bld !== undefined) cur.bld = patch.bld;
       if (patch.door !== undefined) cur.door = patch.door;
+      if (patch.outer !== undefined) cur.outer = !!patch.outer;
       tmap.set(k, cur);
     }
 
@@ -495,24 +496,42 @@
     for (var sy = -15; sy <= 16; sy++) {
       setRec(cx, cy + sy, { ov: OV_ROAD_STONE });
     }
-    // Population v6 Outer Suburbs OUTSIDE South Stone Wall (dy = 17..26, strictly preserving the 2.32 ha walled old city!)
-    for (var subY = 17; subY <= 25; subY++) {
-      setRec(cx, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
-      setRec(cx + 10, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+    // Population v6 Outer Suburbs OUTSIDE South Stone Wall (dy = 17..35, strictly preserving the 2.32 ha walled old city!)
+    // Extend eastern coastal shallow-water margin cleanly beside outer shipyard & salt kilns (dx = 15..16)
+    for (var subSeaY = 17; subSeaY <= 35; subSeaY++) {
+      setRec(cx + 15, cy + subSeaY, { g: G_SHALLOW });
+      setRec(cx + 16, cy + subSeaY, { g: G_SHALLOW });
     }
-    for (var subX = -9; subX <= 11; subX++) {
-      setRec(cx + subX, cy + 21, { g: G_GRASS, ov: OV_ROAD_DIRT });
-    }
-    for (var subX2 = -7; subX2 <= 4; subX2++) {
-      setRec(cx + subX2, cy + 24, { g: G_GRASS, ov: OV_ROAD_DIRT });
-    }
-    // Clear gentle landing pad for south suburb commercial venues & houses
-    for (var subGy = 18; subGy <= 25; subGy++) {
-      for (var subGx = -9; subGx <= 12; subGx++) {
+    // Clear gentle landing pad for south suburb four districts (dy = 17..35, dx = -15..14, all dry land)
+    for (var subGy = 17; subGy <= 35; subGy++) {
+      for (var subGx = -15; subGx <= 14; subGx++) {
         var curSub = tmap.get((cx + subGx) + ',' + (cy + subGy));
-        if (!curSub) setRec(cx + subGx, cy + subGy, { g: G_GRASS });
+        if (!curSub) setRec(cx + subGx, cy + subGy, { g: subGx >= 13 ? G_SAND : G_GRASS });
       }
     }
+    // Main North-South outer avenues: West Rim (-13), Wagon Wright (-8), South Gate spine (0), Mid-East (6), Outer Shipyard/Salt Kiln coast road (11)
+    for (var subY = 17; subY <= 33; subY++) {
+      setRec(cx, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      setRec(cx + 11, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      if (subY >= 21 && subY <= 29) {
+        setRec(cx - 13, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      }
+      if (subY >= 21 && subY <= 33) {
+        setRec(cx - 8, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+        setRec(cx + 6, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      }
+    }
+    // East-West outer cross streets cleanly closed at rim avenues (ZERO dangling road stubs!)
+    [21, 25, 29, 33].forEach(function (rySub) {
+      var xMinSub = rySub === 33 ? -8 : -13;
+      var xMaxSub = 11;
+      for (var subX = xMinSub; subX <= xMaxSub; subX++) {
+        setRec(cx + subX, cy + rySub, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      }
+    });
+    // Bridge South Dock road (dx=10, dy=15..17) cleanly onto Outer Shipyard coast road (dx=11, dy=17)
+    setRec(cx + 10, cy + 16, { g: G_COBBLE, ov: OV_ROAD_STONE });
+    setRec(cx + 10, cy + 17, { g: G_GRASS, ov: OV_ROAD_DIRT });
     // Main East-West Avenue inside city walls all the way to the eastern stone seawall pierhead (dy = 0: West Gate -14 -> citadel -5 -> plaza 0 -> dock +11 -> seawall +14)
     for (var sx = -14; sx <= 14; sx++) {
       setRec(cx + sx, cy, { ov: OV_ROAD_STONE });
@@ -675,45 +694,93 @@
         });
       }
     }
-    var wghTargetRes = Math.max(1, town.roof_count || 90);
+    var wghTargetRes = Math.max(1, town.roof_count || 91);
     wghCandidates.sort(function (a, b) {
       return (a.laneDist - b.laneDist) || (a.tie - b.tie) || (a.htx - b.htx) || (a.hty - b.hty);
     });
-    var wghLimit = Math.min(wghTargetRes, wghCandidates.length);
-    for (var wi = 0; wi < wghLimit; wi++) {
+    var wghPlacedInner = 0;
+    for (var wi = 0; wi < wghCandidates.length && wghPlacedInner < wghTargetRes; wi++) {
       var wc = wghCandidates[wi];
       setRec(wc.htx, wc.hty, { bld: wc.bld, door: wc.door });
+      wghPlacedInner++;
     }
-    // 8b. Population v6: Place ~36 standalone suburb houses OUTSIDE South Stone Wall (South Gate Caravan Suburb + Outer Shipyard)
-    var wghSuburbCands = [];
-    for (var shy = 18; shy <= 25; shy++) {
-      for (var shx = -9; shx <= 12; shx++) {
-        var shtx = cx + shx, shty = cy + shy;
-        if (candOccupied.has(shtx + ',' + shty)) continue;
-        var scur = tmap.get(shtx + ',' + shty);
-        if (scur && (scur.bld !== BLD_NONE || (scur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
-        if (overlapsDecorOrProp(shtx, shty)) continue;
-        var sAdjRoad = isRoadAt(shtx + 1, shty) || isRoadAt(shtx - 1, shty) || isRoadAt(shtx, shty + 1) || isRoadAt(shtx, shty - 1);
-        if (!sAdjRoad) continue;
-        if (candOccupied.has((shtx + 1) + ',' + shty) || candOccupied.has((shtx - 1) + ',' + shty) ||
-            candOccupied.has(shtx + ',' + (shty + 1)) || candOccupied.has(shtx + ',' + (shty - 1))) continue;
-        var sDoor = DOOR_S;
-        if (isRoadAt(shtx, shty + 1)) sDoor = DOOR_S;
-        else if (isRoadAt(shtx, shty - 1)) sDoor = DOOR_N;
-        else if (isRoadAt(shtx + 1, shty)) sDoor = DOOR_E;
-        else if (isRoadAt(shtx - 1, shty)) sDoor = DOOR_W;
-        candOccupied.add(shtx + ',' + shty);
-        wghSuburbCands.push({
-          htx: shtx, hty: shty, door: sDoor,
-          bld: hash2(shtx, shty, 733) < 0.42 ? BLD_ROOF_SLATE : BLD_ROOF_RED,
-          tie: hash2(shtx, shty, 739),
-        });
+    // Second pass inside walls (if inner target > sparse pass-1 candidates) so inner city hits exact town.roof_count (91)
+    if (wghPlacedInner < wghTargetRes) {
+      var wghExtra = [];
+      for (var hy2 = -14; hy2 <= 15; hy2++) {
+        for (var hx2 = -13; hx2 <= 8; hx2++) {
+          if (Math.abs(hx2) <= 1 && Math.abs(hy2) <= 1) continue;
+          var htx2 = cx + hx2, hty2 = cy + hy2;
+          if (candOccupied.has(htx2 + ',' + hty2)) continue;
+          var cur2 = tmap.get(htx2 + ',' + hty2);
+          if (cur2 && (cur2.bld !== BLD_NONE || (cur2.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
+          if (overlapsDecorOrProp(htx2, hty2)) continue;
+          if (!(isRoadAt(htx2 + 1, hty2) || isRoadAt(htx2 - 1, hty2) || isRoadAt(htx2, hty2 + 1) || isRoadAt(htx2, hty2 - 1))) continue;
+          var door2 = isRoadAt(htx2, hty2 + 1) ? DOOR_S : isRoadAt(htx2, hty2 - 1) ? DOOR_N : isRoadAt(htx2 + 1, hty2) ? DOOR_E : DOOR_W;
+          wghExtra.push({ htx: htx2, hty: hty2, door: door2, bld: hash2(htx2, hty2, 709) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED, tie: hash2(htx2, hty2, 723) });
+        }
+      }
+      wghExtra.sort(function (a, b) { return a.tie - b.tie; });
+      for (var wei = 0; wei < wghExtra.length && wghPlacedInner < wghTargetRes; wei++) {
+        var we = wghExtra[wei];
+        candOccupied.add(we.htx + ',' + we.hty);
+        setRec(we.htx, we.hty, { bld: we.bld, door: we.door });
+        wghPlacedInner++;
       }
     }
-    wghSuburbCands.sort(function (a, b) { return a.tie - b.tie; });
-    for (var swi = 0; swi < Math.min(36, wghSuburbCands.length); swi++) {
-      var swc = wghSuburbCands[swi];
-      setRec(swc.htx, swc.hty, { bld: swc.bld, door: swc.door });
+    // 8b. Population v6: Place exact town.outer_roof_count (86) houses OUTSIDE South Stone Wall across all 4 suburb districts (1-to-1 with outer households!)
+    decorProps.push(
+      { key: 'campfire_wagon_yard', tx: cx - 10.5, ty: cy + 23.0, sizeTiles: 1.45, rot: 0.05, padX: 0.85, padY: 0.85 },
+      { key: 'boat_drydock', tx: cx + 13.0, ty: cy + 22.8, sizeTiles: 1.32, rot: 0.08, padX: 0.82, padY: 0.82 },
+      { key: 'fish_rack_yard', tx: cx + 13.0, ty: cy + 27.5, sizeTiles: 1.26, rot: -0.05, padX: 0.78, padY: 0.74 },
+      { key: 'barrels_crates', tx: cx - 1.5, ty: cy + 19.5, sizeTiles: 0.90, rot: 0.08, padX: 0.55, padY: 0.55 }
+    );
+    var wghOuterTarget = Math.max(0, town.outer_roof_count || 86);
+    var wghSuburbPlaced = 0;
+    for (var sPass = 0; sPass < 3 && wghSuburbPlaced < wghOuterTarget; sPass++) {
+      var wghSuburbCands = [];
+      for (var shy = 18; shy <= 34; shy++) {
+        for (var shx = -14; shx <= 13; shx++) {
+          var shtx = cx + shx, shty = cy + shy;
+          if (candOccupied.has(shtx + ',' + shty)) continue;
+          var scur = tmap.get(shtx + ',' + shty);
+          if (scur && (scur.bld !== BLD_NONE || (scur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
+          if (overlapsDecorOrProp(shtx, shty)) continue;
+          // Keep doorway fronts of south_gate_inn (1,20) and shipyard_canteen (9,19) clear
+          if ((shx === 0 && shy === 20) || (shx === 10 && shy === 19)) continue;
+          var sAdjRoad = isRoadAt(shtx + 1, shty) || isRoadAt(shtx - 1, shty) || isRoadAt(shtx, shty + 1) || isRoadAt(shtx, shty - 1);
+          if (sPass < 2 && !sAdjRoad) continue;
+          if (sPass === 2 && !sAdjRoad) {
+            var sNear2 = isRoadAt(shtx + 2, shty) || isRoadAt(shtx - 2, shty) || isRoadAt(shtx, shty + 2) || isRoadAt(shtx, shty - 2);
+            if (!sNear2) continue;
+          }
+          wghSuburbCands.push({
+            htx: shtx, hty: shty,
+            bld: hash2(shtx, shty, 733) < 0.44 ? BLD_ROOF_SLATE : BLD_ROOF_RED,
+            tie: hash2(shtx, shty, 739 + sPass * 29),
+          });
+        }
+      }
+      wghSuburbCands.sort(function (a, b) { return a.tie - b.tie; });
+      for (var swi = 0; swi < wghSuburbCands.length && wghSuburbPlaced < wghOuterTarget; swi++) {
+        var swc = wghSuburbCands[swi];
+        var ax = swc.htx, ay = swc.hty;
+        var nAdjSub = (candOccupied.has((ax + 1) + ',' + ay) ? 1 : 0) +
+          (candOccupied.has((ax - 1) + ',' + ay) ? 1 : 0) +
+          (candOccupied.has(ax + ',' + (ay + 1)) ? 1 : 0) +
+          (candOccupied.has(ax + ',' + (ay - 1)) ? 1 : 0);
+        if (sPass === 0 && nAdjSub > 0) continue;
+        if (sPass === 1 && nAdjSub > 1) continue;
+        if (sPass === 2 && nAdjSub > 2) continue;
+        var sDoor = DOOR_S;
+        if (isRoadAt(ax, ay + 1)) sDoor = DOOR_S;
+        else if (isRoadAt(ax, ay - 1)) sDoor = DOOR_N;
+        else if (isRoadAt(ax + 1, ay)) sDoor = DOOR_E;
+        else if (isRoadAt(ax - 1, ay)) sDoor = DOOR_W;
+        candOccupied.add(ax + ',' + ay);
+        setRec(ax, ay, { bld: swc.bld, door: sDoor, outer: true });
+        wghSuburbPlaced++;
+      }
     }
 
     // 9. Irrigated Riverbank Wheat Farm outside the West Gate (nestled on fertile Zeon River meadow apron, connected directly to West Gate road — never floating on bare beach sand!)
@@ -795,7 +862,7 @@
       if (rec.bld !== BLD_NONE && !labels.has(k)) {
         var spk = k.split(',');
         var htx = Number(spk[0]), hty = Number(spk[1]);
-        houses.push({ tx: htx, ty: hty, bld: rec.bld, door: rec.door });
+        houses.push({ tx: htx, ty: hty, bld: rec.bld, door: rec.door, isOuter: !!rec.outer });
         var wPool = rec.bld === BLD_ROOF_SLATE ? WGH_RES_POOL_SLATE : WGH_RES_POOL_RED;
         houseSprites.set(k, pickDiverseSprite(wPool, htx, hty, 911));
       }
@@ -803,7 +870,7 @@
     return {
       slug: town.slug, name: town.name,
       minTx: cx - 32, maxTx: cx + 25,
-      minTy: cy - 18, maxTy: cy + 19,
+      minTy: cy - 18, maxTy: cy + 37,
       tiles: tmap, labels: labels, permanentDoors: permanentDoors,
       houseSprites: houseSprites, decorProps: decorProps, houses: houses,
     };
@@ -823,6 +890,7 @@
       if (patch.clearOv) cur.ov &= ~patch.clearOv;
       if (patch.bld !== undefined) cur.bld = patch.bld;
       if (patch.door !== undefined) cur.door = patch.door;
+      if (patch.outer !== undefined) cur.outer = !!patch.outer;
       tmap.set(k, cur);
     }
     function isRoadAt(tx, ty) {
@@ -868,7 +936,7 @@
     function placeDecor(dx, dy, key, sizeTiles, rot) {
       decorProps.push({ key: key, tx: cx + dx, ty: cy + dy, sizeTiles: sizeTiles || 1.35, rot: rot || 0 });
     }
-    function placeHouses(minDx, maxDx, minDy, maxDy, maxH, spritePool, bldFn, allowFn) {
+    function placeHouses(minDx, maxDx, minDy, maxDy, maxH, spritePool, bldFn, allowFn, isOuterFlag) {
       var placed = 0;
       for (var pass = 0; pass < 3 && placed < maxH; pass++) {
         var cands = [];
@@ -877,7 +945,7 @@
             if (allowFn && !allowFn(dx, dy)) continue;
             var htx = cx + dx, hty = cy + dy;
             var cur = tmap.get(htx + ',' + hty);
-            if (cur && (cur.bld !== BLD_NONE || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE | OV_PIER | OV_RIVER)))) continue;
+            if (cur && (cur.bld !== BLD_NONE || cur.g === G_FARMLAND || cur.g === G_SHALLOW || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_FENCE | OV_PIER | OV_RIVER)))) continue;
             if (shopFrontClear.has(htx + ',' + hty)) continue;
             var adjRoad = isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1);
             if (pass === 0 && !adjRoad) continue;
@@ -931,7 +999,7 @@
           if (door === DOOR_NONE) continue;
           var bld = bldFn ? bldFn(htx, hty) : (hash2(htx, hty, town.cell_id) < 0.48 ? BLD_ROOF_SLATE : BLD_ROOF_RED);
           var baseG = (tmap.get(htx + ',' + hty)?.g) || G_GRASS;
-          setRec(htx, hty, { g: baseG, bld: bld, door: door });
+          setRec(htx, hty, { g: baseG, bld: bld, door: door, outer: !!isOuterFlag });
           // Town-wide balanced min-usage + neighborhood anti-repetition pick (guarantees 0 duplicates whenever pool.length >= maxH!)
           var usedNearR = new Set();
           var townUseCounts = {};
@@ -953,13 +1021,14 @@
           placed++;
         }
       }
+      return placed;
     }
     function finalize(extraR, isForestTown) {
       var houses = [];
       tmap.forEach(function (rec, k) {
         if (rec.bld !== BLD_NONE && !labels.has(k)) {
           var spk = k.split(',');
-          houses.push({ tx: Number(spk[0]), ty: Number(spk[1]), bld: rec.bld, door: rec.door });
+          houses.push({ tx: Number(spk[0]), ty: Number(spk[1]), bld: rec.bld, door: rec.door, isOuter: !!rec.outer });
         }
       });
       return {
@@ -1067,11 +1136,39 @@
       'gtp_b_oct_fish_pavilion', 'gtp_b_rope_lashed_l', 'gtp_b_blue_awning_bakery', 'gtp_b_triple_gable_row',
       'gtp_b_flat_tar_deck', 'gtp_b_courtyard_salt_inn', 'gtp_b_moss_kelp_t', 'gtp_b_lantern_wharf_hall',
     ];
-    b.placeHouses(-13, 13, -9, 8, Math.max(1, town.roof_count || 60), gtpPool, null, function (dx, dy) {
+    b.placeHouses(-13, 13, -9, 8, Math.max(1, town.roof_count || 61), gtpPool, null, function (dx, dy) {
       var wallY = -10 + Math.round((dx * dx) / 26);
       return dy > wallY + 1 && dy <= 8 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
     });
-    return b.finalize(14);
+    // Population v6 North Gate Outer Suburb (strictly OUTSIDE the arched north stone wall — NEVER touches south beach/sea or clips old walls!)
+    for (var gdy = -31; gdy <= -11; gdy++) {
+      for (var gdx = -21; gdx <= 21; gdx++) {
+        var gWallY = Math.abs(gdx) <= 14 ? (-10 + Math.round((gdx * gdx) / 26)) : -2;
+        if (gdy >= gWallY - 1) continue;
+        var gCur = b.tmap.get((cx + gdx) + ',' + (cy + gdy));
+        if (!gCur) b.setRec(cx + gdx, cy + gdy, { g: G_GRASS });
+      }
+    }
+    b.carvePath([[0, -10], [0, -29]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-16, -15], [0, -15], [16, -15]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-16, -20], [0, -20], [16, -20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-16, -25], [0, -25], [16, -25]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-11, -29], [0, -29], [11, -29]], OV_ROAD_DIRT, G_GRASS);
+    [-16, 16].forEach(function (gxRim) {
+      b.carvePath([[gxRim, -15], [gxRim, -25]], OV_ROAD_DIRT, G_GRASS);
+    });
+    [-11, -5, 5, 11].forEach(function (gxLane) {
+      b.carvePath([[gxLane, -15], [gxLane, -29]], OV_ROAD_DIRT, G_GRASS);
+    });
+    b.placeDecor(-13.2, -17.5, 'boat_drydock', 1.32, 0.08);
+    b.placeDecor(13.2, -17.5, 'fish_rack_yard', 1.32, -0.06);
+    b.placeDecor(2.4, -17.2, 'strait_canopy_stall', 1.24, 0.04);
+    b.placeDecor(-2.4, -17.2, 'barrels_crates', 0.92, -0.08);
+    b.placeHouses(-20, 20, -30, -12, Math.max(0, town.outer_roof_count || 68), gtpPool, null, function (dx, dy) {
+      var gWallY2 = Math.abs(dx) <= 14 ? (-10 + Math.round((dx * dx) / 26)) : -2;
+      return dy <= gWallY2 - 2 && dy >= -30;
+    }, true);
+    return b.finalize(32);
   }
 
   // 3. 西峽渡口 — 西岸南北條帶狀海峽渡港（無方城牆、雙西向貨棧長堤、南北順岸商業大道與東坡民居）
@@ -1143,10 +1240,48 @@
       'wsf_b_verdigris_hip_rotunda', 'wsf_b_customs_ring_depot', 'wsf_b_plum_balcony_house', 'wsf_b_checkered_tile_hall',
       'wsf_b_copper_u_guild', 'wsf_b_dormer_row_inn', 'wsf_b_amber_wing_manor', 'wsf_b_vaulted_copper_shed',
     ];
-    b.placeHouses(-7, 9, -11, 11, Math.max(1, town.roof_count || 30), wsfPool, null, function (dx, dy) {
+    // Population v6 Outer Districts: North Barge Lane, South Shallow Ferry Lane & East Slope Strait Warehouses (paved BEFORE placing houses so roads NEVER clip a house!)
+    for (var wdy = -23; wdy <= 23; wdy++) {
+      var wShoreX = -7 + Math.round(Math.sin(wdy * 0.20) * 1.4);
+      for (var wdx = wShoreX + 2; wdx <= 21; wdx++) {
+        if (wdx <= 10 && wdy >= -13 && wdy <= 13) continue;
+        var wCls = sampleTerrainAtTile(cx + wdx, cy + wdy).cls;
+        if (wCls === LUT_SHALLOW_SEA || wCls === LUT_DEEP_SEA) continue;
+        if (!b.tmap.get((cx + wdx) + ',' + (cy + wdy))) {
+          b.setRec(cx + wdx, cy + wdy, { g: wdx <= wShoreX + 3 ? G_SAND : G_GRASS });
+        }
+      }
+    }
+    // North barge expansion roads (dy = -12..-22)
+    b.carvePath([[-5, -12], [-4, -16], [-4, -21], [14, -21]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[-4, -16], [14, -16]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[3, -10], [3, -21]], OV_ROAD_STONE, G_GRASS);
+    // South shallow ferry expansion roads (dy = 12..22)
+    b.carvePath([[-4, 12], [-3, 16], [-3, 21], [14, 21]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[-3, 16], [14, 16]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[4, 9], [4, 21]], OV_ROAD_STONE, G_GRASS);
+    // East slope strait warehouse avenues (cleanly closed perimeter loop, ZERO dangling stubs!)
+    b.carvePath([[10, -21], [10, 21]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[14, -21], [14, 21]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[19, -16], [19, 16]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[14, -16], [19, -16]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[14, 16], [19, 16]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[3, -7], [19, -7]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[4, 1], [19, 0]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[4, 7], [19, 7]], OV_ROAD_STONE, G_GRASS);
+    b.placeDecor(-1.5, -18.5, 'barrels_crates', 0.95, 0.12);
+    b.placeDecor(-0.5, 18.5, 'boat_drydock', 1.28, 1.48);
+    b.placeDecor(16.5, -3.5, 'harbor_crane_crates', 1.15, 0.25);
+    b.placeHouses(-7, 9, -11, 11, Math.max(1, town.roof_count || 31), wsfPool, null, function (dx, dy) {
       return dx >= -5 && !(dx >= -2 && dx <= 1 && Math.abs(dy) <= 1);
     });
-    return b.finalize(14);
+    b.placeHouses(-4, 20, -22, 22, Math.max(0, town.outer_roof_count || 58), wsfPool, null, function (dx, dy) {
+      var inOldCore = dx <= 9 && dy >= -11 && dy <= 11;
+      if (inOldCore) return false;
+      var wCls2 = sampleTerrainAtTile(cx + dx, cy + dy).cls;
+      return wCls2 !== LUT_SHALLOW_SEA && wCls2 !== LUT_DEEP_SEA && dx >= -3;
+    }, true);
+    return b.finalize(26);
   }
 
   // 4. 灰松林驛 — 密林環抱的開闊林間大驛站（零石板井字格！溫潤夯土大院＋中央篝火馬車廣場＋原木松林驛舍＋天然古松環伺）
@@ -1213,7 +1348,60 @@
     b.placeHouses(-10, 10, -9, 9, Math.max(1, town.roof_count || 27), gpPool, null, function (dx, dy) {
       return Math.hypot(dx, dy) >= 2.8 && Math.hypot(dx / 10.5, dy / 9.5) <= 0.96;
     });
-    return b.finalize(24, true);
+    // Population v6 Three Woodland Suburb Clearings (South Relay Stables, North Lumber Camp, SW Warm Slope Herb Hamlet — cradled inside ancient pine forest!)
+    for (var gfy = -28; gfy <= 28; gfy++) {
+      for (var gfx = -28; gfx <= 28; gfx++) {
+        if (!b.tmap.get((cx + gfx) + ',' + (cy + gfy)) && hash2(cx + gfx, cy + gfy, 689) < 0.78) {
+          b.setRec(cx + gfx, cy + gfy, { g: G_FOREST });
+        }
+      }
+    }
+    var gpClearings = [
+      { cx0: 0, cy0: 17, rx: 11.5, ry: 6.8 },   // relay_stable_ln (south)
+      { cx0: 0, cy0: -17, rx: 11.5, ry: 6.8 },  // greypine_lumber_ln (north)
+      { cx0: -17, cy0: 4, rx: 6.8, ry: 10.5 },  // warm_slope_herb_ln (southwest)
+    ];
+    for (var cy2 = -25; cy2 <= 25; cy2++) {
+      for (var cx2 = -25; cx2 <= 14; cx2++) {
+        for (var ci = 0; ci < gpClearings.length; ci++) {
+          var cl = gpClearings[ci];
+          var dCl = Math.hypot((cx2 - cl.cx0) / cl.rx, (cy2 - cl.cy0) / cl.ry) + (smoothNoise(cx + cx2, cy + cy2, 4.5, 701 + ci) - 0.5) * 0.24;
+          if (dCl <= 1.0) {
+            var existingG = b.tmap.get((cx + cx2) + ',' + (cy + cy2));
+            if (!existingG || existingG.g === G_FOREST) {
+              b.setRec(cx + cx2, cy + cy2, { g: G_GRASS });
+            }
+          }
+        }
+      }
+    }
+    // South relay stables roads (clean closed woodland loop, ZERO dangling stubs)
+    b.carvePath([[0, 10], [0, 20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-8, 15], [8, 15]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-8, 20], [8, 20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-8, 15], [-8, 20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[8, 15], [8, 20]], OV_ROAD_DIRT, G_GRASS);
+    // North lumber camp roads
+    b.carvePath([[0, -10], [0, -20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-8, -15], [8, -15]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-8, -20], [8, -20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-8, -15], [-8, -20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[8, -15], [8, -20]], OV_ROAD_DIRT, G_GRASS);
+    // Southwest warm-slope herb clearing roads
+    b.carvePath([[-11, 1], [-16, 1], [-16, 11], [-8, 15]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-21, -3], [-21, 9], [-16, 9]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-16, -3], [-16, 1]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-21, -3], [-16, -3]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-21, 5], [-16, 5]], OV_ROAD_DIRT, G_GRASS);
+    b.placeDecor(2.6, 17.5, 'campfire_wagon_yard', 1.48, 0.06);
+    b.placeDecor(-2.6, -17.5, 'barrels_crates', 0.94, -0.08);
+    b.placeDecor(-18.5, 2.8, 'well_stone', 0.94, 0);
+    b.placeHouses(-23, 11, -23, 23, Math.max(0, town.outer_roof_count || 48), gpPool, null, function (dx, dy) {
+      if (Math.hypot(dx / 11.2, dy / 10.2) <= 1.0) return false;
+      var recG = b.tmap.get((cx + dx) + ',' + (cy + dy));
+      return !!(recG && recG.g === G_GRASS);
+    }, true);
+    return b.finalize(28, true);
   }
 
   // 5. 北岬燈塔（海風北塢）— 狹長玄武岩斷崖避風凹塢（北面狹窄石灘漁塢、NW 峭壁長明燈塔＋NE 烽火望樓、抗風石屋緊簇）
@@ -1289,10 +1477,33 @@
       'ncb_b_courtyard_fort_o', 'ncb_b_stepped_sod_l', 'ncb_b_iron_strap_barracks', 'ncb_b_rounded_granite_hall',
       'ncb_b_turf_u_shelter', 'ncb_b_split_slate_bunker', 'ncb_b_whalebone_drift_hut', 'ncb_b_brazier_parapet_hall',
     ];
-    b.placeHouses(-8, 8, -4, 6, Math.max(1, town.roof_count || 22), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
+    b.placeHouses(-8, 8, -4, 6, Math.max(1, town.roof_count || 23), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
       return Math.abs(dx) <= 8 && dy >= -4 && dy <= 6 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
     });
-    return b.finalize(12);
+    // Population v6 South Leeward Suburb OUTSIDE South Stone Wall (dy = 8..22, strictly preserving basalt walls & north sea bay!)
+    for (var ndy2 = 8; ndy2 <= 22; ndy2++) {
+      for (var ndx2 = -15; ndx2 <= 15; ndx2++) {
+        if (!b.tmap.get((cx + ndx2) + ',' + (cy + ndy2))) {
+          b.setRec(cx + ndx2, cy + ndy2, { g: Math.abs(ndx2) <= 12 && ndy2 <= 20 ? G_GRASS : G_GRASS });
+        }
+      }
+    }
+    b.carvePath([[0, 7], [0, 20]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[-11, 12], [0, 12], [11, 12]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[-11, 16], [0, 16], [11, 16]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-6, 20], [0, 20], [6, 20]], OV_ROAD_DIRT, G_GRASS);
+    [-11, 11].forEach(function (nxRim) {
+      b.carvePath([[nxRim, 12], [nxRim, 16]], OV_ROAD_DIRT, G_GRASS);
+    });
+    [-6, 6].forEach(function (nxLane) {
+      b.carvePath([[nxLane, 12], [nxLane, 20]], OV_ROAD_DIRT, G_GRASS);
+    });
+    b.placeDecor(8.2, 14.0, 'barrels_crates', 0.96, 0.10);
+    b.placeDecor(-8.2, 14.0, 'well_stone', 0.94, 0);
+    b.placeHouses(-14, 14, 9, 21, Math.max(0, town.outer_roof_count || 31), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
+      return dy >= 9 && dy <= 21 && Math.abs(dx) <= 14;
+    }, true);
+    return b.finalize(24);
   }
 
   // 6. 29 座鄉野聚落全數去方格化 — 依 5 大地域原型與各村種子長出獨有有機骨架與屋舍風格
@@ -1320,21 +1531,19 @@
     }
     var baseG = ((ruralKind === 'wharf' && hasNearSea) || sampleTerrainAtTile(cx, cy).cls === LUT_SAND) ? G_SAND : G_GRASS;
     var isForestSite = (ruralKind === 'woodland') || (sampleLutBiomeWeights(cx, cy).forestW >= 0.28);
-    // Keep forest hamlets nestled snugly into the trees (avoid carving a giant bald park lawn!)
-    var clearRx = (isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf') ? 6.4 : 7.8;
-    var clearRy = (isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf') ? 6.0 : 7.2;
-
-    for (var dy = -8; dy <= 8; dy++) {
-      for (var dx = -8; dx <= 8; dx++) {
-        var nr = Math.hypot(dx / clearRx, dy / clearRy) + (smoothNoise(cx + dx, cy + dy, 4.5, town.cell_id + 13) - 0.5) * 0.28;
-        if (nr <= 1.0) b.setRec(cx + dx, cy + dy, { g: baseG });
-      }
-    }
-
     var pool = ['farm_thatch_a', 'farm_thatch_b', 'farm_timber_barn', 'house_wood_a', 'rural_thatch_dormer', 'rural_stone_barn', 'town_hip_amber', 'town_terracotta_lean'];
     // Exact 1-to-1 residential roof count (ZERO unenterable background houses!)
     var maxH = Math.max(1, town.roof_count || 1);
     var hasWorkshop = (town.roof_count || 0) >= 8;
+    var clearRx = (isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf') ? (maxH >= 8 ? 7.6 : 6.6) : (maxH >= 8 ? 8.8 : 7.8);
+    var clearRy = (isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf') ? (maxH >= 8 ? 7.2 : 6.2) : (maxH >= 8 ? 8.2 : 7.2);
+
+    for (var dy = -9; dy <= 9; dy++) {
+      for (var dx = -9; dx <= 9; dx++) {
+        var nr = Math.hypot(dx / clearRx, dy / clearRy) + (smoothNoise(cx + dx, cy + dy, 4.5, town.cell_id + 13) - 0.5) * 0.28;
+        if (nr <= 1.0) b.setRec(cx + dx, cy + dy, { g: baseG });
+      }
+    }
 
     var keepR = maxH <= 5 ? 5 : 6;
     if (ruralKind === 'wharf') {
@@ -1448,15 +1657,44 @@
       pool = ['farm_thatch_a', 'farm_thatch_b', 'farm_timber_barn', 'house_wood_a'];
     }
 
-    b.placeHouses(-6, 6, -6, 6, maxH, pool, null, function (dx, dy) {
+    var placedInCore = b.placeHouses(-7, 7, -7, 7, maxH, pool, null, function (dx, dy) {
       if (ruralKind === 'keep') {
         var safeR = keepR - 2;
         var safeMan = keepR === 5 ? 5 : 6;
         return Math.abs(dx) <= safeR && Math.abs(dy) <= safeR && (Math.abs(dx) + Math.abs(dy)) <= safeMan && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
       }
-      return Math.hypot(dx, dy) >= 2.0 && Math.hypot(dx, dy) <= 6.2;
+      var maxRad = maxH >= 8 ? 7.4 : 6.4;
+      return Math.hypot(dx, dy) >= 2.0 && Math.hypot(dx, dy) <= maxRad;
     });
-    return b.finalize(ruralKind === 'woodland' ? 14 : 10, isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf');
+    // For stone keeps (e.g. 青苔溪集 11 hh, 雷原石寨 7 hh, 風語橋哨 7 hh) whose household count exceeds inner-wall capacity,
+    // extend a natural South-Gate village lane outside the stone ramparts so 100% of households get 1-to-1 real houses with ZERO wall clipping!
+    if (ruralKind === 'keep' && placedInCore < maxH) {
+      var remainKeep = maxH - placedInCore;
+      for (var oy = keepR + 1; oy <= keepR + 8; oy++) {
+        for (var ox = -6; ox <= 6; ox++) {
+          if (!b.tmap.get((cx + ox) + ',' + (cy + oy))) {
+            b.setRec(cx + ox, cy + oy, { g: G_GRASS });
+          }
+        }
+      }
+      b.carvePath([[0, keepR + 1], [0, keepR + 7]], OV_ROAD_DIRT, G_GRASS);
+      b.carvePath([[-5, keepR + 3], [5, keepR + 3]], OV_ROAD_DIRT, G_GRASS);
+      b.carvePath([[-4, keepR + 6], [4, keepR + 6]], OV_ROAD_DIRT, G_GRASS);
+      var keepOuterPool = ['farm_thatch_a', 'farm_thatch_b', 'house_wood_a', 'rural_stone_barn', 'north_basalt_croft'];
+      b.placeHouses(-5, 5, keepR + 2, keepR + 7, remainKeep, keepOuterPool, null, function (dx, dy) {
+        return dy >= keepR + 2 && dy <= keepR + 7 && Math.abs(dx) <= 5;
+      });
+    } else if (placedInCore < maxH) {
+      // Fallback outer village trail ring if a dense hamlet (9-11 hh) still needs 1-2 extra cottages
+      var remainRural = maxH - placedInCore;
+      b.carvePath([[-7, 0], [7, 0]], OV_ROAD_DIRT, baseG);
+      b.carvePath([[0, -7], [0, 7]], OV_ROAD_DIRT, baseG);
+      b.placeHouses(-8, 8, -8, 8, remainRural, pool, null, function (dx, dy) {
+        var rCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
+        return rCls !== LUT_SHALLOW_SEA && rCls !== LUT_DEEP_SEA && Math.hypot(dx, dy) >= 2.0 && Math.hypot(dx, dy) <= 8.2;
+      });
+    }
+    return b.finalize(ruralKind === 'woodland' || ruralKind === 'keep' ? 16 : 12, isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf');
   }
 
   function buildTownBlueprint(town) {
@@ -5395,10 +5633,22 @@
             var rtd = rrDoors[rdi];
             var stAnchor = rtd.street_id ? resolveNodeAnchor(rtd.street_id, null) : fallbackCenter;
             if (!stAnchor) stAnchor = fallbackCenter;
+            var wantOuter = !!(rtd.street_id && (
+              OUTER_TOWN_EXPANSION_OFFSETS[rtd.street_id] ||
+              rtd.street_id === 'oi:white_gull_harbor:south_suburb_st' ||
+              rtd.street_id === 'oi:white_gull_harbor:wagon_wright_ln' ||
+              rtd.street_id === 'oi:white_gull_harbor:outer_shipyard_ln' ||
+              rtd.street_id === 'oi:white_gull_harbor:salt_kiln_ln'
+            ));
+            var hasZoneMatch = false;
+            for (var zi = 0; zi < bpHouses.length; zi++) {
+              if (!usedH[zi] && !!bpHouses[zi].isOuter === wantOuter) { hasZoneMatch = true; break; }
+            }
             var bestIdx = -1, bestDist = Infinity;
             for (var hi = 0; hi < bpHouses.length; hi++) {
               if (usedH[hi]) continue;
               var bh = bpHouses[hi];
+              if (hasZoneMatch && !!bh.isOuter !== wantOuter) continue;
               var hd = Math.hypot((bh.tx + 0.5) - stAnchor[0], (bh.ty + 0.5) - stAnchor[1]);
               if (hd < bestDist - 1e-6 || (Math.abs(hd - bestDist) <= 1e-6 && bestIdx >= 0 && (bh.tx < bpHouses[bestIdx].tx || (bh.tx === bpHouses[bestIdx].tx && bh.ty < bpHouses[bestIdx].ty)))) {
                 bestDist = hd;

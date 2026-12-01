@@ -807,3 +807,102 @@ fn population_v6_history_lineage_and_full_memory_reconcile_invariants() {
         }
     }
 }
+
+#[test]
+fn population_v6_night_return_home_and_all_houses_reachable() {
+    let doc = load_static_world_doc();
+    let mut delta = fresh_world_delta(&doc);
+    let spawned = super::population_v6::apply_population_v6_upgrade(&doc, &mut delta, 6670, false);
+    assert_eq!(spawned, super::population_v6::POPULATION_V6_TARGET_NEW_ACTORS);
+
+    // 1. 全數 378 棟 v6 新宅邸皆存在於靜態拓撲、為室內民宅、具備雙向出口，且所有 2,006 名 v6 居民皆認識自家門牌
+    let mut v6_houses = std::collections::BTreeSet::new();
+    let mut v6_ids = Vec::new();
+    for (aid, a) in &delta.actors {
+        if a.alive && a.origin_pack == "island_v6_expansion" {
+            v6_ids.push(aid.clone());
+            v6_houses.insert(a.home_node.clone());
+            let nd = doc
+                .nodes
+                .get(&a.home_node)
+                .unwrap_or_else(|| panic!("missing home_node {}", a.home_node));
+            assert!(nd.indoor && nd.kind == "house", "home_node must be indoor house: {}", nd.id);
+            assert!(
+                !nd.exits.is_empty(),
+                "home_node {} must have exit back to lane/yard",
+                nd.id
+            );
+            assert!(
+                a.mind.ltm.known_nodes.contains(&a.home_node),
+                "v6 actor {} missing own home_node in known_nodes",
+                aid
+            );
+            let path = super::movement::shortest_walk_path(
+                &doc,
+                &a.work_node,
+                &a.home_node,
+                &a.mind.ltm.known_nodes,
+            );
+            assert!(
+                path.is_some(),
+                "v6 actor {} cannot walk home from {} to {}",
+                aid,
+                a.work_node,
+                a.home_node
+            );
+        }
+    }
+    assert_eq!(v6_houses.len(), 378, "expected 378 distinct v6 houses");
+
+    // 2. 將 v6 居民先置於白晝工作處，模擬入夜兩個響鐘（bell 10, 11）＋多步 tick 步行，驗證真實返家入厝
+    for aid in &v6_ids {
+        let (wn, cell) = {
+            let a = &delta.actors[aid];
+            let c = doc.nodes.get(&a.work_node).map_or(4616, |n| n.cell_id);
+            (a.work_node.clone(), c)
+        };
+        delta.relocate_actor(aid, &wn, cell, false);
+        if let Some(a) = delta.actors.get_mut(aid) {
+            a.route_plan.clear();
+            a.walk_waypoints.clear();
+            a.walk_goal_enter_node = None;
+        }
+    }
+
+    let base_day = 6670i64;
+    let base_unix = 1_796_000_000i64;
+    delta.last_settled_bell = base_day * 12 + 9;
+    for bell_idx in [10u8, 11u8] {
+        let abs_b = base_day * 12 + i64::from(bell_idx);
+        let clk = solar_clock_for_settled_bell(abs_b, base_unix + i64::from(bell_idx) * 300);
+        assert!(clk.is_night, "bell {bell_idx} must be night");
+        for step in 0..12 {
+            let now_ms = ((base_unix + i64::from(bell_idx) * 300 + step * 10) * 1000) as u64;
+            let _ = tick_outer_island_world(&doc, &mut delta, &clk, now_ms);
+        }
+    }
+
+    let mut at_home_v6 = 0usize;
+    let mut occupied_v6_houses = std::collections::BTreeSet::new();
+    for aid in &v6_ids {
+        let a = &delta.actors[aid];
+        if a.node_id == a.home_node {
+            at_home_v6 += 1;
+            occupied_v6_houses.insert(a.home_node.clone());
+        }
+    }
+    eprintln!(
+        "night return-home audit: {at_home_v6}/{} v6 residents at home, {}/378 v6 houses occupied",
+        v6_ids.len(),
+        occupied_v6_houses.len()
+    );
+    assert!(
+        at_home_v6 >= 1_700,
+        "expected >= 1700/2006 v6 residents to walk back home at night, got {at_home_v6}"
+    );
+    assert!(
+        occupied_v6_houses.len() >= 360,
+        "expected >= 360/378 v6 houses occupied at night, got {}",
+        occupied_v6_houses.len()
+    );
+}
