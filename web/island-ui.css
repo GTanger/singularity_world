@@ -78,7 +78,23 @@ button, input, select {
   color: inherit;
 }
 
-/* ═══ 登入與港務登岸冊 ═══ */
+/* ═══ 啟動核對遮罩與登入頁 ═══ */
+.oi-boot-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 25%, var(--bg-elevated), var(--bg-page));
+}
+
+.oi-boot-veil-text {
+  font-size: 0.94rem;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
 .oi-auth-screen {
   position: fixed;
   inset: 0;

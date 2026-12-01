@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r58';
+  var VER = '20261130r59';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;

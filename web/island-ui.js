@@ -5,6 +5,8 @@
   var appState = {
     authed: false,
     authMode: 'login',
+    authInFlight: false,
+    bootChecked: false,
     playerId: '',
     view: null,
     mapData: null,
@@ -207,6 +209,7 @@
     var opts = {
       method: method || 'GET',
       credentials: 'same-origin',
+      cache: 'no-store',
       headers: {}
     };
     if (bodyObj) {
@@ -215,8 +218,10 @@
     }
     return fetch(url, opts).then(function (r) {
       return r.json().catch(function () {
-        return { ok: false, msg: '海風吹散了回音，請再試一次。' };
+        return { ok: false, status: r.status, msg: '海風吹散了回音，請再試一次。' };
       });
+    }).catch(function () {
+      return { ok: false, network_error: true, msg: '連線中斷或伺服器暫無回應，請再試一次。' };
     });
   }
 
@@ -437,22 +442,42 @@
   }
 
   /* ═══ 認證與初抵白鷗港登岸冊 ═══ */
+  function hideBootVeil() {
+    var veil = byId('oi-boot-veil');
+    if (veil) veil.hidden = true;
+  }
+
   function checkSessionOnBoot() {
+    if (appState.bootChecked) return;
+    appState.bootChecked = true;
     apiJson('/api/rim/me', 'GET').then(function (res) {
       if (res && res.ok) {
         appState.authed = true;
         appState.playerId = res.player_id || '';
         loadWorldAndMap(true);
       } else {
-        showAuthScreen();
+        showAuthScreen(res && res.network_error ? res.msg : '');
       }
     });
   }
 
-  function showAuthScreen() {
-    byId('oi-auth-screen').hidden = false;
-    byId('oi-origin-screen').hidden = true;
-    byId('oi-shell').hidden = true;
+  function showAuthScreen(errMsg) {
+    hideBootVeil();
+    appState.authInFlight = false;
+    var authEl = byId('oi-auth-screen');
+    var originEl = byId('oi-origin-screen');
+    var shellEl = byId('oi-shell');
+    if (authEl) authEl.hidden = false;
+    if (originEl) originEl.hidden = true;
+    if (shellEl) shellEl.hidden = true;
+    var submitBtn = byId('oi-auth-submit');
+    var toggleBtn = byId('oi-auth-toggle');
+    if (submitBtn) submitBtn.disabled = false;
+    if (toggleBtn) toggleBtn.disabled = false;
+    var msgEl = byId('oi-auth-msg');
+    if (msgEl && typeof errMsg === 'string') {
+      msgEl.textContent = errMsg;
+    }
   }
 
   function bindAuthEvents() {
@@ -461,99 +486,144 @@
     var submitBtn = byId('oi-auth-submit');
     var hintEl = byId('oi-auth-sub');
     var msgEl = byId('oi-auth-msg');
+    var idInp = byId('oi-auth-id');
+    var pwInp = byId('oi-auth-pw');
+    if (!form || !toggleBtn || !submitBtn || form.dataset.bound === '1') return;
+    form.dataset.bound = '1';
+
+    function setAuthBusy(busy) {
+      appState.authInFlight = !!busy;
+      submitBtn.disabled = !!busy;
+      toggleBtn.disabled = !!busy;
+    }
 
     toggleBtn.addEventListener('click', function () {
+      if (appState.authInFlight) return;
       if (appState.authMode === 'login') {
         appState.authMode = 'create';
         submitBtn.textContent = '登記新身世';
         toggleBtn.textContent = '已有帳號？返回登入';
-        hintEl.textContent = '建立你在銀鷗外島的旅人通行帳號';
+        if (hintEl) hintEl.textContent = '建立你在銀鷗外島的旅人通行帳號';
+        if (idInp) idInp.placeholder = '2 至 32 字';
+        if (pwInp) {
+          pwInp.placeholder = '至少 6 個字元';
+          pwInp.autocomplete = 'new-password';
+        }
       } else {
         appState.authMode = 'login';
         submitBtn.textContent = '踏入海港';
         toggleBtn.textContent = '初次登島？登記帳號';
-        hintEl.textContent = '輸入旅人帳號與通行密語，重返白鷗港';
+        if (hintEl) hintEl.textContent = '輸入旅人帳號與通行密語，重返白鷗港';
+        if (idInp) idInp.placeholder = '請輸入旅人帳號';
+        if (pwInp) {
+          pwInp.placeholder = '請輸入通行密語';
+          pwInp.autocomplete = 'current-password';
+        }
       }
-      msgEl.textContent = '';
+      if (msgEl) msgEl.textContent = '';
     });
 
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
-      var pid = (byId('oi-auth-id').value || '').trim();
-      var pw = byId('oi-auth-pw').value || '';
-      if (pid.length < 2 || pw.length < 6) {
-        msgEl.textContent = '帳號需至少 2 字，通行密語至少 6 字。';
-        return;
+      if (appState.authInFlight) return;
+      var pid = (idInp && idInp.value || '').trim();
+      var pw = (pwInp && pwInp.value) || '';
+      if (appState.authMode === 'create') {
+        if (pid.length < 2 || pw.length < 6) {
+          if (msgEl) msgEl.textContent = '帳號需至少 2 字，通行密語至少 6 字。';
+          return;
+        }
+      } else {
+        if (!pid || !pw) {
+          if (msgEl) msgEl.textContent = '請輸入旅人帳號與通行密語。';
+          return;
+        }
       }
-      msgEl.textContent = '正在核對港務通行冊……';
+      setAuthBusy(true);
+      if (msgEl) msgEl.textContent = '正在核對港務通行冊……';
       apiJson('/api/rim/auth', 'POST', {
         action: appState.authMode === 'create' ? 'create' : 'login',
         player_id: pid,
         password: pw
       }).then(function (res) {
         if (!res || !res.ok) {
-          msgEl.textContent = (res && res.msg) || '無法通過查驗，請確認帳號與密語。';
+          setAuthBusy(false);
+          if (msgEl) msgEl.textContent = (res && res.msg) || '無法通過查驗，請確認帳號與密語。';
           return;
         }
         appState.authed = true;
         appState.playerId = res.player_id || pid;
-        msgEl.textContent = '';
-        loadWorldAndMap(true);
+        if (msgEl) msgEl.textContent = '查驗通過，正載入白鷗港……';
+        loadWorldAndMap(true, function (errTxt) {
+          setAuthBusy(false);
+          if (msgEl) msgEl.textContent = errTxt || '海港資料載入受阻，請再點一次「踏入海港」。';
+        });
       });
     });
 
     // 初抵白鷗港登岸冊
     var raceContainer = byId('oi-race-grid');
-    raceContainer.addEventListener('click', function (ev) {
-      var card = ev.target.closest('[data-race]');
-      if (!card) return;
-      appState.selectedRace = card.getAttribute('data-race');
-      Array.prototype.forEach.call(raceContainer.querySelectorAll('[data-race]'), function (el) {
-        el.classList.toggle('active', el === card);
+    if (raceContainer) {
+      raceContainer.addEventListener('click', function (ev) {
+        var card = ev.target.closest('[data-race]');
+        if (!card) return;
+        appState.selectedRace = card.getAttribute('data-race');
+        Array.prototype.forEach.call(raceContainer.querySelectorAll('[data-race]'), function (el) {
+          el.classList.toggle('active', el === card);
+        });
       });
-    });
+    }
 
     var originContainer = byId('oi-pack-grid');
-    originContainer.addEventListener('click', function (ev) {
-      var card = ev.target.closest('[data-pack]');
-      if (!card) return;
-      appState.selectedOrigin = card.getAttribute('data-pack');
-      Array.prototype.forEach.call(originContainer.querySelectorAll('[data-pack]'), function (el) {
-        el.classList.toggle('active', el === card);
+    if (originContainer) {
+      originContainer.addEventListener('click', function (ev) {
+        var card = ev.target.closest('[data-pack]');
+        if (!card) return;
+        appState.selectedOrigin = card.getAttribute('data-pack');
+        Array.prototype.forEach.call(originContainer.querySelectorAll('[data-pack]'), function (el) {
+          el.classList.toggle('active', el === card);
+        });
       });
-    });
+    }
 
-    byId('oi-origin-form').addEventListener('submit', function (ev) {
-      ev.preventDefault();
-      var dname = (byId('oi-origin-name').value || '').trim() || appState.playerId;
-      var app = (byId('oi-origin-app').value || '').trim();
-      var errEl = byId('oi-origin-msg');
-      errEl.textContent = '';
-      apiJson('/api/island/setup', 'POST', {
-        display_name: dname,
-        race: appState.selectedRace,
-        appearance: app,
-        origin_pack: appState.selectedOrigin
-      }).then(function (res) {
-        if (!res || !res.ok) {
-          errEl.textContent = (res && res.msg) || '登記未成，請檢查名號字數。';
-          return;
-        }
-        if (res.view) {
-          applyServerView(res.view);
-        }
-        refreshMapData(true);
-        showToast(res.msg || '已踏上白鷗港石棧橋');
+    var originForm = byId('oi-origin-form');
+    if (originForm) {
+      originForm.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var dname = (byId('oi-origin-name').value || '').trim() || appState.playerId;
+        var app = (byId('oi-origin-app').value || '').trim();
+        var errEl = byId('oi-origin-msg');
+        if (errEl) errEl.textContent = '';
+        apiJson('/api/island/setup', 'POST', {
+          display_name: dname,
+          race: appState.selectedRace,
+          appearance: app,
+          origin_pack: appState.selectedOrigin
+        }).then(function (res) {
+          if (!res || !res.ok) {
+            if (errEl) errEl.textContent = (res && res.msg) || '登記未成，請檢查名號字數。';
+            return;
+          }
+          if (res.view) {
+            applyServerView(res.view);
+          }
+          refreshMapData(true);
+          showToast(res.msg || '已踏上白鷗港石棧橋');
+        });
       });
-    });
+    }
   }
 
-  function loadWorldAndMap(centerCamera) {
+  function loadWorldAndMap(centerCamera, onFail) {
     apiJson('/api/island/state', 'GET').then(function (res) {
       if (!res || !res.ok) {
-        showAuthScreen();
+        var errTxt = (res && res.msg) || '';
+        appState.authed = false;
+        showAuthScreen(onFail ? errTxt : '');
+        if (onFail) onFail(errTxt);
         return;
       }
+      appState.authInFlight = false;
       applyServerView(res);
       refreshMapData(centerCamera);
     });
@@ -1030,6 +1100,7 @@
     syncTheme();
 
     if (!view.setup_done) {
+      hideBootVeil();
       byId('oi-auth-screen').hidden = true;
       byId('oi-shell').hidden = true;
       byId('oi-origin-screen').hidden = false;
@@ -1040,6 +1111,7 @@
       return;
     }
 
+    hideBootVeil();
     byId('oi-auth-screen').hidden = true;
     byId('oi-origin-screen').hidden = true;
     byId('oi-shell').hidden = false;
@@ -2523,9 +2595,22 @@
     }
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
-    bindAuthEvents();
-    bindMainEvents();
-    checkSessionOnBoot();
-  });
+  var appBooted = false;
+  function bootApp() {
+    if (appBooted) return;
+    appBooted = true;
+    window.__oiBootReady = true;
+    try { bindAuthEvents(); } catch (e) { console.error('[island-ui] bindAuthEvents failed:', e); }
+    try { bindMainEvents(); } catch (e) { console.error('[island-ui] bindMainEvents failed:', e); }
+    try { checkSessionOnBoot(); } catch (e) {
+      console.error('[island-ui] checkSessionOnBoot failed:', e);
+      showAuthScreen('系統初始化發生例外，請重新輸入帳號登入。');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootApp);
+  } else {
+    bootApp();
+  }
 })();
