@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r76';
+  var VER = '20261130r77';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1232,44 +1232,30 @@
     var maxH = Math.max(1, town.roof_count || 1);
     var hasWorkshop = (town.roof_count || 0) >= 8;
 
-    var keepR = maxH <= 5 ? 4 : 5;
+    var keepR = maxH <= 5 ? 5 : 6;
     if (ruralKind === 'wharf') {
       var pdx = rpdx0, pdy = rpdy0;
       if (pdx !== 0) {
         b.carvePath([[0, -6], [-pdx, -2], [0, 2], [-pdx, 6]], OV_ROAD_DIRT);
-        b.carvePath([[-pdx * 5, 0], [0, 0], [pdx * 3, 0]], OV_ROAD_DIRT);
+        b.carvePath([[-pdx * 5, 0], [0, 0], [pdx * 4, 0]], OV_ROAD_DIRT);
       } else {
         b.carvePath([[-6, 0], [-2, -pdy], [2, 0], [6, -pdy]], OV_ROAD_DIRT);
-        b.carvePath([[0, -pdy * 5], [0, 0], [0, pdy * 3]], OV_ROAD_DIRT);
+        b.carvePath([[0, -pdy * 5], [0, 0], [0, pdy * 4]], OV_ROAD_DIRT);
       }
       if (hasNearSea) {
         for (var ps = 4; ps <= 11; ps++) b.setRec(cx + pdx * ps, cy + pdy * ps, { ov: OV_PIER });
         for (var pt2 = -1; pt2 <= 1; pt2++) b.setRec(cx + pdx * 11 + pdy * pt2, cy + pdy * 11 + pdx * pt2, { ov: OV_PIER });
+        b.placeDecor(2.4 * flipX, 1.8 * flipY, 'fish_rack_yard', 1.30, 0.08 * flipX);
+        b.placeDecor(-2.8 * flipX, 2.8 * flipY, 'boat_drydock', 1.25, -0.10 * flipX);
       } else {
-        // Inland boat-basin / creek landing (strictly orthogonal along road axis so pier ALWAYS connects cleanly from road into water!)
+        // Inland boatyard & coastal-supply hamlet (ZERO artificial isolated grass-lawn swimming-pool pond!)
         var bDirX = pdx !== 0 ? pdx : (pdy === 0 ? flipX : 0);
         var bDirY = pdy !== 0 ? pdy : 0;
-        var pondCx = cx + bDirX * 7;
-        var pondCy = cy + bDirY * 7;
-        for (var py2 = -3; py2 <= 3; py2++) {
-          for (var px2 = -3; px2 <= 3; px2++) {
-            var pondNoise = (smoothNoise(pondCx + px2, pondCy + py2, 2.4, town.cell_id + 91) - 0.5) * 0.32;
-            if (Math.hypot(px2 / 2.95, py2 / 2.55) + pondNoise <= 1.04) {
-              b.setRec(pondCx + px2, pondCy + py2, { g: G_GRASS, ov: OV_RIVER });
-            }
-          }
-        }
-        // Always guarantee water directly under the pier head so noise never disconnects the dock
-        for (var pwy2 = -1; pwy2 <= 1; pwy2++) {
-          for (var pwx2 = -1; pwx2 <= 1; pwx2++) {
-            b.setRec(pondCx + pwx2, pondCy + pwy2, { g: G_GRASS, ov: OV_RIVER });
-          }
-        }
-        for (var jp = 4; jp <= 6; jp++) b.setRec(cx + bDirX * jp, cy + bDirY * jp, { ov: OV_PIER });
-        b.placeDecor(bDirX * 3.8 + (bDirX === 0 ? 1.8 * flipX : 0), bDirY * 3.8 + (bDirY === 0 ? -1.6 * flipY : 0), 'barrels_crates', 0.88, 0.14 * flipX);
+        b.placeDecor(bDirX * 3.8 + (bDirX === 0 ? 1.8 * flipX : 0), bDirY * 3.8 + (bDirY === 0 ? 1.8 * flipY : 0), 'boat_drydock', 1.30, bDirX !== 0 ? 0.06 * flipY : 1.52);
+        b.placeDecor(bDirX * 2.4 - (bDirX === 0 ? 2.1 * flipX : 0), bDirY * 2.4 - (bDirY === 0 ? 2.0 * flipY : 0), 'strait_canopy_stall', 1.22, 0.04 * flipX);
+        b.placeDecor(2.4 * flipX, -2.0 * flipY, 'fish_rack_yard', 1.26, 0.08 * flipX);
+        b.placeDecor(-2.4 * flipX, 2.2 * flipY, 'barrels_crates', 0.92, -0.10 * flipX);
       }
-      b.placeDecor(2.4 * flipX, 1.8 * flipY, 'fish_rack_yard', 1.30, 0.08 * flipX);
-      b.placeDecor(-2.8 * flipX, 2.8 * flipY, 'boat_drydock', 1.25, -0.10 * flipX);
       pool = ['coast_net_house', 'coast_stilt_hut', 'coast_blue_tile', 'coast_fish_shed', 'house_wood_a'];
     } else if (ruralKind === 'woodland') {
       for (var wfy = -13; wfy <= 13; wfy++) {
@@ -1287,11 +1273,11 @@
       b.placeDecor(3.7 * flipX, -2.7 * flipY, 'barrels_crates', 0.90, 0.12 * flipX);
       pool = ['pine_log_cabin', 'pine_lodge_long', 'pine_charcoal_hut', 'pine_horse_stable', 'house_wood_b'];
     } else if (ruralKind === 'keep') {
-      // Compact 45-degree symmetric stone keep sized to its actual garrison (ZERO giant empty parking-lot yards!)
+      // Compact 45-degree symmetric stone keep with >=1.5-tile roof clearance from every perimeter wall (ZERO roof-wall clipping!)
       var kr = keepR;
-      var kc = kr === 4 ? 2 : 2;
+      var kc = kr === 5 ? 2 : 3;
       var kIn = kr - 1;
-      var kMan = kr === 4 ? 5 : 6;
+      var kMan = kr === 5 ? 6 : 8;
       for (var kdy = -kIn; kdy <= kIn; kdy++) {
         for (var kdx = -kIn; kdx <= kIn; kdx++) {
           if (Math.abs(kdx) + Math.abs(kdy) <= kMan) b.setRec(cx + kdx, cy + kdy, { g: G_COBBLE });
@@ -1299,7 +1285,7 @@
       }
       b.carvePath([[-kr, -kc], [-kc, -kr], [kc, -kr], [kr, -kc], [kr, kc], [kc, kr], [-kc, kr], [-kr, kc], [-kr, -kc]], OV_WALL);
       b.setRec(cx, cy + kr, { clearOv: OV_WALL, g: G_COBBLE, ov: OV_ROAD_STONE });
-      b.carvePath([[0, kr], [0, 0], [-(kr - 2) * flipX, -1], [(kr - 2) * flipX, -1]], OV_ROAD_STONE);
+      b.carvePath([[0, kr + 1], [0, 0], [-(kr - 3) * flipX, -1], [(kr - 3) * flipX, -1]], OV_ROAD_STONE);
       for (var kpy = -1; kpy <= 1; kpy++) {
         for (var kpx = -1; kpx <= 1; kpx++) {
           if (Math.abs(kpx) + Math.abs(kpy) <= 1) b.setRec(cx + kpx, cy + kpy, { g: G_COBBLE, ov: OV_ROAD_STONE });
@@ -1308,9 +1294,9 @@
       if (hasWorkshop) {
         b.placeShop('workshop', -2 * flipX, -2, DOOR_S, BLD_ROOF_RED, tName + '百工農具集坊', 'keep_stone_hall');
       }
-      b.placeDecor((kr - 2.0) * flipX, -(kr - 2.0), 'north_watch_tower', 1.38, 0);
-      b.placeDecor(-(kr - 2.2) * flipX, (kr - 2.2), 'well_stone', 0.90, 0);
-      b.placeDecor((kr - 2.2) * flipX, (kr - 2.2), 'barrels_crates', 0.88, -0.10 * flipX);
+      b.placeDecor((kr - 2.3) * flipX, -(kr - 2.3), 'north_watch_tower', 1.38, 0);
+      b.placeDecor(-(kr - 2.4) * flipX, (kr - 2.5), 'well_stone', 0.90, 0);
+      b.placeDecor((kr - 2.4) * flipX, (kr - 2.5), 'barrels_crates', 0.88, -0.10 * flipX);
       pool = ['keep_barracks', 'north_basalt_croft', 'keep_stone_hall', 'house_slate_b'];
     } else if (ruralKind === 'market') {
       // Rural / forest market hamlet: organic packed-earth trails & natural trampled crossroad clearing (never grey stone or rigid square slabs!)
@@ -1359,7 +1345,11 @@
     }
 
     b.placeHouses(-6, 6, -6, 6, maxH, pool, null, function (dx, dy) {
-      if (ruralKind === 'keep') return Math.abs(dx) <= (keepR - 1) && Math.abs(dy) <= (keepR - 1) && (Math.abs(dx) + Math.abs(dy)) <= (keepR === 4 ? 5 : 6) && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
+      if (ruralKind === 'keep') {
+        var safeR = keepR - 2;
+        var safeMan = keepR === 5 ? 5 : 6;
+        return Math.abs(dx) <= safeR && Math.abs(dy) <= safeR && (Math.abs(dx) + Math.abs(dy)) <= safeMan && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
+      }
       return Math.hypot(dx, dy) >= 2.0 && Math.hypot(dx, dy) <= 6.2;
     });
     return b.finalize(ruralKind === 'woodland' ? 14 : 10, isForestSite && ruralKind !== 'keep' && ruralKind !== 'wharf');
@@ -4133,10 +4123,28 @@
       } else if (tw.major) {
         if (Math.abs(tx - cx) <= 15.2 && Math.abs(ty - cy) <= 13.2) return true;
       } else {
-        if (Math.abs(tx - cx) <= 9.2 && Math.abs(ty - cy) <= 8.2) return true;
         var tName = tw.name || '';
-        var isFarmstead = !tw.has_port && !tw.walled && !/[灣塢堡寨哨崖石林松炭橡煤橋溪河泉谷集]/.test(tName);
-        if (isFarmstead && Math.abs(tx - cx) <= 10.5 && Math.abs(ty - cy) <= 9.5) return true;
+        var isKeep = !tw.has_port && !/[灣塢濱]/.test(tName) && (tw.walled || /[堡寨哨崖石]/.test(tName));
+        if (isKeep) {
+          var kr2 = Math.max(1, tw.roof_count || 1) <= 5 ? 5 : 6;
+          var kdx2 = Math.abs(tx - cx), kdy2 = Math.abs(ty - cy);
+          // Clip strictly inside the octagonal stone walls so wilderness trails connect right up to the south keep gate!
+          if (kdx2 <= kr2 + 0.35 && kdy2 <= kr2 + 0.35 && (kdx2 + kdy2) <= (kr2 === 5 ? 7.35 : 9.35)) {
+            if (!(kdx2 <= 1.2 && ty >= cy + kr2 - 0.4)) return true;
+          }
+        } else {
+          // Tight organic clip matching actual rural village lanes so inter-town trails meet village lane ends cleanly
+          if (Math.hypot((tx - cx) / 5.5, (ty - cy) / 4.8) <= 1.0) return true;
+          var isFarmstead = !tw.has_port && !tw.walled && !/[灣塢濱堡寨哨崖石林松炭橡煤橋溪河泉谷集]/.test(tName);
+          if (isFarmstead) {
+            var fx2 = (tw.cell_id % 2 === 0) ? 1 : -1;
+            var fy2 = (tw.cell_id % 3 === 0) ? 1 : -1;
+            var fbx = cx + (fx2 > 0 ? 4 : -9);
+            var fby = cy + (fy2 > 0 ? 1 : -5);
+            // Keep cart ruts out of the fenced wheat field while letting roads reach the village entrance!
+            if (tx >= fbx - 0.6 && tx <= fbx + 5.6 && ty >= fby - 0.6 && ty <= fby + 4.6) return true;
+          }
+        }
       }
     }
     return false;
@@ -4180,7 +4188,7 @@
       for (var si = 0; si < rawPts.length - 1; si++) {
         var pa = rawPts[si], pb = rawPts[si + 1];
         var segLen = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
-        var subN = Math.max(1, Math.min(24, Math.ceil(segLen / 3.0)));
+        var subN = Math.max(1, Math.min(48, Math.ceil(segLen / 1.2)));
         for (var j = (si === 0 ? 0 : 1); j <= subN; j++) {
           var u = j / subN;
           var px = pa[0] + (pb[0] - pa[0]) * u;

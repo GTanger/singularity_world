@@ -91,10 +91,10 @@
       ]
     },
 
-    // 3. 西峽渡口：西臨怒濤海峽、零城牆開放斜坡渡津、跨海雙桅渡輪長棧橋與木樁長屋（30 戶渡鎮）
+    // 3. 西峽渡口：西臨怒濤海峽、零城牆開放斜坡渡埠、西岸環島帆駁棧橋與木樁長屋（30 戶渡鎮）
     west_strait_ferry: {
       slug: 'west_strait_ferry',
-      title: '西峽渡口・海峽長棧橋渡津輿圖',
+      title: '西峽渡口・西岸環島帆駁渡津輿圖',
       imgUrl: '/maps/west_strait_ferry.webp?v=' + VER,
       cropMode: 'full_bleed',
       bgDay: '#e4d8be',
@@ -109,7 +109,7 @@
         { nid: 'oi:west_strait_ferry:herb_hall', label: '海峽苦艾寮', x: 778, y: 386, kind: 'shop' },
         { nid: 'oi:west_strait_ferry:gale_carriage', label: '海峽車馬場', x: 734, y: 504, kind: 'shop' },
         { nid: 'oi:west_strait_ferry:plaza', label: '渡口石板廣場', x: 492, y: 564, kind: 'main' },
-        { nid: 'oi:west_strait_ferry:dock', label: '跨海渡輪長棧橋', x: 254, y: 568, kind: 'main' },
+        { nid: 'oi:west_strait_ferry:dock', label: '西岸帆駁渡口棧橋', x: 254, y: 568, kind: 'main' },
         { nid: 'oi:west_strait_ferry:tavern_st', label: '渡口南街', x: 542, y: 722, kind: 'street' },
         { nid: 'oi:west_strait_ferry:rusty_anchor_tavern', label: '避風木桶酒館', atlasLabel: '避風酒館(一樓)', x: 666, y: 664, kind: 'shop' },
         { nid: 'oi:west_strait_ferry:inn_upstairs', label: '酒館二樓宿房', x: 666, y: 702, kind: 'alley', atlasOnly: true },
