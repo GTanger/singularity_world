@@ -1797,5 +1797,40 @@
     "y": 1548,
     "w": 360,
     "h": 359
+  },
+  "gp_lm_tea_grain_hall": {
+    "sheet": "pack_outer_venues",
+    "x": 13,
+    "y": 16,
+    "w": 358,
+    "h": 351
+  },
+  "gtp_lm_saltwave_shack": {
+    "sheet": "pack_outer_venues",
+    "x": 396,
+    "y": 33,
+    "w": 360,
+    "h": 318
+  },
+  "gtp_lm_grain_hall": {
+    "sheet": "pack_outer_venues",
+    "x": 780,
+    "y": 15,
+    "w": 360,
+    "h": 354
+  },
+  "wsf_lm_tea_grain_hall": {
+    "sheet": "pack_outer_venues",
+    "x": 1164,
+    "y": 15,
+    "w": 360,
+    "h": 353
+  },
+  "ncb_lm_warm_soup_hall": {
+    "sheet": "pack_outer_venues",
+    "x": 1548,
+    "y": 35,
+    "w": 360,
+    "h": 313
   }
 }
