@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r57';
+  var VER = '20261130r58';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -202,6 +202,12 @@
     { nodeId: 'oi:white_gull_harbor:rusty_anchor_tavern', label: '鏽錨酒館', dx: -1, dy: 8, door: DOOR_E, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:gale_carriage', label: '疾風驛馬行', dx: 1, dy: 12, door: DOOR_W, bld: BLD_ROOF_SLATE },
     { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
+  ];
+
+  // Permanent outdoor public/civic/commercial landmark buildings (visual hubs beside street nodes, no fake indoor portal)
+  var WGH_OUTDOOR_LANDMARKS = [
+    { label: '白鷗市集館', dx: 7, dy: -1, door: DOOR_S, bld: BLD_ROOF_RED },
+    { label: '內城要塞軍堡', dx: -6, dy: -1, door: DOOR_S, bld: BLD_ROOF_SLATE },
   ];
 
   function hash2(x, y, seed) {
@@ -506,7 +512,7 @@
       if ((rec.ov & OV_RIVER) && (rec.ov & (OV_ROAD_STONE | OV_ROAD_DIRT))) rec.ov |= OV_BRIDGE;
     });
 
-    // 7. Place the 6 Permanent Named Landmark Shops (1-tile standalone, natural harbor sand ground beneath!)
+    // 7. Place the 6 Permanent Enterable Landmark Shops + 2 Outdoor Civic/Market Hall Landmarks!
     WGH_PERMANENT_SHOPS.forEach(function (shop) {
       var stx = cx + shop.dx, sty = cy + shop.dy;
       setRec(stx, sty, { bld: shop.bld, door: shop.door });
@@ -515,6 +521,11 @@
         tx: stx, ty: sty, side: shop.door, bld: shop.bld,
         label: shop.label, nodeId: shop.nodeId,
       });
+    });
+    WGH_OUTDOOR_LANDMARKS.forEach(function (lmk) {
+      var ltx = cx + lmk.dx, lty = cy + lmk.dy;
+      setRec(ltx, lty, { bld: lmk.bld, door: lmk.door });
+      labels.set(ltx + ',' + lty, lmk.label);
     });
 
     // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses!)
@@ -529,6 +540,11 @@
     var wghCandidates = [];
     var candOccupied = new Set();
     WGH_PERMANENT_SHOPS.forEach(function (shop) { candOccupied.add((cx + shop.dx) + ',' + (cy + shop.dy)); });
+    WGH_OUTDOOR_LANDMARKS.forEach(function (lmk) { candOccupied.add((cx + lmk.dx) + ',' + (cy + lmk.dy)); });
+    // Reserve architectural clearance for Clocktower, North/South/West Gatehouses & West Watergate
+    [[-2, -1], [-1, -14], [1, -14], [-1, 15], [1, 15], [-13, -1], [-13, 1], [-13, 4], [-13, 7]].forEach(function (rv) {
+      candOccupied.add((cx + rv[0]) + ',' + (cy + rv[1]));
+    });
     for (var hy = -14; hy <= 15; hy++) {
       for (var hx = -13; hx <= 8; hx++) {
         if (Math.abs(hx) <= 1 && Math.abs(hy) <= 1) continue;
@@ -653,7 +669,13 @@
     });
     var decorProps = [
       { key: 'well_plaza_fountain', tx: cx - 1.1, ty: cy - 1.1, sizeTiles: 1.15, rot: 0 },
-      { key: 'strait_canopy_stall', tx: cx + 7.2, ty: cy - 2.6, sizeTiles: 1.45, rot: 0.05 },
+      { key: 'wgh_lm_founding_stele', tx: cx + 1.25, ty: cy - 1.10, sizeTiles: 1.02, rot: 0 },
+      { key: 'wgh_lm_clocktower', tx: cx - 1.85, ty: cy - 1.15, sizeTiles: 1.38, rot: 0 },
+      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.15, rot: 0 },
+      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.15, rot: 0 },
+      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 2.85, rot: -Math.PI * 0.5 },
+      { key: 'wgh_lm_watergate_wheel', tx: cx - 13.4, ty: cy + 6.0, sizeTiles: 2.55, rot: 0 },
+      { key: 'wgh_lm_harbor_warehouse', tx: cx + 11.2, ty: cy - 3.6, sizeTiles: 1.95, rot: 0 },
       { key: 'harbor_crane_crates', tx: cx + 13.8, ty: cy - 0.8, sizeTiles: 1.35, rot: 0.08 },
       { key: 'harbor_crane_crates', tx: cx + 15.2, ty: cy + 9.2, sizeTiles: 1.30, rot: -0.10 },
       { key: 'boat_drydock', tx: cx + 12.6, ty: cy + 12.2, sizeTiles: 1.35, rot: 0.14 },
@@ -2765,12 +2787,26 @@
 
   // Landmark shop key lookup in White Gull Harbor (maps exact 5m tile -> bespoke hand-inked atlas building!)
   var WGH_LANDMARK_SPRITE_BY_OFFSET = {
-    '1,-4': 'herb_shop',
-    '-1,-9': 'forge_shop',
-    '-4,-1': 'city_hall',
-    '-1,8': 'tavern_inn',
-    '1,12': 'shipyard_barn',
-    '9,10': 'market_hall',
+    '1,-4': 'wgh_lm_herb_hall',
+    '-1,-9': 'wgh_lm_bal_forge',
+    '-4,-1': 'wgh_lm_civic_hall',
+    '-1,8': 'wgh_lm_rusty_anchor',
+    '1,12': 'wgh_lm_gale_carriage',
+    '9,10': 'wgh_lm_tally_house',
+    '7,-1': 'wgh_lm_market_hall',
+    '-6,-1': 'wgh_lm_citadel_keep',
+  };
+  var WGH_LANDMARK_ORIENT = {
+    wgh_lm_bal_forge: -Math.PI * 0.5,
+    wgh_lm_rusty_anchor: -Math.PI * 0.5,
+    wgh_lm_gale_carriage: Math.PI * 0.5,
+    wgh_lm_tally_house: -Math.PI * 0.5,
+  };
+  var WGH_LANDMARK_SCALE = {
+    wgh_lm_citadel_keep: 1.44,
+    wgh_lm_market_hall: 1.36,
+    wgh_lm_civic_hall: 1.34,
+    wgh_lm_gale_carriage: 1.32,
   };
   var RES_SPRITES_SLATE = ['house_slate_a', 'house_slate_b', 'house_wood_b'];
   var RES_SPRITES_RED = ['house_terra_a', 'house_terra_b', 'house_wood_a'];
@@ -2923,14 +2959,14 @@
       var rec = ha.meta[spriteKey];
       var sheetImg = resolveAtlasSheetImg(rec);
       if (rec && sheetImg) {
-        var scaleMul = isLandmark ? 1.24 : 1.04;
+        var scaleMul = isLandmark ? (WGH_LANDMARK_SCALE[spriteKey] || 1.26) : 1.04;
         var aspect = rec.w / Math.max(1, rec.h);
         var dw = drawSz * scaleMul, dh = drawSz * scaleMul;
         if (aspect > 1.0) dh = dw / aspect; else dw = dh * aspect;
         var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.02;
         var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.02;
         var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
-        var rot = 0;
+        var rot = isLandmark ? (WGH_LANDMARK_ORIENT[spriteKey] || 0) : 0;
         var flipX = false;
         var tint = 0xffffff;
         if (!isLandmark) {
@@ -3351,7 +3387,8 @@
     var wgh = shared.townBySlug.get('white_gull_harbor');
     if (wgh) {
       items.push(
-        { key: 'lighthouse_tower', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.1, rot: 0 },
+        { key: 'wgh_lm_lighthouse', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.25, rot: 0 },
+        { key: 'wgh_lm_south_beacon', tx: wgh.tile[0] + 20.4, ty: wgh.tile[1] + 10.5, sizeTiles: 1.75, rot: 0 },
         { key: 'ship_merchant', tx: wgh.tile[0] + 18.2, ty: wgh.tile[1] - 3.6, sizeTiles: 3.1, rot: 0.04 },
         { key: 'ship_barge', tx: wgh.tile[0] + 19.6, ty: wgh.tile[1] + 14.4, sizeTiles: 2.3, rot: -0.06 }
       );
@@ -3456,7 +3493,8 @@
     var wgh = shared.townBySlug.get('white_gull_harbor');
     if (wgh) {
       items.push(
-        { key: 'lighthouse_tower', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.1, rot: 0 },
+        { key: 'wgh_lm_lighthouse', tx: wgh.tile[0] + 18.4, ty: wgh.tile[1] + 0.5, sizeTiles: 2.25, rot: 0 },
+        { key: 'wgh_lm_south_beacon', tx: wgh.tile[0] + 20.4, ty: wgh.tile[1] + 10.5, sizeTiles: 1.75, rot: 0 },
         { key: 'ship_merchant', tx: wgh.tile[0] + 18.2, ty: wgh.tile[1] - 3.6, sizeTiles: 3.1, rot: 0.04 },
         { key: 'ship_barge', tx: wgh.tile[0] + 19.6, ty: wgh.tile[1] + 14.4, sizeTiles: 2.3, rot: -0.06 }
       );
@@ -4297,6 +4335,7 @@
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_c.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_regional_d.webp?v=' + VER).catch(function () { return null; }),
       loadImage('/maps/wgh_island_atlas/atlas_buildings_pack_wgh_extra.webp?v=' + VER).catch(function () { return null; }),
+      loadImage('/maps/wgh_island_atlas/atlas_buildings_pack_wgh_landmarks.webp?v=' + VER).catch(function () { return null; }),
     ].concat(insetDefs.map(function (d) { return loadImage(d.url).catch(function () { return null; }); }))
      .concat(tileNames.map(function (n) { return loadImage('/maps/tiles5m/' + n + '.webp?v=' + VER); })))
       .then(function (res) {
@@ -4321,6 +4360,10 @@
           shared.handAtlas.packs.pack_wgh_extra = res[10];
           shared.handAtlas.packLoading.pack_wgh_extra = true;
         }
+        if (res[11]) {
+          shared.handAtlas.packs.pack_wgh_landmarks = res[11];
+          shared.handAtlas.packLoading.pack_wgh_landmarks = true;
+        }
         // Non-blocking background warm-up of the 4 outer major towns' exclusive roof packs (8 sheets, 128 roofs)
         [
           'pack_gull_tail_a', 'pack_gull_tail_b',
@@ -4329,7 +4372,7 @@
           'pack_north_cape_a', 'pack_north_cape_b',
         ].forEach(ensureAtlasPackLoaded);
         shared.townGroundInsets = insetDefs.map(function (d, idx) {
-          return { slug: d.slug, img: res[11 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
+          return { slug: d.slug, img: res[12 + idx] || null, x0: d.x0, y0: d.y0, w: d.w, h: d.h };
         });
         shared.wghGroundInset = shared.townGroundInsets[0] ? shared.townGroundInsets[0].img : null;
         if (manifest && manifest.tiles) {
@@ -4345,7 +4388,7 @@
           requestBasemapTile(1, 0, 0); requestBasemapTile(1, 1, 0);
           requestBasemapTile(1, 0, 1); requestBasemapTile(1, 1, 1);
         }
-        var baseIdx = 11 + insetDefs.length;
+        var baseIdx = 12 + insetDefs.length;
         for (var i = 0; i < tileNames.length; i++) shared.tiles[tileNames[i]] = res[baseIdx + i];
         shared.treeSprites = [
           shared.tiles.tree_oak,

@@ -1678,5 +1678,124 @@
     "y": 1189,
     "w": 311,
     "h": 309
+  },
+  "wgh_lm_bal_forge": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 31,
+    "y": 39,
+    "w": 322,
+    "h": 306
+  },
+  "wgh_lm_herb_hall": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 411,
+    "y": 62,
+    "w": 330,
+    "h": 260
+  },
+  "wgh_lm_rusty_anchor": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 796,
+    "y": 37,
+    "w": 328,
+    "h": 309
+  },
+  "wgh_lm_gale_carriage": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 1175,
+    "y": 64,
+    "w": 337,
+    "h": 256
+  },
+  "wgh_lm_market_hall": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 29,
+    "y": 424,
+    "w": 326,
+    "h": 303
+  },
+  "wgh_lm_civic_hall": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 417,
+    "y": 419,
+    "w": 317,
+    "h": 314
+  },
+  "wgh_lm_tally_house": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 808,
+    "y": 432,
+    "w": 303,
+    "h": 288
+  },
+  "wgh_lm_founding_stele": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 1189,
+    "y": 426,
+    "w": 309,
+    "h": 299
+  },
+  "wgh_lm_citadel_keep": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 33,
+    "y": 805,
+    "w": 318,
+    "h": 310
+  },
+  "wgh_lm_north_gate": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 414,
+    "y": 832,
+    "w": 323,
+    "h": 255
+  },
+  "wgh_lm_south_gate": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 803,
+    "y": 824,
+    "w": 314,
+    "h": 272
+  },
+  "wgh_lm_west_gate": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 1185,
+    "y": 839,
+    "w": 317,
+    "h": 242
+  },
+  "wgh_lm_watergate_wheel": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 12,
+    "y": 1187,
+    "w": 360,
+    "h": 314
+  },
+  "wgh_lm_clocktower": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 454,
+    "y": 1218,
+    "w": 243,
+    "h": 251
+  },
+  "wgh_lm_harbor_warehouse": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 780,
+    "y": 1188,
+    "w": 360,
+    "h": 312
+  },
+  "wgh_lm_lighthouse": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 1164,
+    "y": 1164,
+    "w": 360,
+    "h": 359
+  },
+  "wgh_lm_south_beacon": {
+    "sheet": "pack_wgh_landmarks",
+    "x": 12,
+    "y": 1548,
+    "w": 360,
+    "h": 359
   }
 }
