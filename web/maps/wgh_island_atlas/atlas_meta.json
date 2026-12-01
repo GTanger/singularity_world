@@ -1765,9 +1765,9 @@
   },
   "wgh_lm_watergate_wheel": {
     "sheet": "pack_wgh_landmarks",
-    "x": 89,
+    "x": 19,
     "y": 1164,
-    "w": 205,
+    "w": 346,
     "h": 360
   },
   "wgh_lm_clocktower": {
@@ -1780,9 +1780,9 @@
   "wgh_lm_harbor_warehouse": {
     "sheet": "pack_wgh_landmarks",
     "x": 780,
-    "y": 1188,
+    "y": 1250,
     "w": 360,
-    "h": 312
+    "h": 188
   },
   "wgh_lm_lighthouse": {
     "sheet": "pack_wgh_landmarks",

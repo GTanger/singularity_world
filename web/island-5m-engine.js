@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r62';
+  var VER = '20261130r63';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -534,13 +534,13 @@
     var decorProps = [
       { key: 'well_plaza_fountain', tx: cx - 0.72, ty: cy - 0.95, sizeTiles: 0.88, rot: 0, padX: 0.55, padY: 0.55 },
       { key: 'wgh_lm_clocktower', tx: cx - 2.25, ty: cy - 1.35, sizeTiles: 1.18, rot: 0, padX: 0.75, padY: 0.75 },
-      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.25 },
-      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.95 },
-      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95 },
-      { key: 'wgh_lm_watergate_wheel', tx: cx - 13.22, ty: cy + 6.0, sizeTiles: 1.98, rot: 0, padX: 1.35, padY: 1.95 },
-      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.25, ty: cy - 3.6, sizeTiles: 1.85, rot: 0, padX: 1.10, padY: 0.95 },
-      { key: 'harbor_crane_crates', tx: cx + 13.8, ty: cy - 0.8, sizeTiles: 1.35, rot: 0.08, padX: 0.85, padY: 0.85 },
-      { key: 'harbor_crane_crates', tx: cx + 15.2, ty: cy + 9.2, sizeTiles: 1.30, rot: -0.10, padX: 0.85, padY: 0.85 },
+      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.25, noOvalShadow: true },
+      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.95, noOvalShadow: true },
+      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95, noOvalShadow: true },
+      { key: 'wgh_lm_watergate_wheel', tx: cx - 12.66, ty: cy + 6.0, sizeTiles: 3.29, rot: 0, padX: 1.75, padY: 1.95, noOvalShadow: true },
+      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.45, ty: cy - 3.6, sizeTiles: 2.35, rot: 0, padX: 1.35, padY: 0.90 },
+      { key: 'harbor_crane_crates', tx: cx + 13.45, ty: cy - 0.80, sizeTiles: 1.32, rot: 0.72, padX: 0.85, padY: 0.85 },
+      { key: 'harbor_crane_crates', tx: cx + 13.45, ty: cy + 9.20, sizeTiles: 1.30, rot: 0.78, padX: 0.85, padY: 0.85 },
       { key: 'boat_drydock', tx: cx + 12.6, ty: cy + 12.2, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
     ];
 
@@ -615,13 +615,17 @@
     for (var my = -10; my <= 2; my++) {
       for (var mx = -28; mx <= -15; mx++) {
         var md = Math.hypot((mx + 21) / 7.2, (my + 4) / 6.2);
-        if (md <= 1.05 + (smoothNoise(cx + mx, cy + my, 4.5, 431) - 0.5) * 0.25) {
+        if (md <= 1.05 + (smoothNoise(cx + mx, cy + my, 4.5, 431) - 0.5) * 0.25 || (mx >= -18 && my >= -2 && my <= 2)) {
           var mcur = tmap.get((cx + mx) + ',' + (cy + my));
           if (!mcur || !(mcur.ov & (OV_RIVER | OV_WALL))) {
             setRec(cx + mx, cy + my, { g: G_GRASS });
           }
         }
       }
+    }
+    // Dirt farm lane connecting West Gate smoothly out to the irrigated wheat farm entrance
+    for (var wgx = -18; wgx <= -15; wgx++) {
+      setRec(cx + wgx, cy, { g: G_GRASS, ov: OV_ROAD_DIRT });
     }
     [{ x0: -25, y0: -8, w: 8, h: 9 }].forEach(function (fp) {
       for (var fy = 0; fy < fp.h; fy++) {
@@ -874,10 +878,14 @@
     var b = createRegionalBlueprintCtx(town, 16, 14);
     var cx = b.cx, cy = b.cy;
     var lm = town.landmarks || ['鷗尾漁港鐵匠鋪', '苦艾草藥堂', '鷗尾漁港木桶酒館', '鷗尾漁港車馬站'];
-    for (var dy = -12; dy <= 10; dy++) {
+    for (var dy = -12; dy <= 13; dy++) {
       for (var dx = -15; dx <= 15; dx++) {
         var wallY = -10 + Math.round((dx * dx) / 26);
         if (dy < wallY) continue;
+        if (dy > 9) {
+          var gCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
+          if (gCls === LUT_SHALLOW_SEA || gCls === LUT_DEEP_SEA) continue;
+        }
         var beachLine = 1 + Math.round(Math.cos(dx * 0.14) * 1.6);
         b.setRec(cx + dx, cy + dy, { g: dy >= beachLine ? G_SAND : G_GRASS });
       }
@@ -900,7 +908,7 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    [[-6, 14], [0, 14], [7, 14]].forEach(function (pr) {
+    [[-6, 17], [0, 17], [7, 17]].forEach(function (pr) {
       for (var psy = 4; psy <= pr[1]; psy++) b.setRec(cx + pr[0], cy + psy, { ov: OV_PIER });
       for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pr[0] + pwx, cy + pr[1], { ov: OV_PIER });
     });
@@ -923,7 +931,7 @@
     b.placeDecor(-3.2, 5.2, 'fish_rack_yard', 1.45, 0.06);
     b.placeDecor(4.4, 5.4, 'fish_rack_yard', 1.35, -0.08);
     b.placeDecor(-9.2, 5.6, 'boat_drydock', 1.40, 0.14);
-    b.placeDecor(8.4, 6.2, 'harbor_crane_crates', 1.35, -0.10);
+    b.placeDecor(8.55, 6.2, 'harbor_crane_crates', 1.35, 2.65);
     b.placeDecor(-1.0, -0.6, 'well_plaza_fountain', 1.15, 0);
     // 36 EXCLUSIVE Gull Tail Port coastal fishing roofs (ZERO cross-town overlap)
     var gtpPool = [
@@ -951,10 +959,10 @@
     var lm = town.landmarks || ['西峽渡口鐵匠鋪', '苦艾草藥堂', '西峽渡口木桶酒館', '西峽渡口車馬站'];
     for (var dy = -13; dy <= 13; dy++) {
       var shoreX = -7 + Math.round(Math.sin(dy * 0.20) * 1.4);
-      var minShoreX = (dy >= -6 && dy <= 9) ? shoreX - 10 : shoreX - 2;
+      var minShoreX = shoreX - 13;
       for (var dx = minShoreX; dx <= 10; dx++) {
         if (dx < shoreX - 2) {
-          // Keep pier beachfront clear of stray forest trees without overwriting sea water
+          // Extend beachfront smoothly to the real coastline without overwriting open sea water
           var scCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
           if (scCls === LUT_SHALLOW_SEA || scCls === LUT_DEEP_SEA) continue;
         }
@@ -969,7 +977,7 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -2; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    [[-3, 15], [5, 16]].forEach(function (pr) {
+    [[-3, 23], [5, 22]].forEach(function (pr) {
       for (var psx = 6; psx <= pr[1]; psx++) b.setRec(cx - psx, cy + pr[0], { ov: OV_PIER });
       for (var pwy = -1; pwy <= 1; pwy++) b.setRec(cx - pr[1], cy + pr[0] + pwy, { ov: OV_PIER });
     });
@@ -987,8 +995,8 @@
     b.shopCoords.set('ferry_row', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('rope_shed_ln', [cx - 4.5, cy + 7.5]);
     b.shopCoords.set('star_watch_ln', [cx + 4.5, cy + 6.5]);
-    b.placeDecor(-8.2, -4.6, 'harbor_crane_crates', 1.40, 0.08);
-    b.placeDecor(-8.2, 6.4, 'harbor_crane_crates', 1.35, -0.06);
+    b.placeDecor(-9.2, -3.80, 'harbor_crane_crates', 1.38, 2.55);
+    b.placeDecor(-9.2, 6.75, 'harbor_crane_crates', 1.35, -2.55);
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.45, 0.05);
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.35, -0.08);
     b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.35, 1.48);
@@ -1077,8 +1085,15 @@
     var b = createRegionalBlueprintCtx(town, 13, 13);
     var cx = b.cx, cy = b.cy;
     var lm = town.landmarks || ['北岬燈塔鐵匠鋪', '苦艾草藥堂', '北岬燈塔木桶酒館', '北岬燈塔車馬站'];
-    for (var dy = -9; dy <= 10; dy++) {
+    for (var dy = -14; dy <= 10; dy++) {
       for (var dx = -12; dx <= 12; dx++) {
+        if (dy < -9) {
+          if (Math.abs(dx) > 9) continue;
+          var nCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
+          if (nCls === LUT_SHALLOW_SEA || nCls === LUT_DEEP_SEA) continue;
+          b.setRec(cx + dx, cy + dy, { g: G_SAND });
+          continue;
+        }
         if (Math.hypot(dx / 12.2, (dy - 1) / 10.2) > 1.05) continue;
         var coveY = -4 + Math.round((dx * dx) / 48);
         b.setRec(cx + dx, cy + dy, { g: dy <= coveY ? G_SAND : G_GRASS });
@@ -1094,8 +1109,8 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    for (var psy = 5; psy <= 15; psy++) b.setRec(cx, cy - psy, { ov: OV_PIER });
-    for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pwx, cy - 15, { ov: OV_PIER });
+    for (var psy = 5; psy <= 18; psy++) b.setRec(cx, cy - psy, { ov: OV_PIER });
+    for (var pwx = -1; pwx <= 1; pwx++) b.setRec(cx + pwx, cy - 18, { ov: OV_PIER });
     b.placeShop('rusty_anchor_tavern', -4, 1, DOOR_S, BLD_ROOF_SLATE, lm[2], 'north_driftwood_hall');
     b.placeShop('bal_forge', 4, 1, DOOR_S, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', -3, 5, DOOR_N, BLD_ROOF_RED, lm[1], 'north_turf_hut');
@@ -3414,20 +3429,20 @@
     var gtp = shared.townBySlug.get('gull_tail_port');
     if (gtp) {
       items.push(
-        { key: 'ship_barge', tx: gtp.tile[0] + 6.2, ty: gtp.tile[1] + 15.2, sizeTiles: 2.5, rot: 0.16 },
-        { key: 'ship_merchant', tx: gtp.tile[0] - 4.8, ty: gtp.tile[1] + 16.4, sizeTiles: 2.9, rot: -0.10 }
+        { key: 'ship_barge', tx: gtp.tile[0] + 6.4, ty: gtp.tile[1] + 19.2, sizeTiles: 2.5, rot: 0.14 },
+        { key: 'ship_merchant', tx: gtp.tile[0] - 5.2, ty: gtp.tile[1] + 19.8, sizeTiles: 2.9, rot: -0.10 }
       );
     }
     var wsf = shared.townBySlug.get('west_strait_ferry');
     if (wsf) {
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 18.4, ty: wsf.tile[1] + 5.8, sizeTiles: 2.6, rot: 1.52 },
-        { key: 'ship_merchant', tx: wsf.tile[0] - 20.4, ty: wsf.tile[1] - 4.2, sizeTiles: 3.0, rot: 1.60 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 24.6, ty: wsf.tile[1] + 5.4, sizeTiles: 2.6, rot: 1.52 },
+        { key: 'ship_merchant', tx: wsf.tile[0] - 25.8, ty: wsf.tile[1] - 3.4, sizeTiles: 3.0, rot: 1.60 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
     if (ncb) {
-      items.push({ key: 'ship_barge', tx: ncb.tile[0] + 4.4, ty: ncb.tile[1] - 17.5, sizeTiles: 2.4, rot: -0.12 });
+      items.push({ key: 'ship_barge', tx: ncb.tile[0] + 3.8, ty: ncb.tile[1] - 20.0, sizeTiles: 2.4, rot: -0.12 });
     }
     var spanW = (viewW * 0.5) / s + 34;
     var spanH = (viewH * 0.5) / s + 34;
@@ -3497,7 +3512,9 @@
       var dw = it.sizeTiles * s;
       var dh = dw * (rec.h / Math.max(1, rec.w));
       if (sx < -dw || sx > viewW + dw || sy < -dh || sy > viewH + dh) continue;
-      gl.addShadow('dark', sx + dw * 0.04, sy + dh * 0.14, dw * 0.90, dh * 0.74, it.rot || 0, 0.85);
+      if (!it.noOvalShadow) {
+        gl.addShadow('dark', sx + dw * 0.04, sy + dh * 0.14, dw * 0.90, dh * 0.74, it.rot || 0, 0.85);
+      }
       gl.addWorldAtlasSprite(it.key, img, rec, sx, sy, dw, dh, it.rot || 0, 1);
     }
   }
@@ -3520,22 +3537,22 @@
     var gtp = shared.townBySlug.get('gull_tail_port');
     if (gtp) {
       items.push(
-        { key: 'ship_barge', tx: gtp.tile[0] + 6.2, ty: gtp.tile[1] + 15.2, sizeTiles: 2.5, rot: 0.16 },
-        { key: 'ship_merchant', tx: gtp.tile[0] - 4.8, ty: gtp.tile[1] + 16.4, sizeTiles: 2.9, rot: -0.10 }
+        { key: 'ship_barge', tx: gtp.tile[0] + 6.4, ty: gtp.tile[1] + 19.2, sizeTiles: 2.5, rot: 0.14 },
+        { key: 'ship_merchant', tx: gtp.tile[0] - 5.2, ty: gtp.tile[1] + 19.8, sizeTiles: 2.9, rot: -0.10 }
       );
     }
     var wsf = shared.townBySlug.get('west_strait_ferry');
     if (wsf) {
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 18.4, ty: wsf.tile[1] + 5.8, sizeTiles: 2.6, rot: 1.52 },
-        { key: 'ship_merchant', tx: wsf.tile[0] - 20.4, ty: wsf.tile[1] - 4.2, sizeTiles: 3.0, rot: 1.60 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 24.6, ty: wsf.tile[1] + 5.4, sizeTiles: 2.6, rot: 1.52 },
+        { key: 'ship_merchant', tx: wsf.tile[0] - 25.8, ty: wsf.tile[1] - 3.4, sizeTiles: 3.0, rot: 1.60 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
     if (ncb) {
       // Lighthouse & watchtower are placed on the rocky headlands via buildNorthCapeBeaconBlueprint decorProps
       items.push(
-        { key: 'ship_barge', tx: ncb.tile[0] + 4.4, ty: ncb.tile[1] - 17.5, sizeTiles: 2.4, rot: -0.12 }
+        { key: 'ship_barge', tx: ncb.tile[0] + 3.8, ty: ncb.tile[1] - 20.0, sizeTiles: 2.4, rot: -0.12 }
       );
     }
     // Regional settlement decor props (drydocks, fish racks, cranes, fountains, campfires, windmills, watchtowers)
@@ -3651,10 +3668,12 @@
       ctx.save();
       ctx.translate(sx, sy);
       if (it.rot) ctx.rotate(it.rot);
-      ctx.fillStyle = 'rgba(18, 42, 52, 0.24)';
-      ctx.beginPath();
-      ctx.ellipse(dw * 0.04, dh * 0.14, dw * 0.44, dh * 0.36, 0, 0, Math.PI * 2);
-      ctx.fill();
+      if (!it.noOvalShadow) {
+        ctx.fillStyle = 'rgba(18, 42, 52, 0.24)';
+        ctx.beginPath();
+        ctx.ellipse(dw * 0.04, dh * 0.14, dw * 0.44, dh * 0.36, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.drawImage(img, rec.x, rec.y, rec.w, rec.h, -dw * 0.5, -dh * 0.5, dw, dh);
       ctx.restore();
     }
@@ -3671,13 +3690,13 @@
       if (tw.slug === 'white_gull_harbor') {
         if (tx >= cx - 32.5 && tx <= cx + 25.5 && ty >= cy - 18.5 && ty <= cy + 19.5) return true;
       } else if (tw.slug === 'gull_tail_port') {
-        if (tx >= cx - 16.5 && tx <= cx + 16.5 && ty >= cy - 13.5 && ty <= cy + 16.5) return true;
+        if (tx >= cx - 16.5 && tx <= cx + 16.5 && ty >= cy - 13.5 && ty <= cy + 19.5) return true;
       } else if (tw.slug === 'west_strait_ferry') {
-        if (tx >= cx - 18.5 && tx <= cx + 12.5 && ty >= cy - 14.5 && ty <= cy + 14.5) return true;
+        if (tx >= cx - 23.5 && tx <= cx + 12.5 && ty >= cy - 14.5 && ty <= cy + 14.5) return true;
       } else if (tw.slug === 'greypine_post') {
         if (Math.hypot(tx - cx, ty - cy) <= 14.5) return true;
       } else if (tw.slug === 'north_cape_beacon') {
-        if (tx >= cx - 13.5 && tx <= cx + 13.5 && ty >= cy - 17.5 && ty <= cy + 11.5) return true;
+        if (tx >= cx - 13.5 && tx <= cx + 13.5 && ty >= cy - 20.5 && ty <= cy + 11.5) return true;
       } else if (tw.major) {
         if (Math.abs(tx - cx) <= 15.2 && Math.abs(ty - cy) <= 13.2) return true;
       } else {
