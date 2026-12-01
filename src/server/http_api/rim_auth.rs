@@ -18,8 +18,35 @@ use crate::grid::substrate::rim_sim::global_rim;
 use crate::pg::{self, rim_persist};
 
 const SESSION_COOKIE_NAME: &str = "sw_rim_sid";
-static RIM_SESSIONS: LazyLock<RwLock<HashMap<String, String>>> =
+/// 伺服器端工作階段絕對硬上限（12 小時）。
+const SESSION_HARD_TTL_SECS: i64 = 12 * 3600;
+/// 伺服器端背景／閒置逾時上限（30 分鐘；前端切分頁或背景時不送心跳，超時自動失效）。
+const SESSION_IDLE_TTL_SECS: i64 = 30 * 60;
+/// 資料庫活動時間寫回節流間隔（秒），避免高頻心跳造成無謂寫鎖。
+const SESSION_DB_TOUCH_INTERVAL_SECS: i64 = 300;
+
+#[derive(Clone, Debug)]
+struct RimSessionRecord {
+    player_id: String,
+    created_unix: i64,
+    last_active_unix: i64,
+    last_db_touch_unix: i64,
+}
+
+impl RimSessionRecord {
+    fn is_expired(&self, now: i64) -> bool {
+        now >= self.created_unix.saturating_add(SESSION_HARD_TTL_SECS)
+            || now >= self.last_active_unix.saturating_add(SESSION_IDLE_TTL_SECS)
+    }
+}
+
+static RIM_SESSIONS: LazyLock<RwLock<HashMap<String, RimSessionRecord>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+
+fn build_session_cookie(sid: &str) -> String {
+    // 故意不設 Max-Age / Expires，維持瀏覽器 Session Cookie（關閉瀏覽器即失效）
+    format!("{SESSION_COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax")
+}
 
 #[derive(Deserialize)]
 pub struct RimAuthBody {
@@ -68,15 +95,50 @@ pub(super) fn extract_sid_from_headers(headers: &HeaderMap) -> Option<String> {
 
 pub(super) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
     let sid = extract_sid_from_headers(headers)?;
-    if let Ok(guard) = RIM_SESSIONS.read()
-        && let Some(pid) = guard.get(&sid)
-    {
-        return Some(pid.clone());
+    let now = now_unix();
+    let cached = RIM_SESSIONS.read().ok().and_then(|g| g.get(&sid).cloned());
+    if let Some(mut rec) = cached {
+        if rec.is_expired(now) {
+            if let Ok(mut guard) = RIM_SESSIONS.write() {
+                guard.remove(&sid);
+            }
+            if let Some(pool) = pg::pool() {
+                let _ = rim_persist::delete_session(&pool, &sid);
+            }
+            return None;
+        }
+        let pid = rec.player_id.clone();
+        if now.saturating_sub(rec.last_active_unix) >= 60 {
+            let need_db_touch = now.saturating_sub(rec.last_db_touch_unix) >= SESSION_DB_TOUCH_INTERVAL_SECS;
+            rec.last_active_unix = now;
+            if need_db_touch {
+                rec.last_db_touch_unix = now;
+            }
+            if let Ok(mut guard) = RIM_SESSIONS.write() {
+                guard.insert(sid.clone(), rec);
+            }
+            if need_db_touch && let Some(pool) = pg::pool() {
+                let _ = rim_persist::touch_session(&pool, &sid);
+            }
+        }
+        return Some(pid);
     }
+
     let pool = pg::pool()?;
-    let pid = rim_persist::resolve_session(&pool, &sid)?;
+    let (pid, created_unix, updated_unix) =
+        rim_persist::resolve_session(&pool, &sid, SESSION_IDLE_TTL_SECS, SESSION_HARD_TTL_SECS)?;
+    let rec = RimSessionRecord {
+        player_id: pid.clone(),
+        created_unix,
+        last_active_unix: updated_unix.max(now),
+        last_db_touch_unix: updated_unix,
+    };
+    if rec.is_expired(now) {
+        let _ = rim_persist::delete_session(&pool, &sid);
+        return None;
+    }
     if let Ok(mut guard) = RIM_SESSIONS.write() {
-        guard.insert(sid, pid.clone());
+        guard.insert(sid, rec);
     }
     Some(pid)
 }
@@ -238,21 +300,35 @@ pub async fn rim_auth_post(Json(body): Json<RimAuthBody>) -> Response {
     }
 
     let sid = Uuid::new_v4().simple().to_string();
+    let now = now_unix();
     if let Ok(mut guard) = RIM_SESSIONS.write() {
-        guard.insert(sid.clone(), pid.clone());
+        guard.insert(
+            sid.clone(),
+            RimSessionRecord {
+                player_id: pid.clone(),
+                created_unix: now,
+                last_active_unix: now,
+                last_db_touch_unix: now,
+            },
+        );
     }
     if let Some(pool) = pg::pool() {
         let sid_clone = sid.clone();
         let pid_clone = pid.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = rim_persist::save_session(&pool, &sid_clone, &pid_clone);
+            let _ = rim_persist::save_session(
+                &pool,
+                &sid_clone,
+                &pid_clone,
+                SESSION_IDLE_TTL_SECS,
+                SESSION_HARD_TTL_SECS,
+            );
         })
         .await;
     }
 
     let (world_clock, sky_time) = build_sky_time_payload();
-    let cookie =
-        format!("{SESSION_COOKIE_NAME}={sid}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax");
+    let cookie = build_session_cookie(&sid);
     let mut resp = Json(json!({
         "ok": true,
         "player_id": pid,
@@ -349,4 +425,41 @@ pub async fn rim_auth_logout(headers: HeaderMap) -> Response {
         resp.headers_mut().insert(header::SET_COOKIE, val);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_cookie_omits_max_age_and_expires() {
+        let cookie = build_session_cookie("abc123");
+        assert!(cookie.contains("sw_rim_sid=abc123"));
+        assert!(cookie.contains("HttpOnly"));
+        assert!(cookie.contains("SameSite=Lax"));
+        assert!(!cookie.contains("Max-Age"));
+        assert!(!cookie.contains("Expires"));
+    }
+
+    #[test]
+    fn session_record_enforces_idle_and_hard_ttl() {
+        let base = 1_700_000_000_i64;
+        let rec = RimSessionRecord {
+            player_id: "tester".to_string(),
+            created_unix: base,
+            last_active_unix: base,
+            last_db_touch_unix: base,
+        };
+        assert!(!rec.is_expired(base + SESSION_IDLE_TTL_SECS - 1));
+        assert!(rec.is_expired(base + SESSION_IDLE_TTL_SECS));
+
+        let active_near_cap = RimSessionRecord {
+            player_id: "tester".to_string(),
+            created_unix: base,
+            last_active_unix: base + SESSION_HARD_TTL_SECS - 60,
+            last_db_touch_unix: base,
+        };
+        assert!(!active_near_cap.is_expired(base + SESSION_HARD_TTL_SECS - 1));
+        assert!(active_near_cap.is_expired(base + SESSION_HARD_TTL_SECS));
+    }
 }

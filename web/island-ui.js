@@ -56,8 +56,45 @@
       rafId: 0
     },
     terrainDigest: '',
-    terrainRefreshInFlight: false
+    terrainRefreshInFlight: false,
+    lastUserActivityAt: Date.now(),
+    hiddenSince: null
   };
+
+  var SESSION_IDLE_MS = 30 * 60 * 1000;
+  var mapEnginesPromise = null;
+
+  function ensureMapEnginesLoaded() {
+    if (window.Island5mEngine && window.IslandIndoorEngine) {
+      return Promise.resolve(true);
+    }
+    if (mapEnginesPromise) return mapEnginesPromise;
+    var ver = window.__OI_ASSET_VER || '20261130r65';
+    var files = [
+      'town-basemaps.js?v=' + ver,
+      'static-node-map.js?v=' + ver,
+      'vendor/pixi.min.js?v=' + ver,
+      'island-5m-webgl.js?v=' + ver,
+      'island-5m-engine.js?v=' + ver,
+      'island-indoor-engine.js?v=' + ver
+    ];
+    mapEnginesPromise = new Promise(function (resolve) {
+      var remaining = files.length;
+      function doneOne() {
+        remaining -= 1;
+        if (remaining <= 0) resolve(true);
+      }
+      files.forEach(function (src) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.async = false; // 並行下載、嚴格按宣告順序執行
+        s.onload = doneOne;
+        s.onerror = doneOne;
+        document.body.appendChild(s);
+      });
+    });
+    return mapEnginesPromise;
+  }
 
   function byId(id) {
     return document.getElementById(id);
@@ -217,7 +254,12 @@
       opts.body = JSON.stringify(bodyObj);
     }
     return fetch(url, opts).then(function (r) {
-      return r.json().catch(function () {
+      return r.json().then(function (data) {
+        if (data && typeof data === 'object' && data.status == null) {
+          data.status = r.status;
+        }
+        return data;
+      }).catch(function () {
         return { ok: false, status: r.status, msg: '海風吹散了回音，請再試一次。' };
       });
     }).catch(function () {
@@ -404,9 +446,26 @@
     tickLocalIslandClock();
   }
 
+  function expireIdleSessionIfNeeded(reasonMsg) {
+    if (!appState.authed) return false;
+    var now = Date.now();
+    var hiddenOver = appState.hiddenSince && (now - appState.hiddenSince >= SESSION_IDLE_MS);
+    var idleOver = (now - (appState.lastUserActivityAt || now)) >= SESSION_IDLE_MS;
+    if (!hiddenOver && !idleOver) return false;
+    appState.authed = false;
+    appState.hiddenSince = null;
+    closeSheet();
+    apiJson('/api/rim/logout', 'POST', {}).catch(function () {});
+    showAuthScreen(reasonMsg || '離席超過 30 分鐘，請重新驗證通行。');
+    return true;
+  }
+
   function pollIslandPulse() {
     var wa = appState.walkAnim;
     if (!appState.authed || document.visibilityState === 'hidden' || appState.pulseInFlight || wa.active || wa.inFlight || wa.planInFlight) {
+      return;
+    }
+    if (expireIdleSessionIfNeeded('久未操作已逾 30 分鐘，請重新驗證通行。')) {
       return;
     }
     if (!appState.view || !appState.view.setup_done) {
@@ -417,6 +476,11 @@
     apiJson('/api/island/pulse', 'GET').then(function (res) {
       if (!res || !res.ok) {
         appState.pulseInFlight = false;
+        if (res && res.status === 401 && appState.authed) {
+          appState.authed = false;
+          closeSheet();
+          showAuthScreen('通行憑證已逾時，請重新登入。');
+        }
         return;
       }
       syncServerClockOffset(res.server_unix, res.server_unix_ms);
@@ -478,6 +542,8 @@
     if (msgEl && typeof errMsg === 'string') {
       msgEl.textContent = errMsg;
     }
+    // 登入畫面已秒開可操作，背景悄悄預載地圖引擎，玩家輸入完密語即可瞬間進港
+    setTimeout(function () { ensureMapEnginesLoaded(); }, 120);
   }
 
   function bindAuthEvents() {
@@ -615,7 +681,11 @@
   }
 
   function loadWorldAndMap(centerCamera, onFail) {
-    apiJson('/api/island/state', 'GET').then(function (res) {
+    Promise.all([
+      apiJson('/api/island/state', 'GET'),
+      ensureMapEnginesLoaded()
+    ]).then(function (pair) {
+      var res = pair[0];
       if (!res || !res.ok) {
         var errTxt = (res && res.msg) || '';
         appState.authed = false;
@@ -624,6 +694,8 @@
         return;
       }
       appState.authInFlight = false;
+      appState.lastUserActivityAt = Date.now();
+      appState.hiddenSince = null;
       applyServerView(res);
       refreshMapData(centerCamera);
     });
@@ -2279,8 +2351,22 @@
   function bindMainEvents() {
     setInterval(tickLocalIslandClock, 500);
     setInterval(pollIslandPulse, 2000);
+    function markUserActivity() {
+      appState.lastUserActivityAt = Date.now();
+    }
+    window.addEventListener('pointerdown', markUserActivity, { passive: true });
+    window.addEventListener('keydown', markUserActivity, { passive: true });
+    window.addEventListener('touchstart', markUserActivity, { passive: true });
     document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        appState.hiddenSince = Date.now();
+        return;
+      }
       if (document.visibilityState === 'visible') {
+        if (expireIdleSessionIfNeeded('分頁切離超過 30 分鐘，請重新驗證通行。')) {
+          return;
+        }
+        appState.hiddenSince = null;
         tickLocalIslandClock();
         pollIslandPulse();
       }

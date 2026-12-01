@@ -73,30 +73,78 @@ pub fn ensure_schema(pool: &DbPool) -> Result<(), String> {
     let mut conn = pool.get().map_err(|e| e.to_string())?;
     conn.batch_execute(CREATE_TABLES)
         .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-pub fn save_session(pool: &DbPool, sid: &str, player_id: &str) -> Result<(), String> {
-    let mut conn = pool.get().map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT INTO rim_http_sessions (sid, player_id, updated_at)
-         VALUES ($1, $2, now())
-         ON CONFLICT (sid) DO UPDATE SET player_id = EXCLUDED.player_id, updated_at = now()",
-        &[&sid, &player_id],
+    conn.batch_execute(
+        "ALTER TABLE rim_http_sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();",
     )
     .map_err(|e| e.to_string())?;
     Ok(())
 }
 
-pub fn resolve_session(pool: &DbPool, sid: &str) -> Option<String> {
+pub fn save_session(
+    pool: &DbPool,
+    sid: &str,
+    player_id: &str,
+    idle_ttl_secs: i64,
+    hard_ttl_secs: i64,
+) -> Result<(), String> {
+    let mut conn = pool.get().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO rim_http_sessions (sid, player_id, created_at, updated_at)
+         VALUES ($1, $2, now(), now())
+         ON CONFLICT (sid) DO UPDATE SET player_id = EXCLUDED.player_id, created_at = now(), updated_at = now()",
+        &[&sid, &player_id],
+    )
+    .map_err(|e| e.to_string())?;
+    let idle_f = idle_ttl_secs.max(60) as f64;
+    let hard_f = hard_ttl_secs.max(60) as f64;
+    let _ = conn.execute(
+        "DELETE FROM rim_http_sessions
+         WHERE updated_at <= now() - ($1::double precision * interval '1 second')
+            OR created_at <= now() - ($2::double precision * interval '1 second')",
+        &[&idle_f, &hard_f],
+    );
+    Ok(())
+}
+
+pub fn resolve_session(
+    pool: &DbPool,
+    sid: &str,
+    idle_ttl_secs: i64,
+    hard_ttl_secs: i64,
+) -> Option<(String, i64, i64)> {
     let mut conn = pool.get().ok()?;
+    let idle_f = idle_ttl_secs.max(60) as f64;
+    let hard_f = hard_ttl_secs.max(60) as f64;
     let row = conn
         .query_opt(
-            "SELECT player_id FROM rim_http_sessions WHERE sid = $1",
-            &[&sid],
+            "SELECT player_id,
+                    EXTRACT(EPOCH FROM created_at)::bigint,
+                    EXTRACT(EPOCH FROM updated_at)::bigint,
+                    (updated_at + ($2::double precision * interval '1 second') > now()
+                     AND created_at + ($3::double precision * interval '1 second') > now())
+             FROM rim_http_sessions WHERE sid = $1",
+            &[&sid, &idle_f, &hard_f],
         )
         .ok()??;
-    Some(row.get(0))
+    let player_id: String = row.get(0);
+    let created_unix: i64 = row.get(1);
+    let updated_unix: i64 = row.get(2);
+    let valid: bool = row.get(3);
+    if !valid {
+        let _ = conn.execute("DELETE FROM rim_http_sessions WHERE sid = $1", &[&sid]);
+        return None;
+    }
+    Some((player_id, created_unix, updated_unix))
+}
+
+pub fn touch_session(pool: &DbPool, sid: &str) -> Result<(), String> {
+    let mut conn = pool.get().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE rim_http_sessions SET updated_at = now() WHERE sid = $1",
+        &[&sid],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn delete_session(pool: &DbPool, sid: &str) -> Result<(), String> {
