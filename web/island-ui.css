@@ -100,15 +100,17 @@ button, input, select {
   inset: 0;
   z-index: 90;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 16px;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
   background: radial-gradient(circle at 50% 25%, var(--bg-elevated), var(--bg-page));
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .oi-auth-card {
   width: min(100%, 420px);
+  margin: auto 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-line);
   border-radius: 14px;

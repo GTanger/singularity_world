@@ -316,12 +316,60 @@
           'rgba(255, 188, 92, 0.18)',
           'rgba(255, 168, 72, 0)'
         )),
-        coalClearing: window.PIXI.Texture.from(makeRadialGlowCanvas(
-          128,
-          'rgba(62, 56, 52, 0.72)',
-          'rgba(132, 122, 104, 0.42)',
-          'rgba(132, 122, 104, 0)'
-        )),
+        coalClearing: window.PIXI.Texture.from((function () {
+          var c = document.createElement('canvas');
+          c.width = 256; c.height = 256;
+          var g = c.getContext('2d');
+          var cx = 128, cy = 128;
+          // 1. Wide coal-slag & soot earth apron
+          var gr0 = g.createRadialGradient(cx, cy, 18, cx, cy, 126);
+          gr0.addColorStop(0, 'rgba(52, 46, 42, 0.86)');
+          gr0.addColorStop(0.45, 'rgba(84, 74, 62, 0.56)');
+          gr0.addColorStop(0.78, 'rgba(116, 102, 82, 0.24)');
+          gr0.addColorStop(1, 'rgba(116, 102, 82, 0)');
+          g.fillStyle = gr0;
+          g.fillRect(0, 0, 256, 256);
+          // 2. Jagged rocky collapse rim (irregular polygon instead of smooth black sticker oval!)
+          function tracePitPoly(radX, radY, seed) {
+            g.beginPath();
+            var pts = 22;
+            for (var i = 0; i <= pts; i++) {
+              var a = (i / pts) * Math.PI * 2;
+              var wob = 1 + Math.sin(a * 3 + seed) * 0.10 + Math.cos(a * 5 - seed * 1.3) * 0.06 + Math.sin(a * 7 + 0.7) * 0.04;
+              var px = cx + Math.cos(a) * radX * wob;
+              var py = cy + Math.sin(a) * radY * wob;
+              if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+            }
+            g.closePath();
+          }
+          // Outer rocky scree berm
+          tracePitPoly(46, 36, 0.4);
+          g.fillStyle = 'rgba(72, 64, 54, 0.78)';
+          g.fill();
+          g.strokeStyle = 'rgba(136, 124, 104, 0.55)';
+          g.lineWidth = 3;
+          g.stroke();
+          // Stepped inner pit ledge
+          tracePitPoly(35, 27, 1.1);
+          g.fillStyle = 'rgba(36, 32, 28, 0.88)';
+          g.fill();
+          // Deep abyssal mine-shaft center
+          tracePitPoly(22, 16, 2.0);
+          g.fillStyle = 'rgba(14, 12, 11, 0.94)';
+          g.fill();
+          // Broken timber shaft bracing beams along the rim
+          g.save();
+          g.strokeStyle = '#6c5238';
+          g.lineWidth = 3.2;
+          g.lineCap = 'round';
+          g.beginPath();
+          g.moveTo(cx - 34, cy - 22); g.lineTo(cx + 28, cy - 26);
+          g.moveTo(cx - 30, cy + 20); g.lineTo(cx + 24, cy + 24);
+          g.moveTo(cx - 26, cy - 28); g.lineTo(cx - 22, cy + 25);
+          g.stroke();
+          g.restore();
+          return c;
+        })()),
         earthClearing: window.PIXI.Texture.from(makeRadialGlowCanvas(
           128,
           'rgba(176, 152, 114, 0.64)',

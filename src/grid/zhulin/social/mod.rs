@@ -133,10 +133,15 @@ pub fn decode_state_zlib(bytes: &[u8]) -> anyhow::Result<SocialWorldState> {
     Ok(serde_json::from_slice(&raw)?)
 }
 
-/// 確保 `zhulin_social_state` 表存在。
+/// 確保 `zhulin_social_state` 表存在（單次行程冪等守衛，避免每分鐘重複執行 DDL 刷出 PostgreSQL NOTICE）。
 pub fn ensure_schema(pool: &DbPool) -> anyhow::Result<()> {
+    static SCHEMA_READY: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if SCHEMA_READY.get().is_some() {
+        return Ok(());
+    }
     let mut client = pool.get()?;
     client.batch_execute(CREATE_SOCIAL_STATE_TABLE)?;
+    let _ = SCHEMA_READY.set(());
     Ok(())
 }
 
