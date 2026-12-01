@@ -21,6 +21,7 @@ pub mod dialogue_consequence;
 pub mod dialogue_llm;
 #[cfg(test)]
 mod diegetic_surface_tests;
+pub mod economy_valves;
 #[cfg(test)]
 mod emotion_mind_tests;
 pub mod engine;
@@ -93,6 +94,8 @@ pub mod persist_v1_migrate;
 pub mod persona;
 pub mod phase_and_vessels;
 pub mod place_registry;
+pub mod population_v6;
+pub mod population_v6_nodes;
 #[cfg(test)]
 mod rural_ecosystem_tests;
 #[cfg(test)]

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cell_resources::{lookup_resource_spec, specialty_sell_unit_price};
 use super::household_economy::{
-    HOME_RATION_SLUG, MAX_TAVERN_LARDER, count_box_home_rations_only, deduct_box_home_rations,
+    HOME_RATION_SLUG, count_box_home_rations_only, deduct_box_home_rations,
     find_town_tavern_and_keeper, make_home_ration,
 };
 use super::movement::{add_carry_item, take_clean_carry_items};
@@ -522,16 +522,17 @@ pub fn store_purchased_specialty_in_town(
     item.stolen_from = None;
     let town_cid = nearest_core_town_cell_id(doc, node_cell_id);
     if is_bulk_food_slug(&item.slug) {
+        let town_cap = super::economy_valves::town_tavern_larder_cap(doc, delta, town_cid);
         let (tav_opt, keeper_opt) = find_town_tavern_and_keeper(doc, delta, town_cid);
         if let (Some(tn), Some(kid)) = (tav_opt, keeper_opt)
             && let Some(ik) = delta.actors.get_mut(&kid)
         {
             let cur = count_box_home_rations_only(ik, &tn);
-            if cur < MAX_TAVERN_LARDER {
+            if cur < town_cap {
                 let add_n = item
                     .count
                     .saturating_mul(3)
-                    .min(MAX_TAVERN_LARDER.saturating_sub(cur));
+                    .min(town_cap.saturating_sub(cur));
                 if add_n > 0 {
                     let tv = ik.inn_lockers.entry(tn).or_default();
                     add_carry_item(tv, make_home_ration(add_n));
@@ -644,6 +645,7 @@ pub fn route_unloaded_freight_to_town_shops(
     unloaded: Vec<(String, String, u32)>,
 ) {
     let town_cid = nearest_core_town_cell_id(doc, town_cell_id);
+    let town_cap = super::economy_valves::town_tavern_larder_cap(doc, delta, town_cid);
     let (tav_opt, keeper_opt) = find_town_tavern_and_keeper(doc, delta, town_cid);
     let smith_opt = find_town_shop_node_and_staff(doc, delta, town_cid, "鍛鐵匠");
     let carp_opt = find_town_shop_node_and_staff(doc, delta, town_cid, "木匠");
@@ -662,7 +664,7 @@ pub fn route_unloaded_freight_to_town_shops(
                 let mult = if slug == HOME_RATION_SLUG { 1 } else { 3 };
                 let add_n = cnt
                     .saturating_mul(mult)
-                    .min(MAX_TAVERN_LARDER.saturating_sub(cur));
+                    .min(town_cap.saturating_sub(cur));
                 if add_n > 0 {
                     let tv = ik.inn_lockers.entry(tn.clone()).or_default();
                     add_carry_item(tv, make_home_ration(add_n));
@@ -946,13 +948,14 @@ pub fn reconcile_legacy_supply_anomalies_once(
         }
     }
     for (town_cid, food_units) in misrouted_by_town {
+        let town_cap = super::economy_valves::town_tavern_larder_cap(doc, delta, town_cid);
         if let (Some(tn), Some(kid)) = find_town_tavern_and_keeper(doc, delta, town_cid)
             && let Some(ik) = delta.actors.get_mut(&kid)
         {
             let cur = count_box_home_rations_only(ik, &tn);
             let add_n = food_units
                 .saturating_mul(3)
-                .min(MAX_TAVERN_LARDER.saturating_sub(cur));
+                .min(town_cap.saturating_sub(cur));
             if add_n > 0 {
                 let tv = ik.inn_lockers.entry(tn).or_default();
                 add_carry_item(tv, make_home_ration(add_n));

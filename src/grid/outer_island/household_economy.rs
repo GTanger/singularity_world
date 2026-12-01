@@ -617,9 +617,21 @@ pub fn settle_daily_town_livelihood_and_levy(
     clock: &SolarClockSnapshot,
     cell_tavern_cache: &BTreeMap<u32, (Option<String>, Option<String>)>,
 ) {
-    if clock.bell_index != 5 && clock.bell_index != 8 {
+    if clock.bell_index != 5 && clock.bell_index != 8 && clock.bell_index != 9 {
         return;
     }
+
+    if clock.bell_index == 9 {
+        super::economy_valves::settle_non_cash_subsistence_buffers(
+            doc,
+            delta,
+            clock,
+            cell_tavern_cache,
+        );
+        return;
+    }
+
+    let eco = super::economy_valves::EconomicScale::from_world(delta);
 
     if clock.bell_index == 5 {
         let mut cell_masters: BTreeMap<u32, Vec<String>> = BTreeMap::new();
@@ -627,6 +639,7 @@ pub fn settle_daily_town_livelihood_and_levy(
         let mut cell_low_workers: BTreeMap<u32, Vec<(String, String)>> = BTreeMap::new();
         let mut producers: Vec<(String, u32, u32, String, String)> = Vec::new();
         let mut public_workers: Vec<(String, String)> = Vec::new();
+        let mut town_larder_caps: BTreeMap<u32, u32> = BTreeMap::new();
 
         for (aid, a) in &delta.actors {
             if !a.alive || !a.setup_done || a.controller_id.is_some() || aid.starts_with("pl:") {
@@ -653,6 +666,14 @@ pub fn settle_daily_town_livelihood_and_levy(
                 cell_helpers.entry(cid).or_default().push(aid.clone());
             }
         }
+        for c in doc.cells.values() {
+            if c.kind == "settlement" {
+                town_larder_caps.insert(
+                    c.cell_id,
+                    super::economy_valves::town_tavern_larder_cap(doc, delta, c.cell_id),
+                );
+            }
+        }
 
         // 1. 農漁獵戶依水患、墾田與地塊實存產出當日真實口糧；未斷橋未封鎖者餘糧方可運售區域酒館
         for (pid, raw_cid, cid, home_node, pname) in producers {
@@ -672,6 +693,10 @@ pub fn settle_daily_town_livelihood_and_levy(
             if !super::live_commodities::can_deliver_surplus_to_town(doc, delta, raw_cid, cid) {
                 continue;
             }
+            let town_cap = town_larder_caps
+                .get(&cid)
+                .copied()
+                .unwrap_or(MAX_TAVERN_LARDER);
             if let Some((Some(tav_nid), Some(ik_id))) = cell_tavern_cache.get(&cid)
                 && ik_id != &pid
             {
@@ -685,7 +710,7 @@ pub fn settle_daily_town_livelihood_and_levy(
                         .get(ik_id)
                         .map_or(0, |ik| count_box_home_rations_only(ik, tav_nid));
                     let wholesale_copper = if tav_stk < 15 { 3 } else { 2 };
-                    if !can_sell || tav_stk >= MAX_TAVERN_LARDER {
+                    if !can_sell || tav_stk >= town_cap {
                         break;
                     }
                     let payer_id = if delta
@@ -694,7 +719,9 @@ pub fn settle_daily_town_livelihood_and_levy(
                         .is_some_and(|ik| ik.copper >= wholesale_copper + 12)
                     {
                         ik_id.as_str()
-                    } else if delta.municipal_treasury_copper > 12_000 + wholesale_copper {
+                    } else if delta.municipal_treasury_copper
+                        > eco.treasury_food_stabilize_floor + wholesale_copper
+                    {
                         "municipal_treasury"
                     } else {
                         break;
@@ -780,55 +807,15 @@ pub fn settle_daily_town_livelihood_and_levy(
             }
         }
 
-        // 2b. R2-M2 修正：高營收酒館與富裕大鋪每日僱請同鎮手頭偏緊之工匠／車腳修桶添油挑水，讓麥酒收益回流鎮民荷包
-        let rich_keepers: Vec<(String, u32, String)> = delta
-            .actors
-            .iter()
-            .filter_map(|(aid, a)| {
-                if !a.alive
-                    || !a.setup_done
-                    || a.controller_id.is_some()
-                    || aid.starts_with("pl:")
-                    || a.copper < 340
-                    || !is_craft_or_shop_master_role(&a.role)
-                {
-                    return None;
-                }
-                let hk = effective_home_node(a);
-                let raw_cid = doc.nodes.get(hk).map_or(4616, |n| n.cell_id);
-                let cid = super::rural_migrate::nearest_core_town_cell_id(doc, raw_cid);
-                Some((aid.clone(), cid, a.display_name.clone()))
-            })
-            .collect();
-        for (kid, cid, kname) in rich_keepers {
-            let Some(local_workers) = cell_low_workers.get(&cid) else {
-                continue;
-            };
-            if local_workers.is_empty() {
-                continue;
-            }
-            let base_off = (clock.game_days.unsigned_abs() as usize) * 5;
-            for slot in 0..6.min(local_workers.len()) {
-                if delta.actors.get(&kid).is_none_or(|k| k.copper < 260) {
-                    break;
-                }
-                let (wid, wname) = &local_workers[(base_off + slot) % local_workers.len()];
-                if wid == &kid {
-                    continue;
-                }
-                let _ = delta.transfer_copper(
-                    clock.game_days,
-                    clock.bell_index,
-                    "tavern_upkeep",
-                    &kid,
-                    wid,
-                    4,
-                    format!("{kname}僱請{wname}修箍橡木酒桶與挑水添油"),
-                );
-            }
-        }
+        // 2b. 穩定閥 2：富商多管道比例回流（動態僱工 ＋ 實體工坊委託，取代 6 人硬上限）
+        super::economy_valves::settle_wealth_recycling_and_craft_commissions(
+            doc,
+            delta,
+            clock,
+            &cell_low_workers,
+        );
 
-        // 2c. R4-H1 修正：鎮內鐵匠／木匠／藥師／掌櫃每日將收購之山海原料鍛製配藥交付港務船塢公用，打通「採集 → 工匠加工 → 港務採購回款」完整物理與銅幣閉環！
+        // 2c. R4-H1：鎮內工匠加工原料交付港務公用（採購批數與公庫門檻依 EconomicScale 縮放）
         let craft_ids: Vec<String> = delta
             .actors
             .iter()
@@ -849,11 +836,11 @@ pub fn settle_daily_town_livelihood_and_levy(
             })
             .collect();
         for cid_actor in craft_ids {
-            if delta.municipal_treasury_copper <= 12_500 {
+            if delta.municipal_treasury_copper <= eco.treasury_craft_floor {
                 break;
             }
-            for _ in 0..6 {
-                if delta.municipal_treasury_copper <= 12_500 {
+            for _ in 0..eco.max_craft_batches_per_shop {
+                if delta.municipal_treasury_copper <= eco.treasury_craft_floor {
                     break;
                 }
                 let raw_hit = delta.actors.get(&cid_actor).and_then(|a| {
@@ -894,7 +881,6 @@ pub fn settle_daily_town_livelihood_and_levy(
                 let Some((wnode, sl, pay, prod_zh, cname)) = raw_hit else {
                     break;
                 };
-                // R5-M4 修正：驗貨與扣貨嚴格統一於乾淨原料，且先實扣原料再轉帳（失敗即退回），封死贓物空付款漏洞！
                 let deducted = delta
                     .actors
                     .get_mut(&cid_actor)
@@ -934,11 +920,11 @@ pub fn settle_daily_town_livelihood_and_levy(
             }
         }
 
-        // 3. 港務公庫發放公共勞務薪餉（隨公庫充裕度自動調節 1..=3 銅）
-        let wage_amt = if delta.municipal_treasury_copper >= 26_500 {
+        // 3. 港務公庫發放公共勞務薪餉（隨全島經濟比例尺與公庫充裕度調節 1..=3 銅）
+        let wage_amt = if delta.municipal_treasury_copper >= eco.treasury_wage_high {
             3
         } else {
-            1 + i64::from(delta.municipal_treasury_copper >= 20_500)
+            1 + i64::from(delta.municipal_treasury_copper >= eco.treasury_wage_mid)
         };
         let pw_len = public_workers.len();
         let pw_off = if pw_len > 0 {
@@ -947,7 +933,7 @@ pub fn settle_daily_town_livelihood_and_levy(
             0
         };
         for i in 0..pw_len {
-            if delta.municipal_treasury_copper <= 8_000 {
+            if delta.municipal_treasury_copper <= eco.treasury_wage_floor {
                 break;
             }
             let (ref wid, ref wname) = public_workers[(pw_off + i) % pw_len];
@@ -965,10 +951,21 @@ pub fn settle_daily_town_livelihood_and_levy(
                 w.mark_mutated();
             }
         }
+
+        // 4. 穩定閥 3：日間工食供膳與以工抵糧非現金緩衝（嚴格物資守恆）
+        super::economy_valves::settle_non_cash_subsistence_buffers(
+            doc,
+            delta,
+            clock,
+            cell_tavern_cache,
+        );
     }
 
     if clock.bell_index == 8 {
-        let low_treasury = delta.municipal_treasury_copper < 24_800;
+        // 穩定閥 4：和平時期實體工具折舊與同鎮工坊修繕閉環
+        super::economy_valves::settle_daily_physical_depreciation_and_repair(doc, delta, clock);
+
+        let low_treasury = delta.municipal_treasury_copper < eco.treasury_low_levy_trigger;
         let taxpayers: Vec<(String, String, i64)> = delta
             .actors
             .iter()
@@ -980,33 +977,17 @@ pub fn settle_daily_town_livelihood_and_levy(
                 let operates_active_shop =
                     super::shop_leases::actor_currently_operates_any_shop(doc, delta, a).is_some()
                         || is_craft_or_shop_master_role(&a.role);
-                if operates_active_shop && a.copper >= 75 {
-                    let levy = if a.copper > 320 {
-                        10 + (a.copper - 320) / 10
-                    } else {
-                        ((a.copper - 60) / 14).clamp(2, 10)
-                    };
-                    Some((aid.clone(), a.display_name.clone(), levy))
-                } else if a.copper >= 220 {
-                    Some((
-                        aid.clone(),
-                        a.display_name.clone(),
-                        ((a.copper - 200) / 14).clamp(1, 12),
-                    ))
-                } else if low_treasury && a.copper >= 72 {
-                    Some((
-                        aid.clone(),
-                        a.display_name.clone(),
-                        ((a.copper - 62) / 12).clamp(1, 6),
-                    ))
-                } else {
-                    None
-                }
+                super::economy_valves::compute_progressive_levy(
+                    a,
+                    operates_active_shop,
+                    low_treasury,
+                )
+                .map(|levy| (aid.clone(), a.display_name.clone(), levy))
             })
             .collect();
 
         for (tid, tname, levy) in taxpayers {
-            let _ = delta.transfer_copper(
+            if delta.transfer_copper(
                 clock.game_days,
                 clock.bell_index,
                 "municipal_stall_levy",
@@ -1014,7 +995,10 @@ pub fn settle_daily_town_livelihood_and_levy(
                 "municipal_treasury",
                 levy,
                 format!("{}繳納商鋪攤位與海港堤防修繕公費", tname),
-            );
+            ) && let Some(t) = delta.actors.get_mut(&tid)
+            {
+                t.mark_mutated();
+            }
         }
     }
 }

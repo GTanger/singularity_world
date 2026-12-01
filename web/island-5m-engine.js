@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r83';
+  var VER = '20261202r84';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -199,6 +199,29 @@
     'oi:white_gull_harbor:saltwave_shack': [11, 2],
     'oi:white_gull_harbor:grain_market_hall': [7, -1],
     'oi:white_gull_harbor:tidewatch_teahouse': [-1, -4],
+    // Population v6: White Gull Harbor outer suburbs (strictly OUTSIDE the 2.32 ha stone walls!)
+    'oi:white_gull_harbor:south_suburb_st': [0, 21],
+    'oi:white_gull_harbor:wagon_wright_ln': [-6, 21],
+    'oi:white_gull_harbor:south_gate_inn': [1, 20],
+    'oi:white_gull_harbor:outer_shipyard_ln': [10, 18],
+    'oi:white_gull_harbor:salt_kiln_ln': [10, 22],
+    'oi:white_gull_harbor:shipyard_canteen': [9, 19],
+  };
+
+  // Population v6 outer-town expansion lanes (walkable offsets relative to each core town center)
+  var OUTER_TOWN_EXPANSION_OFFSETS = {
+    'oi:gull_tail_port:south_cape_fishery_ln': [2, 10],
+    'oi:gull_tail_port:salt_pan_ln': [6, 6],
+    'oi:gull_tail_port:hull_repair_ln': [-6, -8],
+    'oi:gull_tail_port:outer_fishmarket_ln': [-4, 11],
+    'oi:west_strait_ferry:shallow_ferry_ln': [-3, 9],
+    'oi:west_strait_ferry:north_barge_ln': [3, -9],
+    'oi:west_strait_ferry:strait_warehouse_ln': [5, 10],
+    'oi:greypine_post:relay_stable_ln': [2, 9],
+    'oi:greypine_post:greypine_lumber_ln': [-4, -9],
+    'oi:greypine_post:warm_slope_herb_ln': [-6, 10],
+    'oi:north_cape_beacon:leeward_cliff_ln': [-3, 9],
+    'oi:north_cape_beacon:whale_oil_store_ln': [5, 7],
   };
 
   // Permanent 1-tile (5m×5m) landmark shops in White Gull Harbor — NEVER jump houses or block cross-streets!
@@ -215,6 +238,8 @@
     { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:north_lighthouse', label: '北防波堤燈塔', dx: 14, dy: 0, door: DOOR_W, door2: DOOR_E, bld: BLD_TOWER },
     { nodeId: 'oi:white_gull_harbor:south_beacon', label: '南棧烽火台', dx: 14, dy: 10, door: DOOR_W, door2: DOOR_E, bld: BLD_TOWER },
+    { nodeId: 'oi:white_gull_harbor:south_gate_inn', label: '南關車馬客棧', dx: 1, dy: 20, door: DOOR_W, bld: BLD_ROOF_RED },
+    { nodeId: 'oi:white_gull_harbor:shipyard_canteen', label: '船塢熱湯飯寮', dx: 9, dy: 19, door: DOOR_E, bld: BLD_ROOF_RED },
   ];
 
   // Permanent outdoor public/civic/commercial landmark buildings (visual hubs beside street nodes, no fake indoor portal)
@@ -470,6 +495,24 @@
     for (var sy = -15; sy <= 16; sy++) {
       setRec(cx, cy + sy, { ov: OV_ROAD_STONE });
     }
+    // Population v6 Outer Suburbs OUTSIDE South Stone Wall (dy = 17..26, strictly preserving the 2.32 ha walled old city!)
+    for (var subY = 17; subY <= 25; subY++) {
+      setRec(cx, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+      setRec(cx + 10, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
+    }
+    for (var subX = -9; subX <= 11; subX++) {
+      setRec(cx + subX, cy + 21, { g: G_GRASS, ov: OV_ROAD_DIRT });
+    }
+    for (var subX2 = -7; subX2 <= 4; subX2++) {
+      setRec(cx + subX2, cy + 24, { g: G_GRASS, ov: OV_ROAD_DIRT });
+    }
+    // Clear gentle landing pad for south suburb commercial venues & houses
+    for (var subGy = 18; subGy <= 25; subGy++) {
+      for (var subGx = -9; subGx <= 12; subGx++) {
+        var curSub = tmap.get((cx + subGx) + ',' + (cy + subGy));
+        if (!curSub) setRec(cx + subGx, cy + subGy, { g: G_GRASS });
+      }
+    }
     // Main East-West Avenue inside city walls all the way to the eastern stone seawall pierhead (dy = 0: West Gate -14 -> citadel -5 -> plaza 0 -> dock +11 -> seawall +14)
     for (var sx = -14; sx <= 14; sx++) {
       setRec(cx + sx, cy, { ov: OV_ROAD_STONE });
@@ -640,6 +683,37 @@
     for (var wi = 0; wi < wghLimit; wi++) {
       var wc = wghCandidates[wi];
       setRec(wc.htx, wc.hty, { bld: wc.bld, door: wc.door });
+    }
+    // 8b. Population v6: Place ~36 standalone suburb houses OUTSIDE South Stone Wall (South Gate Caravan Suburb + Outer Shipyard)
+    var wghSuburbCands = [];
+    for (var shy = 18; shy <= 25; shy++) {
+      for (var shx = -9; shx <= 12; shx++) {
+        var shtx = cx + shx, shty = cy + shy;
+        if (candOccupied.has(shtx + ',' + shty)) continue;
+        var scur = tmap.get(shtx + ',' + shty);
+        if (scur && (scur.bld !== BLD_NONE || (scur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
+        if (overlapsDecorOrProp(shtx, shty)) continue;
+        var sAdjRoad = isRoadAt(shtx + 1, shty) || isRoadAt(shtx - 1, shty) || isRoadAt(shtx, shty + 1) || isRoadAt(shtx, shty - 1);
+        if (!sAdjRoad) continue;
+        if (candOccupied.has((shtx + 1) + ',' + shty) || candOccupied.has((shtx - 1) + ',' + shty) ||
+            candOccupied.has(shtx + ',' + (shty + 1)) || candOccupied.has(shtx + ',' + (shty - 1))) continue;
+        var sDoor = DOOR_S;
+        if (isRoadAt(shtx, shty + 1)) sDoor = DOOR_S;
+        else if (isRoadAt(shtx, shty - 1)) sDoor = DOOR_N;
+        else if (isRoadAt(shtx + 1, shty)) sDoor = DOOR_E;
+        else if (isRoadAt(shtx - 1, shty)) sDoor = DOOR_W;
+        candOccupied.add(shtx + ',' + shty);
+        wghSuburbCands.push({
+          htx: shtx, hty: shty, door: sDoor,
+          bld: hash2(shtx, shty, 733) < 0.42 ? BLD_ROOF_SLATE : BLD_ROOF_RED,
+          tie: hash2(shtx, shty, 739),
+        });
+      }
+    }
+    wghSuburbCands.sort(function (a, b) { return a.tie - b.tie; });
+    for (var swi = 0; swi < Math.min(36, wghSuburbCands.length); swi++) {
+      var swc = wghSuburbCands[swi];
+      setRec(swc.htx, swc.hty, { bld: swc.bld, door: swc.door });
     }
 
     // 9. Irrigated Riverbank Wheat Farm outside the West Gate (nestled on fertile Zeon River meadow apron, connected directly to West Gate road — never floating on bare beach sand!)
@@ -5014,6 +5088,10 @@
     if (mTown) {
       var tObj = shared.townBySlug.get(mTown[1]);
       if (tObj) {
+        if (OUTER_TOWN_EXPANSION_OFFSETS[nodeId]) {
+          var eOff = OUTER_TOWN_EXPANSION_OFFSETS[nodeId];
+          return findNearestWalkable(tObj.tile[0] + eOff[0] + 0.5, tObj.tile[1] + eOff[1] + 0.5);
+        }
         var bp = shared.townBlueprints.get(mTown[1]);
         if (!bp) {
           bp = buildTownBlueprint(tObj);
@@ -5549,6 +5627,51 @@
     return pal[seed % pal.length];
   }
 
+  function drawWorkshopAtmosphere(ctx, w2s, viewW, viewH, s, now) {
+    if (!shared.townBlueprints || shared.townBlueprints.size === 0) return;
+    var tSec = now * 0.001;
+    ctx.save();
+    shared.townBlueprints.forEach(function (bp) {
+      if (!bp) return;
+      var entries = [];
+      if (bp.permanentDoors && bp.permanentDoors.size > 0) {
+        bp.permanentDoors.forEach(function (d) { entries.push(d); });
+      }
+      if (bp.shopDoorsByKey && bp.shopDoorsByKey.size > 0) {
+        bp.shopDoorsByKey.forEach(function (d) { entries.push(d); });
+      }
+      for (var i = 0; i < entries.length; i++) {
+        var d = entries[i];
+        if (!d || !d.nodeId) continue;
+        var isForge = d.nodeId.indexOf('bal_forge') >= 0;
+        var isHearth = isForge || d.nodeId.indexOf('tavern') >= 0 || d.nodeId.indexOf('shack') >= 0
+          || d.nodeId.indexOf('teahouse') >= 0 || d.nodeId.indexOf('inn') >= 0 || d.nodeId.indexOf('canteen') >= 0;
+        if (!isHearth) continue;
+        var sp = w2s(d.tx + 0.62, d.ty + 0.30);
+        if (sp[0] < -32 || sp[0] > viewW + 32 || sp[1] < -32 || sp[1] > viewH + 32) continue;
+        for (var p = 0; p < 3; p++) {
+          var phase = (tSec * (isForge ? 0.52 : 0.36) + p * 0.333 + (d.tx * 0.17)) % 1;
+          var px = sp[0] + Math.sin(tSec * 1.4 + p * 2.1 + d.ty) * (s * 0.14) + phase * (s * 0.22);
+          var py = sp[1] - phase * (s * 0.85);
+          var pr = Math.max(1.8, (0.09 + phase * 0.18) * s);
+          var alpha = Math.sin(phase * Math.PI) * (isForge ? 0.34 : 0.24);
+          ctx.fillStyle = isForge
+            ? ('rgba(130, 126, 122, ' + alpha.toFixed(3) + ')')
+            : ('rgba(232, 224, 210, ' + alpha.toFixed(3) + ')');
+          ctx.beginPath(); ctx.arc(px, py, pr, 0, Math.PI * 2); ctx.fill();
+        }
+        if (isForge) {
+          var sparkPhase = (tSec * 2.1 + d.tx * 0.31) % 1;
+          var sx = sp[0] + Math.cos(tSec * 5.2 + d.ty) * (s * 0.12);
+          var sy = sp[1] - sparkPhase * (s * 0.55);
+          ctx.fillStyle = 'rgba(255, 168, 56, ' + (Math.sin(sparkPhase * Math.PI) * 0.85).toFixed(3) + ')';
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(1.2, s * 0.05), 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    });
+    ctx.restore();
+  }
+
   function setTownOutdoorNpcs(rawList) {
     if (!shared.ready || !Array.isArray(rawList)) return;
     var nowT = performance.now();
@@ -5635,10 +5758,23 @@
         var tdx = tc.goalX - tc.x, tdy = tc.goalY - tc.y;
         var tdist = Math.hypot(tdx, tdy);
         if (tdist <= 0.18) {
-          tc.pauseUntil = now + 2200 + ((tc.seed * 67 + Math.floor(now * 0.01)) % 3600);
-          var nA = hash2(Math.floor(tc.x * 10) + tc.seed, Math.floor(tc.y * 10) + Math.floor(now * 0.001), 659) * Math.PI * 2;
-          var nR = 0.9 + hash2(tc.seed, Math.floor(now * 0.0005), 661) * 3.4;
-          var ns = findNearestWalkable(tc.anchorX + Math.cos(nA) * nR, tc.anchorY + Math.sin(nA) * nR);
+          tc.pauseUntil = now + 1500 + ((tc.seed * 67 + Math.floor(now * 0.01)) % 2800);
+          var crossPick = hash2(tc.seed + 31, Math.floor(now * 0.0008), 683);
+          var ns = null;
+          // 45% purposeful cross-street errands between active town plazas, docks, markets & suburbs!
+          if (crossPick < 0.45 && liveState.townCrowd.length > 4) {
+            var peerIdx = Math.floor(hash2(tc.seed + 53, Math.floor(now * 0.0012), 691) * liveState.townCrowd.length);
+            var peer = liveState.townCrowd[peerIdx];
+            if (peer && peer !== tc && Math.hypot(peer.anchorX - tc.anchorX, peer.anchorY - tc.anchorY) <= 28) {
+              var jA = hash2(tc.seed, Math.floor(now * 0.001), 701) * Math.PI * 2;
+              ns = findNearestWalkable(peer.anchorX + Math.cos(jA) * 1.8, peer.anchorY + Math.sin(jA) * 1.8);
+            }
+          }
+          if (!ns) {
+            var nA = hash2(Math.floor(tc.x * 10) + tc.seed, Math.floor(tc.y * 10) + Math.floor(now * 0.001), 659) * Math.PI * 2;
+            var nR = 1.1 + hash2(tc.seed, Math.floor(now * 0.0005), 661) * 4.2;
+            ns = findNearestWalkable(tc.anchorX + Math.cos(nA) * nR, tc.anchorY + Math.sin(nA) * nR);
+          }
           tc.goalX = ns[0]; tc.goalY = ns[1];
         } else {
           var tspd = tc.speed / TILE_M;
@@ -6789,13 +6925,27 @@
           var np2 = pendingNameplates[npi2];
           drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive, np2.align, np2.clampX);
         }
-        if (s >= 14 && liveState.townCrowd && liveState.townCrowd.length > 0) {
+        if (s >= 7 && liveState.townCrowd && liveState.townCrowd.length > 0) {
           for (var tci = 0; tci < liveState.townCrowd.length; tci++) {
             var tc = liveState.townCrowd[tci];
             var tcp = w2s(tc.x, tc.y);
             if (tcp[0] < -20 || tcp[0] > viewW + 20 || tcp[1] < -20 || tcp[1] > viewH + 20) continue;
-            drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.walkPhase || 0, 0.94, tc.color);
+            if (s >= 14) {
+              drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.walkPhase || 0, 0.94, tc.color);
+            } else {
+              var mRad = Math.max(2.0, s * 0.22);
+              ctx.save();
+              ctx.fillStyle = 'rgba(20, 14, 9, 0.34)';
+              ctx.beginPath(); ctx.ellipse(tcp[0] + 0.6, tcp[1] + mRad * 0.75, mRad * 1.1, mRad * 0.65, 0, 0, Math.PI * 2); ctx.fill();
+              ctx.fillStyle = tc.color || '#6d4b3c';
+              ctx.beginPath(); ctx.arc(tcp[0], tcp[1], mRad, 0, Math.PI * 2); ctx.fill();
+              ctx.strokeStyle = 'rgba(255, 242, 212, 0.72)'; ctx.lineWidth = 0.85; ctx.stroke();
+              ctx.restore();
+            }
           }
+        }
+        if (s >= 16) {
+          drawWorkshopAtmosphere(ctx, w2s, viewW, viewH, s, performance.now());
         }
         if (s >= 14 && !isAtlas) {
           liveState.scenePeople.forEach(function (npc) {
@@ -8177,14 +8327,28 @@
         drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
       }
 
-      // Live real outdoor residents across town streets/plazas/docks (full opacity at s>=14 on both game & /world_atlas views!)
-      if (s >= 14 && liveState.townCrowd && liveState.townCrowd.length > 0) {
+      // Live real outdoor residents across town streets/plazas/docks (mid-zoom dots at s=7..13, full pawns at s>=14!)
+      if (s >= 7 && liveState.townCrowd && liveState.townCrowd.length > 0) {
         for (var tci2 = 0; tci2 < liveState.townCrowd.length; tci2++) {
           var tc2 = liveState.townCrowd[tci2];
           var tcp2 = w2s(tc2.x, tc2.y);
           if (tcp2[0] < -20 || tcp2[0] > viewW + 20 || tcp2[1] < -20 || tcp2[1] > viewH + 20) continue;
-          drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.walkPhase || 0, 0.96, tc2.color);
+          if (s >= 14) {
+            drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.walkPhase || 0, 0.96, tc2.color);
+          } else {
+            var mRad2 = Math.max(2.0, s * 0.22);
+            ctx.save();
+            ctx.fillStyle = 'rgba(20, 14, 9, 0.34)';
+            ctx.beginPath(); ctx.ellipse(tcp2[0] + 0.6, tcp2[1] + mRad2 * 0.75, mRad2 * 1.1, mRad2 * 0.65, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = tc2.color || '#6d4b3c';
+            ctx.beginPath(); ctx.arc(tcp2[0], tcp2[1], mRad2, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = 'rgba(255, 242, 212, 0.72)'; ctx.lineWidth = 0.85; ctx.stroke();
+            ctx.restore();
+          }
         }
+      }
+      if (s >= 16) {
+        drawWorkshopAtmosphere(ctx, w2s, viewW, viewH, s, performance.now());
       }
 
       var ridingVehicleNow = !!(liveState.transit && liveState.transit.vehicle_id && shared.liveVehicles.has(liveState.transit.vehicle_id));

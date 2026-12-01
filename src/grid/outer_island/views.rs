@@ -496,12 +496,14 @@ pub fn build_view_json(
             Vec::new()
         };
 
-    // 同城鎮戶外真實活人清單（僅限戶外街道／廣場／碼頭／城門之真實存活個體，100% 綁定真實 actor_id，零假人、零室內透視）
+    // 同城鎮戶外真實活人清單（依距離玩家近→遠、熟人與行走中優先排序，拔除舊 96 人字母表截斷，上限 260 人，100% 綁定真實 actor_id）
     let town_outdoor_npcs: Vec<Value> = if !node.indoor && !node.dungeon
         && let Some(tslug) = super::movement::settlement_slug_for_node(doc, node)
     {
         let prefix = format!("oi:{tslug}:");
-        let mut out: Vec<Value> = Vec::new();
+        let vx = node.pos[0];
+        let vy = node.pos[1];
+        let mut ranked: Vec<(f64, u8, Value)> = Vec::new();
         for (nid, occ_set) in delta.node_occupants.range(prefix.clone()..) {
             if !nid.starts_with(&prefix) {
                 break;
@@ -515,6 +517,7 @@ pub fn build_view_json(
             if nd.indoor || nd.dungeon {
                 continue;
             }
+            let dist2 = (nd.pos[0] - vx).powi(2) + (nd.pos[1] - vy).powi(2);
             for aid in occ_set {
                 if aid == &viewer.actor_id {
                     continue;
@@ -526,6 +529,16 @@ pub fn build_view_json(
                     continue;
                 }
                 let known = viewer.is_acquainted_with(aid);
+                let moving = !a.route_plan.is_empty() || !a.walk_waypoints.is_empty();
+                let prio = if a.controller_id.is_some() {
+                    0u8
+                } else if known {
+                    1u8
+                } else if moving {
+                    2u8
+                } else {
+                    3u8
+                };
                 let shown_name = if a.controller_id.is_some() {
                     if known {
                         a.display_name.clone()
@@ -537,24 +550,24 @@ pub fn build_view_json(
                 } else {
                     format!("陌生的{}", a.role)
                 };
-                out.push(json!({
-                    "id": a.actor_id,
-                    "name": shown_name,
-                    "race": a.race,
-                    "role": a.role,
-                    "node_id": nid,
-                    "is_player": a.controller_id.is_some(),
-                    "moving": !a.route_plan.is_empty() || !a.walk_waypoints.is_empty(),
-                }));
-                if out.len() >= 96 {
-                    break;
-                }
-            }
-            if out.len() >= 96 {
-                break;
+                ranked.push((
+                    dist2,
+                    prio,
+                    json!({
+                        "id": a.actor_id,
+                        "name": shown_name,
+                        "race": a.race,
+                        "role": a.role,
+                        "node_id": nid,
+                        "pos": nd.pos,
+                        "is_player": a.controller_id.is_some(),
+                        "moving": moving,
+                    }),
+                ));
             }
         }
-        out
+        ranked.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
+        ranked.into_iter().take(260).map(|(_, _, v)| v).collect()
     } else {
         Vec::new()
     };

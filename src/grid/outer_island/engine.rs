@@ -53,8 +53,9 @@ pub fn load_static_world_doc() -> WorldStaticDoc {
     ];
     for path in &candidates {
         if let Ok(raw) = std::fs::read_to_string(path)
-            && let Ok(doc) = serde_json::from_str::<WorldStaticDoc>(&raw)
+            && let Ok(mut doc) = serde_json::from_str::<WorldStaticDoc>(&raw)
         {
+            super::population_v6_nodes::augment_world_doc_for_population_v6(&mut doc);
             return doc;
         }
     }
@@ -116,6 +117,19 @@ impl IslandEngine {
             ..IslandWorldDelta::default()
         };
         seed_genesis_actors_once(&doc, &mut delta, clock.is_night);
+        let v6_added = super::population_v6::apply_population_v6_upgrade(
+            &doc,
+            &mut delta,
+            clock.game_days,
+            clock.is_night,
+        );
+        if v6_added > 0 {
+            tracing::info!(
+                "[outer_island] initialized fresh world with population_v6 (+{v6_added} residents, total={}, conservation_diff={})",
+                delta.actors.len(),
+                delta.conservation_diff(&doc)
+            );
+        }
 
         let mut has_pg = false;
         let mut corrupt = false;

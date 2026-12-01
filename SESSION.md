@@ -1,7 +1,7 @@
 # Singularity World — 當前交班狀態 (SESSION.md)
 
 - **更新日期**：2026-12-02
-- **當前狀態**：`active`（《銀鷗海領》於 `93` 地塊、`956` 節點與 `994` 名 `UnifiedMindBody` 對等居民上線，前端統一驅動 `v=20261130r83`；已完成審辯室 `a9195668` 擴員前置底盤瘦身與壓測定界：`oi_actors` 與 `oi_actor_minds`＋`oi_node_intern` 雙表無損拆表遷移 1,034 角色、拔除擁擠起點 $O(N^2)$ 廣播、封死貨箱蒸發黑洞並接通五鎮 EVE 跨鎮餘糧調撥與海港漁產對齊；`9700X + PG` 實測 5,000 全真活人僅 `728 MB` / 單鐘 `0.80s` / PG `65 ms`、10,000 全真活人僅 `1.40 GB` / 單鐘 `2.49s` / PG `130 ms`，總銅幣 `120,805`、`conservation_diff == 0`，擴員大門已正式開啟）
+- **當前狀態**：`active`（《銀鷗海領》已正式完成 **全封閉經濟四根穩定閥** ＋ **`population_v6` 3,000 全真活人聚落擴編** ＋ **五鎮熱鬧感升級與東西驛道實尺對齊**，`v=20261202r84`；線上 PostgreSQL 零停機無損熱遷移至 `3,040` 列全真活人〔3,016 NPC + 24 真人玩家〕、總守恆銅幣等比擴編至 `349,907`、`conservation_diff == 0`、`VmRSS ≈ 1.12 GB`、拆表熱列均 `11.5 KB`；`outer_island` **101/101** release 測試全綠，3,000 人 30 日全閉環實測 `starving=0 / hungry=2 / top10_share=3.1% / 五鎮酒館儲糧 775–2,323 份 / 單鐘 423 ms`）
 
 ## 一、 近期完成里程碑摘要（2026-10-27 ～ 2026-11-12）
 
@@ -126,7 +126,10 @@
   - **儲存瘦身與無損拆表（`persist_mind.rs` ＋ `CowLtm` ＋ `oi_actor_minds` ＋ `oi_node_intern`）**：`CognitiveMind.ltm` 封裝為自動追蹤 `ltm_rev` 之 `CowLtm`（唯讀快路徑零拷貝、`stm` 改動不髒 `ltm`）；`oi_actors.state_json` 剝離 `mind.ltm`，線上 `1,034` 角色無損自動遷移（單列熱 JSON 自 `86.5 KB` 驟降至 `20.7 KB`、睡眠清空當日 `stm` 後僅 `~5.5 KB`，`known_nodes` 透過永久只增 `oi_node_intern` 整數化再省 `~15 KB`，日常步履零觸動 `oi_actor_minds`）。
   - **四港供糧產能與 EVE 跨鎮餘缺調撥（`supply_transfer.rs` ＋ `transit_and_cargo.rs` ＋ `live_commodities.rs` ＋ `household_economy.rs`）**：封死 `rural_any` 與 `town_any` 滿倉截胡蒸發黑洞；城鎮下鄉抽糧改按人口安全線（`town_safe_ration_reserve`）且海駁不再誤抽 `rural_any`；滿倉鎮（如灰松林驛）主動透過車船裝箱支援缺糧港口並依目標鎮報價雙邊記帳結算；臨海漁港河汛保底產出對齊沃土海洋（`6–7` 份）、`MAX_TAVERN_LARDER` 擴至 `640`、掌櫃現金吃緊可由市政平準撥付（`conservation_diff == 0`）。
   - **$O(N^2)$ 拔除與 `9700X + PG` 全真活（零凍結）壓測天花板（`scale_benchmark_tests.rs` ＋ `live_tide.rs`）**：補齊離場起點擁擠節點鄰近聽覺閘門與家戶索引查詢，10K 單鐘耗時自 `6.20s` 降至 `2.49s`；實測 **3,000 人** `457 MB / 428ms / PG 39ms`、**5,000 人** `728 MB / 801ms / PG 65ms`、**10,000 人** `1.40 GB / 2.49s / PG 130ms`（均為每 5 分鐘才 1 次之完整整鐘結算），`outer_island` **99/99** release 測試全綠、`outer_island/` 零 `hard` 檔。
-  - **核心原則與下一步（對齊 `wm_f2891b0ad7b34093`：EVE × 阿爾比恩 × 上古卷軸 × 沃土；`wm_f0f6c625a9ab48e9`：水文深水門檻＋雙口岸分工已落盤）**：① 已於 `gazetteer.rs`/`gazetteer_wars.rs`/`scene_objects.rs`/`dialogue_llm.rs`/`tanger_outer_island_v1.json` 統一落地「白鷗港東向黑潮深水遠洋總港＋西峽渡口西向白鷗水道淺灘短程海峽渡津」正典，消除東灣方位打架與千人一口通商破綻；② 審辯室 `a9195668` 第 4 步大門已開，待與操作者對齊四根全封閉內循環穩定閥與銀鷗島擴編規模（`3,000～5,000` 全真活人）及聚落分佈。
+  - **截至 `2026-12-02` 全封閉經濟四根穩定閥、`population_v6` 3,000 全真活人擴編與熱鬧感落地（`v=20261202r84`）**：
+    - ① **全封閉經濟四根穩定閥（`economy_valves.rs` ＋ `household_economy.rs` ＋ `supply_transfer.rs` ＋ `live_commodities.rs` ＋ `live_lifecycle.rs`）**：人口／總幣量比例尺 `EconomicScale` 與動態酒館倉容 `town_tavern_larder_cap`；富商超額多管道回流（動態僱工拔除 6 人硬上限＋實扣工坊原料之實體委託 `craft_commission`＋累進港堤公費）；非現金底層緩衝（工食供膳＋以工抵糧嚴格實倉扣減零增生）；和平時期實體工具折舊與同鎮工坊修繕閉環；動態化 `live_lifecycle` 承載上限。
+    - ② **銀鷗島 `population_v6` 3,000 人真實聚落擴編（`population_v6_nodes.rs` ＋ `population_v6.rs` ＋ `persist_pg.rs` ＋ `commercial_venues.rs`）**：對齊已拍板之「紐芬蘭／江戶開拓期北海道型寒溫帶低濕林海拓荒大島」正典（`wm_42d1e6bf8e7c4b0d`），白鷗港牆內 2.32 ha 零增塞，新增 516 人全數入駐南門外關廂長街／車馬貨場巷／東灣外港船塢／煮鹽曬場巷並增設「南關車馬客棧」「船塢熱湯飯寮」；四座外鎮自然擴建 12 條坊巷、29 鄉村各擴 3 棟農漁礦舍（總計 +2,006 名獨特姓名四族居民，100% 織入血親與同業熟人網並全數通過 `validate_biography_prose`）；總幣量 $M$ 等比擴充並同步寫入 `genesis_total_copper`（`349,907` 銅、`conservation_diff == 0`），3,000 人 30 日（360 鐘）實測 `starving=0 / hungry=2 / top10_share=3.1% / 五鎮酒館 775–2,323 份 / 單鐘 423ms`。
+    - ③ **五鎮熱鬧感升級與東西驛道車程正典對齊（`views.rs` ＋ `gazetteer.rs` ＋ `web/island-5m-engine.js`）**：拔除 `views.rs` 96 人字母表截斷改以距離＋熟人／行走優先回傳最多 260 人；前端實裝白鷗港城外關廂 5m 實景與 36 棟關廂屋舍、四鎮 12 條擴坊錨點、中縮放（`s >= 7`）暖色活人流動影、45% 跨街步履與鍛爐火星／酒館飯寮炊煙；修正 `gazetteer.rs` 東西驛道 150 km 為「單程兩日、灰松林驛過夜換馬（往返四日）」。
 - **截至 `2026-11-27`（`v=20261127r1`）銀鷗海領基線與接續守則**：
   - **現行實況錨點**：線上運行 `93` 地塊、`859` 靜態節點＋只增不刪 `delta.place_registry`（`994` 名對等居民，總銅幣 `120,805`、`conservation_diff == 0`）；首頁 `/` 已切為三層靜態手繪水彩圖點點點（`web/static-node-map.js` ＋ `mode="node"`）＋多文字活世界，`/world_atlas` 維持無迷霧 Canvas 觀察台。
   - **後續演進聚焦**：地圖層已定調為乾淨舞台，接下來可把主力投入「冒險、探索、人物交際」多文字活世界體驗深化；`T > 0` 持續嚴禁恢復免費配裝或職業字串硬鎖，任何視覺互動驗收一律從登入首頁真實點擊檢查。

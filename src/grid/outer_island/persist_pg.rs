@@ -45,7 +45,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         "SELECT persist_seq, last_settled_bell, municipal_treasury_copper, silver_bank_reserve_copper,
                 mainland_clearing_copper, ledger_seq_counter, genesis_initialized, unified_v2,
                 genesis_total_copper, extras_json, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3,
-                living_chronicler_v4, rural_v5
+                living_chronicler_v4, rural_v5, population_v6
          FROM oi_world_globals WHERE singleton = 1",
         &[],
     ) {
@@ -75,6 +75,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
     let chronicle_gazetteer_v3: bool = g_row.get(12);
     let living_chronicler_v4: bool = g_row.get(13);
     let rural_v5: bool = g_row.get(14);
+    let population_v6: bool = g_row.get(15);
 
     let extras: WorldExtrasBlob = match serde_json::from_str(&extras_raw) {
         Ok(ex) => ex,
@@ -337,6 +338,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         || !chronicle_gazetteer_v3
         || !living_chronicler_v4
         || !rural_v5
+        || !population_v6
     {
         if !harbor_history_v1 {
             let touched = super::harbor_history::apply_island_history_backfill(doc, &mut delta);
@@ -372,10 +374,25 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
                 delta.conservation_diff(doc)
             );
         }
+        if !population_v6 {
+            let clk = super::clock_and_lang::current_solar_clock();
+            let spawned = super::population_v6::apply_population_v6_upgrade(
+                doc,
+                &mut delta,
+                clk.game_days,
+                clk.is_night,
+            );
+            tracing::info!(
+                "[outer_island] upgraded population_v6 (spawned {spawned} residents, total={}, genesis_copper={}, conservation_diff={})",
+                delta.actors.len(),
+                delta.genesis_total_copper,
+                delta.conservation_diff(doc)
+            );
+        }
         let flush_all =
             !unified_v2 || !harbor_history_v1 || !world_lineage_v2 || !chronicle_gazetteer_v3;
         if let Err(err) = commit_delta_atomic(doc, pool, &mut delta, flush_all) {
-            tracing::error!("[outer_island] atomic lineage/v5 upgrade commit failed: {err}");
+            tracing::error!("[outer_island] atomic lineage/v5/v6 upgrade commit failed: {err}");
             return NormalizedLoadOutcome::Unavailable;
         }
     }
@@ -642,8 +659,8 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
             "INSERT INTO oi_world_globals (
                 singleton, persist_seq, last_settled_bell, municipal_treasury_copper,
                 silver_bank_reserve_copper, mainland_clearing_copper, ledger_seq_counter,
-                genesis_initialized, unified_v2, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3, living_chronicler_v4, rural_v5, genesis_total_copper, extras_json, updated_at
-            ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, true, true, true, true, true, true, $8, $9, now())
+                genesis_initialized, unified_v2, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3, living_chronicler_v4, rural_v5, population_v6, genesis_total_copper, extras_json, updated_at
+            ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, true, true, true, true, true, true, true, $8, $9, now())
             ON CONFLICT (singleton) DO UPDATE SET
                 persist_seq = EXCLUDED.persist_seq,
                 last_settled_bell = EXCLUDED.last_settled_bell,
@@ -658,6 +675,7 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
                 chronicle_gazetteer_v3 = true,
                 living_chronicler_v4 = true,
                 rural_v5 = true,
+                population_v6 = true,
                 genesis_total_copper = EXCLUDED.genesis_total_copper,
                 extras_json = EXCLUDED.extras_json,
                 updated_at = now()

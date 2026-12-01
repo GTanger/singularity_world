@@ -5,9 +5,10 @@
 //! 2. 銅幣絕對守恆：貨款由目標鎮酒館掌櫃（或市政平準公庫）透過 `delta.transfer_copper` 原子付予來源鎮掌櫃，`conservation_diff == 0`。
 
 use super::clock_and_lang::SolarClockSnapshot;
+use super::economy_valves::{EconomicScale, core_town_resident_count, town_tavern_larder_cap};
 use super::household_economy::{
-    HOME_RATION_SLUG, MAX_TAVERN_LARDER, count_box_home_rations_only, deduct_box_home_rations,
-    effective_home_node, find_town_tavern_and_keeper, make_home_ration,
+    HOME_RATION_SLUG, count_box_home_rations_only, deduct_box_home_rations,
+    find_town_tavern_and_keeper, make_home_ration,
 };
 use super::live_commodities::{
     count_tavern_ration_stock, is_bulk_food_slug, quote_tavern_ration_copper,
@@ -16,26 +17,14 @@ use super::movement::add_carry_item;
 use super::rural_migrate::nearest_core_town_cell_id;
 use super::types::{IslandWorldDelta, VehicleCargoCrate, WorldStaticDoc};
 
-/// 依城鎮存活人口計算酒館安全存糧底線（約 1.2 日消耗，保底 80 份、白鷗港 283 人約 340 份）。
+/// 依城鎮存活人口計算酒館安全存糧底線（約 1.2 日消耗，1,000 人期 80..360，3,000 人大鎮隨人口擴至最多 1,200 份）。
 pub fn town_safe_ration_reserve(
     doc: &WorldStaticDoc,
     delta: &IslandWorldDelta,
     town_cid: u32,
 ) -> u32 {
-    let core_cid = nearest_core_town_cell_id(doc, town_cid);
-    let pop = delta
-        .actors
-        .values()
-        .filter(|a| {
-            a.alive
-                && a.setup_done
-                && doc
-                    .nodes
-                    .get(effective_home_node(a))
-                    .is_some_and(|n| n.cell_id == core_cid)
-        })
-        .count() as u32;
-    (pop.saturating_mul(6) / 5).clamp(80, 360)
+    let pop = core_town_resident_count(doc, delta, town_cid);
+    (pop.saturating_mul(6) / 5).clamp(80, 1_200)
 }
 
 /// 檢查全島五大核心鎮中，是否仍有任一城鎮酒館存糧低於自身安全線 75%。
@@ -80,10 +69,11 @@ pub fn route_unloaded_freight_preserving_overflow(
         _ => 0,
     };
     let safe_res = town_safe_ration_reserve(doc, delta, town_cid);
+    let town_cap = town_tavern_larder_cap(doc, delta, town_cid);
     let soft_cap = if other_needs {
-        (safe_res + 90).min(MAX_TAVERN_LARDER)
+        (safe_res + 90).min(town_cap)
     } else {
-        MAX_TAVERN_LARDER
+        town_cap
     };
 
     for (slug, name_zh, cnt) in unloaded {
@@ -206,12 +196,14 @@ pub fn settle_intertown_transfer_crate(
         .actors
         .get(&dst_kid)
         .map_or(0, |k| count_box_home_rations_only(k, &dst_tn));
-    let room = MAX_TAVERN_LARDER.saturating_sub(cur);
+    let town_cap = town_tavern_larder_cap(doc, delta, dst_cid);
+    let room = town_cap.saturating_sub(cur);
     let accept = crate_item.count.min(room);
     if accept == 0 {
         return crate_item.count;
     }
 
+    let eco = EconomicScale::from_world(delta);
     let unit_price = quote_tavern_ration_copper(doc, delta, dst_cid, &dst_tn).max(2);
     let total_pay = ((accept as i64).saturating_mul(unit_price) / 3).max(1);
     if let Some(src_kid) = crate_item.owner_id.strip_prefix("transfer:")
@@ -224,13 +216,13 @@ pub fn settle_intertown_transfer_crate(
             .is_some_and(|k| k.copper >= total_pay + 18)
         {
             dst_kid.as_str()
-        } else if delta.municipal_treasury_copper > 12_000 + total_pay {
+        } else if delta.municipal_treasury_copper > eco.treasury_food_stabilize_floor + total_pay {
             "municipal_treasury"
         } else {
             ""
         };
-        if !payer.is_empty() {
-            let _ = delta.transfer_copper(
+        if !payer.is_empty()
+            && delta.transfer_copper(
                 clock.game_days,
                 clock.bell_index,
                 "intertown_ration_transfer",
@@ -238,7 +230,10 @@ pub fn settle_intertown_transfer_crate(
                 src_kid,
                 total_pay,
                 format!("跨鎮調撥 {accept} 份餘糧抵港結算"),
-            );
+            )
+            && let Some(sk) = delta.actors.get_mut(src_kid)
+        {
+            sk.mark_mutated();
         }
     }
 

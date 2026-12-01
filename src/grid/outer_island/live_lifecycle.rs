@@ -792,12 +792,18 @@ fn try_spawn_coming_of_age_youth(
     delta: &mut IslandWorldDelta,
     clock: &SolarClockSnapshot,
 ) {
+    let total_registered_npcs = delta
+        .actors
+        .iter()
+        .filter(|(id, a)| a.controller_id.is_none() && !id.starts_with("pl:"))
+        .count();
+    let carrying_cap = total_registered_npcs.max(doc.residents.len()).min(5_000);
     let alive_npcs = delta
         .actors
         .iter()
         .filter(|(id, a)| a.alive && a.controller_id.is_none() && !id.starts_with("pl:"))
         .count();
-    if alive_npcs >= 994 {
+    if alive_npcs >= carrying_cap {
         return;
     }
 

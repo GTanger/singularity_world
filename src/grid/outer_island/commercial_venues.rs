@@ -130,15 +130,15 @@ pub struct CommercialVenueSpec {
     pub min_meal_price: i64,
 }
 
-/// 全島五大核心城鎮商業餐飲與糧行統一規格表（依各鎮實際人口規模配置實體席位）。
+/// 全島五大核心城鎮商業餐飲與糧行統一規格表（依擴編後 3,000 人實際各鎮規模配置實體席位，白鷗港城外關廂獨立設點分流）。
 pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
-    // 1. 白鷗港（~260 人，4 店 66 席）
+    // 1. 白鷗港（城內 263 + 牆外關廂 516 ≈ 779 人，6 店 138 席）
     CommercialVenueSpec {
         node_id: "oi:white_gull_harbor:rusty_anchor_tavern",
         town_slug: "white_gull_harbor",
         name_zh: "鏽錨酒館",
         kind: VenueKind::Tavern,
-        seat_cap: 22,
+        seat_cap: 28,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -146,7 +146,7 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "white_gull_harbor",
         name_zh: "鹹浪碼頭酒寮",
         kind: VenueKind::DockShack,
-        seat_cap: 20,
+        seat_cap: 24,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -154,7 +154,7 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "white_gull_harbor",
         name_zh: "望潮茶酒樓",
         kind: VenueKind::Teahouse,
-        seat_cap: 14,
+        seat_cap: 18,
         min_meal_price: 4,
     },
     CommercialVenueSpec {
@@ -162,16 +162,32 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "white_gull_harbor",
         name_zh: "白鷗市集糧行",
         kind: VenueKind::GrainHall,
-        seat_cap: 10,
+        seat_cap: 18,
         min_meal_price: 2,
     },
-    // 2. 鷗尾漁港（~171 人，全島第二大鎮，3 店 48 席）
+    CommercialVenueSpec {
+        node_id: "oi:white_gull_harbor:south_gate_inn",
+        town_slug: "white_gull_harbor",
+        name_zh: "南關車馬客棧",
+        kind: VenueKind::TeaGrainHall,
+        seat_cap: 26,
+        min_meal_price: 2,
+    },
+    CommercialVenueSpec {
+        node_id: "oi:white_gull_harbor:shipyard_canteen",
+        town_slug: "white_gull_harbor",
+        name_zh: "船塢熱湯飯寮",
+        kind: VenueKind::DockShack,
+        seat_cap: 24,
+        min_meal_price: 2,
+    },
+    // 2. 鷗尾漁港（~582 人，全島第二大鎮／黑潮漁鹽重鎮，3 店 96 席）
     CommercialVenueSpec {
         node_id: "oi:gull_tail_port:rusty_anchor_tavern",
         town_slug: "gull_tail_port",
         name_zh: "鷗尾漁港木桶酒館",
         kind: VenueKind::Tavern,
-        seat_cap: 20,
+        seat_cap: 38,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -179,7 +195,7 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "gull_tail_port",
         name_zh: "黑潮魚湯酒寮",
         kind: VenueKind::DockShack,
-        seat_cap: 18,
+        seat_cap: 36,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -187,16 +203,16 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "gull_tail_port",
         name_zh: "漁市鹽糧行",
         kind: VenueKind::GrainHall,
-        seat_cap: 10,
+        seat_cap: 22,
         min_meal_price: 2,
     },
-    // 3. 西峽渡口（~88 人，海峽商渡港，2 店 28 席）
+    // 3. 西峽渡口（~436 人，海峽商渡與帆駁港，2 店 68 席）
     CommercialVenueSpec {
         node_id: "oi:west_strait_ferry:rusty_anchor_tavern",
         town_slug: "west_strait_ferry",
         name_zh: "西峽渡口木桶酒館",
         kind: VenueKind::Tavern,
-        seat_cap: 16,
+        seat_cap: 38,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -204,16 +220,16 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "west_strait_ferry",
         name_zh: "渡頭茶糧棧",
         kind: VenueKind::TeaGrainHall,
-        seat_cap: 12,
+        seat_cap: 30,
         min_meal_price: 3,
     },
-    // 4. 灰松林驛（~82 人，密林大驛站，2 店 28 席）
+    // 4. 灰松林驛（~366 人，150 km 東西驛道強制中繼大驛站，2 店 60 席）
     CommercialVenueSpec {
         node_id: "oi:greypine_post:rusty_anchor_tavern",
         town_slug: "greypine_post",
         name_zh: "灰松林驛木桶酒館",
         kind: VenueKind::Tavern,
-        seat_cap: 16,
+        seat_cap: 34,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -221,16 +237,16 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "greypine_post",
         name_zh: "松香茶寮糧棧",
         kind: VenueKind::TeaGrainHall,
-        seat_cap: 12,
+        seat_cap: 26,
         min_meal_price: 3,
     },
-    // 5. 北岬燈塔（~73 人，玄武岩斷崖石堡港，2 店 28 席）
+    // 5. 北岬燈塔（~261 人，玄武岩斷崖石堡港，2 店 48 席）
     CommercialVenueSpec {
         node_id: "oi:north_cape_beacon:rusty_anchor_tavern",
         town_slug: "north_cape_beacon",
         name_zh: "北岬燈塔木桶酒館",
         kind: VenueKind::Tavern,
-        seat_cap: 16,
+        seat_cap: 26,
         min_meal_price: 2,
     },
     CommercialVenueSpec {
@@ -238,7 +254,7 @@ pub const ALL_COMMERCIAL_VENUES: &[CommercialVenueSpec] = &[
         town_slug: "north_cape_beacon",
         name_zh: "避風暖湯灶房",
         kind: VenueKind::TeaGrainHall,
-        seat_cap: 12,
+        seat_cap: 22,
         min_meal_price: 2,
     },
 ];
@@ -319,34 +335,47 @@ pub fn pick_open_dining_venue<'a>(
     allow_plaza_fallback: bool,
     mut can_use: impl FnMut(&str) -> bool,
 ) -> Option<&'a str> {
-    let mut shack: Option<&'static str> = None;
-    let mut teahouse: Option<&'static str> = None;
-    let mut tea_grain: Option<&'static str> = None;
+    let mut shacks: Vec<&'static str> = Vec::new();
+    let mut teahouses: Vec<&'static str> = Vec::new();
+    let mut tea_grains: Vec<&'static str> = Vec::new();
     for spec in ALL_COMMERCIAL_VENUES {
         if spec.town_slug != town_slug || !doc.nodes.contains_key(spec.node_id) {
             continue;
         }
         match spec.kind {
-            VenueKind::DockShack => shack = Some(spec.node_id),
-            VenueKind::Teahouse => teahouse = Some(spec.node_id),
-            VenueKind::TeaGrainHall => tea_grain = Some(spec.node_id),
+            VenueKind::DockShack => shacks.push(spec.node_id),
+            VenueKind::Teahouse => teahouses.push(spec.node_id),
+            VenueKind::TeaGrainHall => tea_grains.push(spec.node_id),
             VenueKind::Tavern | VenueKind::GrainHall => {}
         }
     }
-    let secondary = if is_port_trade_role {
-        [shack, tea_grain, tav_opt, teahouse, plaza_opt]
-    } else if is_upscale_patron {
-        [teahouse, tea_grain, tav_opt, shack, plaza_opt]
-    } else {
-        [tav_opt, tea_grain, shack, teahouse, plaza_opt]
-    };
-    for cand_opt in secondary {
-        let Some(cand) = cand_opt else {
-            continue;
-        };
-        if !allow_plaza_fallback && plaza_opt == Some(cand) {
-            continue;
+    let mut ordered: Vec<&'a str> = Vec::with_capacity(8);
+    if is_port_trade_role {
+        ordered.extend(shacks);
+        ordered.extend(tea_grains);
+        if let Some(t) = tav_opt {
+            ordered.push(t);
         }
+        ordered.extend(teahouses);
+    } else if is_upscale_patron {
+        ordered.extend(teahouses);
+        ordered.extend(tea_grains);
+        if let Some(t) = tav_opt {
+            ordered.push(t);
+        }
+        ordered.extend(shacks);
+    } else {
+        if let Some(t) = tav_opt {
+            ordered.push(t);
+        }
+        ordered.extend(tea_grains);
+        ordered.extend(shacks);
+        ordered.extend(teahouses);
+    }
+    if allow_plaza_fallback && let Some(p) = plaza_opt {
+        ordered.push(p);
+    }
+    for cand in ordered {
         if can_use(cand) {
             return Some(cand);
         }

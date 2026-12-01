@@ -246,6 +246,276 @@ fn intertown_surplus_transfer_and_overflow_preserve_stock_and_copper() {
 }
 
 #[test]
+fn economy_valves_non_cash_and_depreciation_invariants() {
+    let doc = load_static_world_doc();
+    let mut delta = fresh_world_delta(&doc);
+    let clock = solar_clock_for_settled_bell(6690 * 12 + 5, 1_796_200_000);
+
+    // 1. 測試非現金底層緩衝（零銅幣斷糧平民以工抵糧：酒館實扣 2 份 → 平民家箱實入 2 份，零口糧增生）
+    let wgh_cid = 4616u32;
+    let (Some(tav_nid), Some(keeper_id)) = find_town_tavern_and_keeper(&doc, &delta, wgh_cid) else {
+        panic!("wgh tavern missing");
+    };
+    let needy_id = delta
+        .actors
+        .iter()
+        .find_map(|(aid, a)| {
+            (a.alive
+                && !aid.starts_with("pl:")
+                && aid != &keeper_id
+                && !super::household_economy::is_food_producer_role(&a.role)
+                && doc
+                    .nodes
+                    .get(super::household_economy::effective_home_node(a))
+                    .is_some_and(|n| n.cell_id == wgh_cid))
+            .then(|| aid.clone())
+        })
+        .expect("wgh needy candidate");
+
+    // 確保酒館有餘糧、受助家戶全員清零存糧且該角色現金清零（銅幣轉入公庫保守恆）
+    {
+        let k = delta.actors.get_mut(&keeper_id).expect("keeper");
+        let tv = k.inn_lockers.entry(tav_nid.clone()).or_default();
+        add_carry_item(tv, make_home_ration(60));
+    }
+    let needy_hh = super::household_economy::household_bucket_key(
+        delta.actors.get(&needy_id).expect("needy"),
+    );
+    let needy_home = super::household_economy::effective_home_node(
+        delta.actors.get(&needy_id).expect("needy"),
+    )
+    .to_string();
+    let hh_ids: Vec<String> = delta
+        .actors
+        .iter()
+        .filter(|(_, a)| super::household_economy::household_bucket_key(a) == needy_hh)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for hid in hh_ids {
+        if let Some(a) = delta.actors.get_mut(&hid) {
+            a.inn_lockers.clear();
+            a.backpack.clear();
+        }
+    }
+    let cur_c = delta.actors.get(&needy_id).expect("needy").copper;
+    if cur_c > 0 {
+        assert!(delta.transfer_copper(
+            clock.game_days,
+            clock.bell_index,
+            "test_drain",
+            &needy_id,
+            "municipal_treasury",
+            cur_c,
+            "測試歸零現金".to_string(),
+        ));
+    }
+    let tav_before = count_box_home_rations_only(delta.actors.get(&keeper_id).expect("k"), &tav_nid);
+    let mut cache = std::collections::BTreeMap::new();
+    cache.insert(wgh_cid, (Some(tav_nid.clone()), Some(keeper_id.clone())));
+
+    super::economy_valves::settle_non_cash_subsistence_buffers(&doc, &mut delta, &clock, &cache);
+
+    let tav_after = count_box_home_rations_only(delta.actors.get(&keeper_id).expect("k"), &tav_nid);
+    let needy_after =
+        count_box_home_rations_only(delta.actors.get(&needy_id).expect("needy"), &needy_home);
+    assert_eq!(needy_after, 2, "needy household must receive 2 rations via work-for-food/board");
+    assert_eq!(
+        tav_before.saturating_sub(tav_after),
+        2,
+        "tavern stock must decrease by exact 2 rations (zero ration creation)"
+    );
+    assert_eq!(delta.conservation_diff(&doc), 0);
+
+    // 2. 測試日常實體工具折舊與同鎮工坊修繕閉環
+    let worker_id = delta
+        .actors
+        .iter()
+        .find_map(|(aid, a)| {
+            (a.alive
+                && !aid.starts_with("pl:")
+                && a.copper >= 30
+                && !matches!(a.role.as_str(), "鍛鐵匠" | "木匠" | "鍛鐵匠學徒")
+                && doc
+                    .nodes
+                    .get(super::household_economy::effective_home_node(a))
+                    .is_some_and(|n| n.cell_id == wgh_cid))
+            .then(|| aid.clone())
+        })
+        .expect("worker candidate");
+    delta.actors.get_mut(&worker_id).expect("w").bound_weapon.wear_stage = 2;
+    let c_before = delta.actors.get(&worker_id).expect("w").copper;
+    super::economy_valves::settle_daily_physical_depreciation_and_repair(&doc, &mut delta, &clock);
+    let w_after = delta.actors.get(&worker_id).expect("w");
+    assert_eq!(w_after.bound_weapon.wear_stage, 0, "worn tool must be repaired back to 0");
+    assert!(w_after.copper < c_before, "repair must pay copper to local smith/carpenter");
+    assert_eq!(delta.conservation_diff(&doc), 0);
+}
+
+#[test]
+fn population_v6_3000_residents_closed_loop_30_day_economy_and_prose_audit() {
+    let doc = load_static_world_doc();
+    let mut delta = fresh_world_delta(&doc);
+
+    // 1. 驗證白鷗港城外關廂與四鎮擴坊節點均已連通註冊
+    for required_node in [
+        "oi:white_gull_harbor:south_suburb_st",
+        "oi:white_gull_harbor:wagon_wright_ln",
+        "oi:white_gull_harbor:outer_shipyard_ln",
+        "oi:white_gull_harbor:salt_kiln_ln",
+        "oi:white_gull_harbor:south_gate_inn",
+        "oi:white_gull_harbor:shipyard_canteen",
+        "oi:gull_tail_port:south_cape_fishery_ln",
+        "oi:west_strait_ferry:shallow_ferry_ln",
+        "oi:greypine_post:relay_stable_ln",
+        "oi:north_cape_beacon:leeward_cliff_ln",
+    ] {
+        assert!(
+            doc.nodes.contains_key(required_node),
+            "missing population_v6 node {required_node}"
+        );
+    }
+
+    // 2. 執行冪等 population_v6 熱遷移至精確 3,000 名全真活人
+    let spawned = super::population_v6::apply_population_v6_upgrade(&doc, &mut delta, 6680, false);
+    assert_eq!(spawned, super::population_v6::POPULATION_V6_TARGET_NEW_ACTORS);
+    assert_eq!(delta.actors.len(), 3_000, "Silver Gull Island must reach exact 3,000 live residents");
+    assert_eq!(
+        delta.conservation_diff(&doc),
+        0,
+        "population_v6 upgrade must preserve exact copper conservation"
+    );
+
+    // 冪等再呼叫一次必須零重複新增、零銅幣漂移
+    let respawn = super::population_v6::apply_population_v6_upgrade(&doc, &mut delta, 6680, false);
+    assert_eq!(respawn, 0);
+    assert_eq!(delta.actors.len(), 3_000);
+    assert_eq!(delta.conservation_diff(&doc), 0);
+
+    // 3. 核查所有 3,000 名居民靈魂種子唯一、白鷗港舊城牆內無新增塞、且 100% 新居民列傳通過文學守門員
+    let mut seeds = std::collections::BTreeSet::new();
+    let mut wgh_walled_count = 0usize;
+    let mut wgh_suburb_count = 0usize;
+    for a in delta.actors.values() {
+        assert!(seeds.insert(a.soul_seed), "duplicate soul_seed {}", a.soul_seed);
+        if a.home_node.starts_with("oi:white_gull_harbor:") {
+            if a.home_node.contains("south_suburb_h_")
+                || a.home_node.contains("wagon_wright_h_")
+                || a.home_node.contains("outer_shipyard_h_")
+                || a.home_node.contains("salt_kiln_h_")
+            {
+                wgh_suburb_count += 1;
+            } else {
+                wgh_walled_count += 1;
+            }
+        }
+        if a.origin_pack == "island_v6_expansion" {
+            let tslug = super::world_weave_bio::settlement_slug_of(&a.household_id);
+            let tzh = super::world_weave_bio::settlement_name_zh(&doc, a);
+            if let Err(err) = super::causal_arcs::validate_biography_prose(
+                &a.display_name,
+                tslug,
+                &tzh,
+                &a.bio_core_zh,
+            ) {
+                panic!(
+                    "v6 actor {} bio prose violation: {err} -> {}",
+                    a.actor_id, a.bio_core_zh
+                );
+            }
+        }
+    }
+    assert!(
+        wgh_walled_count <= 280,
+        "WGH walled inner town must stay <= 280 residents (got {wgh_walled_count})"
+    );
+    assert_eq!(wgh_suburb_count, 516, "WGH outer suburbs must hold 516 residents");
+
+    // 4. 在 3,000 全真活人規模下連跑 30 個遊戲日（360 響鐘）實證經濟閉環穩定性
+    let base_day = 6681i64;
+    delta.last_settled_bell = base_day * 12 - 1;
+    let mut max_bell_ms = 0.0f64;
+    let mut total_bell_ms = 0.0f64;
+    let total_bells = 30 * 12i64;
+    for step in 0..total_bells {
+        let target_bell = base_day * 12 + step;
+        let clock = solar_clock_for_settled_bell(target_bell, 1_796_300_000 + step * 300);
+        let now_ms = (1_796_300_000u64 + (step as u64) * 300) * 1000;
+        let t0 = Instant::now();
+        tick_outer_island_world(&doc, &mut delta, &clock, now_ms);
+        let dt = t0.elapsed().as_secs_f64() * 1000.0;
+        total_bell_ms += dt;
+        if dt > max_bell_ms {
+            max_bell_ms = dt;
+        }
+    }
+
+    assert_eq!(
+        delta.conservation_diff(&doc),
+        0,
+        "3,000-resident 30-day closed loop must keep conservation_diff == 0"
+    );
+
+    let alive_npcs: Vec<&UnifiedMindBody> = delta
+        .actors
+        .values()
+        .filter(|a| a.alive && a.controller_id.is_none() && !a.actor_id.starts_with("pl:"))
+        .collect();
+    let starving = alive_npcs.iter().filter(|a| a.mind.stm.affect.hunger >= 90).count();
+    let hungry = alive_npcs.iter().filter(|a| a.mind.stm.affect.hunger >= 75).count();
+    let mut coppers: Vec<i64> = alive_npcs.iter().map(|a| a.copper).collect();
+    coppers.sort_unstable();
+    let total_actor_copper: i64 = coppers.iter().sum();
+    let top10_copper: i64 = coppers.iter().rev().take(10).sum();
+    let top10_share_pct = (top10_copper as f64 * 100.0) / (total_actor_copper.max(1) as f64);
+
+    let mut min_town_stock = u32::MAX;
+    let mut town_stocks = Vec::new();
+    for cid in [4616u32, 4613, 4321, 4525, 4073] {
+        let stk = find_town_tavern_and_keeper(&doc, &delta, cid)
+            .0
+            .map_or(0, |tn| {
+                super::live_commodities::count_tavern_ration_stock(&doc, &delta, cid, &tn)
+            });
+        min_town_stock = min_town_stock.min(stk);
+        town_stocks.push((cid, stk));
+    }
+
+    let avg_bell_ms = total_bell_ms / (total_bells as f64);
+    println!(
+        "[3K-30D-AUDIT] alive={} starving={} hungry={} treasury={} top10_share={:.1}% \
+         town_stocks={:?} avg_bell={:.1}ms max_bell={:.1}ms",
+        alive_npcs.len(),
+        starving,
+        hungry,
+        delta.municipal_treasury_copper,
+        top10_share_pct,
+        town_stocks,
+        avg_bell_ms,
+        max_bell_ms,
+    );
+
+    assert!(
+        starving <= 30,
+        "starving (>=90 hunger) at 3,000 pop must stay <= 1% (got {starving})"
+    );
+    assert!(
+        min_town_stock >= 20,
+        "every core town tavern must stay stocked after 30 days (got {:?})",
+        town_stocks
+    );
+    assert!(
+        top10_share_pct < 25.0,
+        "top-10 wealth concentration must stay below 25% (got {:.1}%)",
+        top10_share_pct
+    );
+    assert!(
+        delta.municipal_treasury_copper >= 20_000,
+        "municipal treasury must remain solvent (got {})",
+        delta.municipal_treasury_copper
+    );
+}
+
+#[test]
 #[ignore]
 fn benchmark_full_live_1k_3k_5k_10k_and_commit_payload() {
     let doc = load_static_world_doc();

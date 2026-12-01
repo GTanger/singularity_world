@@ -637,7 +637,7 @@ fn town_doors_catalog_and_same_settlement_doorstep_entry() {
     let pid = "pl:door_tester";
     delta.relocate_actor(pid, "oi:white_gull_harbor:plaza", 4616, true);
 
-    // 1. Standing on WGH plaza exposes ALL 101 street-level town doors (incl. 3 new harbor dining/grain venues, north_lighthouse & south_beacon; 0 inn_rooms, 0 dungeons)
+    // 1. Standing on WGH plaza exposes ALL 189 street-level town doors (101 walled inner town + 86 outer-suburb houses + 2 outer-suburb commercial venues; 0 inn_rooms, 0 dungeons)
     let viewer = delta.actors.get(pid).expect("player exists");
     let view = super::views::build_view_json(&doc, &delta, viewer, &clock);
     let town_doors = view["scene"]["town_doors"]
@@ -645,13 +645,15 @@ fn town_doors_catalog_and_same_settlement_doorstep_entry() {
         .expect("town_doors array");
     assert_eq!(
         town_doors.len(),
-        101,
-        "WGH must expose all 101 street-level doors"
+        189,
+        "WGH must expose all 189 street-level doors (101 walled + 88 outer suburb)"
     );
     for expected_venue in [
         "oi:white_gull_harbor:saltwave_shack",
         "oi:white_gull_harbor:grain_market_hall",
         "oi:white_gull_harbor:tidewatch_teahouse",
+        "oi:white_gull_harbor:south_gate_inn",
+        "oi:white_gull_harbor:shipyard_canteen",
     ] {
         assert!(
             town_doors
