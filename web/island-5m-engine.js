@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r61';
+  var VER = '20261130r62';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -495,15 +495,16 @@
     for (var px2 = 11; px2 <= 20; px2++) setRec(cx + px2, cy + 10, { ov: OV_PIER });
     for (var py3 = 8; py3 <= 12; py3++) setRec(cx + 20, cy + py3, { ov: OV_PIER });
 
-    // 5. Continuous Stone City Walls around WGH (North -15, South +16, West -14, East sea-wall +9 with harbor gates!)
+    // 5. Continuous Stone City Walls around WGH (North -15, South +16, West -14, East sea-wall +9)
+    // Only leave the 1-tile road opening (wx === 0 / wly === 0) and 2-tile Zeon River opening (wly === 5 || wly === 6) so walls run SOLIDLY into gatehouse/watergate flanks with 0.00px gap!
     for (var wx = -14; wx <= 9; wx++) {
-      if (Math.abs(wx) > 1) {
+      if (wx !== 0) {
         setRec(cx + wx, cy - 15, { ov: OV_WALL });
         setRec(cx + wx, cy + 16, { ov: OV_WALL });
       }
     }
     for (var wly = -15; wly <= 16; wly++) {
-      if (Math.abs(wly) > 1 && Math.abs(wly - 5) > 1) setRec(cx - 14, cy + wly, { ov: OV_WALL });
+      if (wly !== 0 && wly !== 5 && wly !== 6) setRec(cx - 14, cy + wly, { ov: OV_WALL });
       if (Math.abs(wly) > 1 && Math.abs(wly - 5) > 1 && Math.abs(wly - 10) > 1) setRec(cx + 9, cy + wly, { ov: OV_WALL });
     }
 
@@ -528,10 +529,35 @@
       labels.set(ltx + ',' + lty, lmk.label);
     });
 
-    // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses!)
+    // Architectural & port decor props defined BEFORE residential house placement so house loop enforces strict bounding-box clearance (ZERO buried houses under any gate, tower, watergate, or prop!)
+    // Note: Founding Stele is already a live interactive world.prop ('prop:oi:white_gull_harbor:plaza:stele') upgraded directly in drawWorldProps — NEVER duplicate it here!
+    var decorProps = [
+      { key: 'well_plaza_fountain', tx: cx - 0.72, ty: cy - 0.95, sizeTiles: 0.88, rot: 0, padX: 0.55, padY: 0.55 },
+      { key: 'wgh_lm_clocktower', tx: cx - 2.25, ty: cy - 1.35, sizeTiles: 1.18, rot: 0, padX: 0.75, padY: 0.75 },
+      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.25 },
+      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.95 },
+      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95 },
+      { key: 'wgh_lm_watergate_wheel', tx: cx - 13.22, ty: cy + 6.0, sizeTiles: 1.98, rot: 0, padX: 1.35, padY: 1.95 },
+      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.25, ty: cy - 3.6, sizeTiles: 1.85, rot: 0, padX: 1.10, padY: 0.95 },
+      { key: 'harbor_crane_crates', tx: cx + 13.8, ty: cy - 0.8, sizeTiles: 1.35, rot: 0.08, padX: 0.85, padY: 0.85 },
+      { key: 'harbor_crane_crates', tx: cx + 15.2, ty: cy + 9.2, sizeTiles: 1.30, rot: -0.10, padX: 0.85, padY: 0.85 },
+      { key: 'boat_drydock', tx: cx + 12.6, ty: cy + 12.2, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
+    ];
+
+    // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses, ZERO buried houses under landmarks!)
     function isRoadAt(rx, ry) {
       var rr = tmap.get(rx + ',' + ry);
       return !!(rr && (rr.ov & (OV_ROAD_STONE | OV_ROAD_DIRT)));
+    }
+    function overlapsDecorOrProp(htx, hty) {
+      var hcx = htx + 0.5, hcy = hty + 0.5;
+      for (var di = 0; di < decorProps.length; di++) {
+        var dp = decorProps[di];
+        var hxPad = (dp.padX || dp.sizeTiles * 0.55) + 0.52;
+        var hyPad = (dp.padY || dp.sizeTiles * 0.55) + 0.52;
+        if (Math.abs(hcx - dp.tx) < hxPad && Math.abs(hcy - dp.ty) < hyPad) return true;
+      }
+      return false;
     }
     var wghLaneOffsets = [
       [5, -5], [5, -8], [5, -10], [5, 9], [5, 13],
@@ -541,16 +567,14 @@
     var candOccupied = new Set();
     WGH_PERMANENT_SHOPS.forEach(function (shop) { candOccupied.add((cx + shop.dx) + ',' + (cy + shop.dy)); });
     WGH_OUTDOOR_LANDMARKS.forEach(function (lmk) { candOccupied.add((cx + lmk.dx) + ',' + (cy + lmk.dy)); });
-    // Reserve architectural clearance for Clocktower, North/South/West Gatehouses & West Watergate
-    [[-2, -1], [-1, -14], [1, -14], [-1, 15], [1, 15], [-13, -1], [-13, 1], [-13, 4], [-13, 7]].forEach(function (rv) {
-      candOccupied.add((cx + rv[0]) + ',' + (cy + rv[1]));
-    });
     for (var hy = -14; hy <= 15; hy++) {
       for (var hx = -13; hx <= 8; hx++) {
         if (Math.abs(hx) <= 1 && Math.abs(hy) <= 1) continue;
         var htx = cx + hx, hty = cy + hy;
+        if (candOccupied.has(htx + ',' + hty)) continue;
         var cur = tmap.get(htx + ',' + hty);
         if (cur && (cur.bld !== BLD_NONE || (cur.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_WALL | OV_RIVER | OV_PIER)))) continue;
+        if (overlapsDecorOrProp(htx, hty)) continue;
         var adjRoad = isRoadAt(htx + 1, hty) || isRoadAt(htx - 1, hty) || isRoadAt(htx, hty + 1) || isRoadAt(htx, hty - 1);
         if (!adjRoad) continue;
         if (candOccupied.has((htx + 1) + ',' + hty) ||
@@ -667,20 +691,6 @@
         houseSprites.set(k, pickDiverseSprite(wPool, htx, hty, 911));
       }
     });
-    var decorProps = [
-      { key: 'well_plaza_fountain', tx: cx - 0.72, ty: cy - 0.95, sizeTiles: 0.88, rot: 0 },
-      { key: 'wgh_lm_founding_stele', tx: cx + 1.15, ty: cy - 0.95, sizeTiles: 0.78, rot: 0 },
-      { key: 'wgh_lm_clocktower', tx: cx - 2.25, ty: cy - 1.35, sizeTiles: 1.18, rot: 0 },
-      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.55, rot: 0 },
-      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.60, rot: 0 },
-      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.35, rot: -Math.PI * 0.5 },
-      { key: 'wgh_lm_watergate_wheel', tx: cx - 13.5, ty: cy + 5.90, sizeTiles: 2.85, rot: 0 },
-      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.25, ty: cy - 3.6, sizeTiles: 1.85, rot: 0 },
-      { key: 'harbor_crane_crates', tx: cx + 13.8, ty: cy - 0.8, sizeTiles: 1.35, rot: 0.08 },
-      { key: 'harbor_crane_crates', tx: cx + 15.2, ty: cy + 9.2, sizeTiles: 1.30, rot: -0.10 },
-      { key: 'boat_drydock', tx: cx + 12.6, ty: cy + 12.2, sizeTiles: 1.35, rot: 0.14 },
-    ];
-
     return {
       slug: town.slug, name: town.name,
       minTx: cx - 32, maxTx: cx + 25,
@@ -769,7 +779,15 @@
             }
             var nearDecor = false;
             for (var di = 0; di < decorProps.length; di++) {
-              if (Math.hypot((htx + 0.5) - decorProps[di].tx, (hty + 0.5) - decorProps[di].ty) < 1.35) { nearDecor = true; break; }
+              var dpR = decorProps[di];
+              var radR = Math.max(1.35, (dpR.sizeTiles || 1.35) * 0.58 + 0.52);
+              if (Math.abs((htx + 0.5) - dpR.tx) < radR && Math.abs((hty + 0.5) - dpR.ty) < radR) { nearDecor = true; break; }
+            }
+            if (!nearDecor && shared.propBuckets && shared.propBuckets.size > 0) {
+              var nearWp = queryPropsInRect(htx - 0.8, hty - 0.8, htx + 1.8, hty + 1.8);
+              for (var wpi = 0; wpi < nearWp.length; wpi++) {
+                if (Math.hypot((htx + 0.5) - nearWp[wpi].tx, (hty + 0.5) - nearWp[wpi].ty) < 1.15) { nearDecor = true; break; }
+              }
             }
             if (nearDecor) continue;
             cands.push({ htx: htx, hty: hty, dx: dx, dy: dy, score: hash2(htx, hty, town.cell_id + 17 + pass * 31) });
@@ -5959,15 +5977,22 @@
             var visPropsGL = queryPropsInRect(gtx0 - 1.5, gty0 - 1.5, gtx1 + 1.5, gty1 + 1.5);
             for (var vpiG = 0; vpiG < visPropsGL.length; vpiG++) {
               var prpG = visPropsGL[vpiG];
+              var isTownSteleG = prpG.id && prpG.id.indexOf(':plaza:stele') >= 0;
+              var steleRecG = isTownSteleG && shared.handAtlas && shared.handAtlas.meta ? shared.handAtlas.meta.wgh_lm_founding_stele : null;
+              var steleSheetG = steleRecG ? resolveAtlasSheetImg(steleRecG) : null;
               var spPG = resolvePropSprite(prpG);
-              if (!spPG) continue;
+              if (!steleSheetG && !spPG) continue;
               var lpG = w2s(prpG.tx, prpG.ty);
-              var pSizeG = Math.max(18, (prpG.size_m / TILE_M) * s);
+              var pSizeG = Math.max(18, (prpG.size_m / TILE_M) * s * (steleSheetG ? 1.48 : 1.0));
               if (lpG[0] < -pSizeG || lpG[0] > viewW + pSizeG || lpG[1] < -pSizeG || lpG[1] > viewH + pSizeG) continue;
               var isHovPG = (hoverPropId === prpG.id);
               var isNearPG = Math.hypot(liveState.x - prpG.tx, liveState.y - prpG.ty) <= ((prpG.collide_m || 0.6) + 2.6) / TILE_M;
-              gl.addShadow('dark', lpG[0] + pSizeG * 0.08, lpG[1] + pSizeG * 0.14, pSizeG * 0.76, pSizeG * 0.50, 0.25, 0.85);
-              gl.addWorldImg(spPG, lpG[0], lpG[1], pSizeG, pSizeG, 0, 1);
+              gl.addShadow('dark', lpG[0] + pSizeG * 0.06, lpG[1] + pSizeG * 0.10, pSizeG * 0.82, pSizeG * 0.64, 0, 0.78);
+              if (steleSheetG && steleRecG) {
+                gl.addWorldAtlasSprite('wgh_lm_founding_stele', steleSheetG, steleRecG, lpG[0], lpG[1], pSizeG, pSizeG, 0, 1);
+              } else {
+                gl.addWorldImg(spPG, lpG[0], lpG[1], pSizeG, pSizeG, 0, 1);
+              }
               drawnProps.push({ prop: prpG, sx: lpG[0], sy: lpG[1], hitR: Math.max(18, pSizeG * 0.44) });
               if ((isHovPG || (isNearPG && s >= 78)) && prpG.label) {
                 pendingNameplates.push({ text: prpG.label, x: lpG[0], y: lpG[1] - pSizeG * 0.54 - 10, isLandmark: false, isActive: isHovPG });
@@ -7027,10 +7052,13 @@
             var visProps = queryPropsInRect(tx0 - 1.5, ty0 - 1.5, tx1 + 1.5, ty1 + 1.5);
             for (var vpi = 0; vpi < visProps.length; vpi++) {
               var prp = visProps[vpi];
+              var isTownStele = prp.id && prp.id.indexOf(':plaza:stele') >= 0;
+              var steleRec = isTownStele && shared.handAtlas && shared.handAtlas.meta ? shared.handAtlas.meta.wgh_lm_founding_stele : null;
+              var steleSheet = steleRec ? resolveAtlasSheetImg(steleRec) : null;
               var spP = resolvePropSprite(prp);
-              if (!spP) continue;
+              if (!steleSheet && !spP) continue;
               var lp = w2s(prp.tx, prp.ty);
-              var pSize = Math.max(18, (prp.size_m / TILE_M) * s);
+              var pSize = Math.max(18, (prp.size_m / TILE_M) * s * (steleSheet ? 1.48 : 1.0));
               if (lp[0] < -pSize || lp[0] > viewW + pSize || lp[1] < -pSize || lp[1] > viewH + pSize) continue;
               var isHov = (hoverPropId === prp.id);
               var distP = Math.hypot(liveState.x - prp.tx, liveState.y - prp.ty);
@@ -7039,13 +7067,17 @@
               ctx.save();
               ctx.fillStyle = 'rgba(20, 22, 18, 0.24)';
               ctx.beginPath();
-              ctx.ellipse(lp[0] + pSize * 0.08, lp[1] + pSize * 0.14, pSize * 0.36, pSize * 0.24, 0.25, 0, Math.PI * 2);
+              ctx.ellipse(lp[0] + pSize * 0.06, lp[1] + pSize * 0.10, pSize * 0.41, pSize * 0.32, 0, 0, Math.PI * 2);
               ctx.fill();
               if (isHov) {
                 ctx.shadowColor = 'rgba(255, 226, 152, 0.85)';
                 ctx.shadowBlur = 10;
               }
-              ctx.drawImage(spP, lp[0] - pSize * 0.5, lp[1] - pSize * 0.5, pSize, pSize);
+              if (steleSheet && steleRec) {
+                ctx.drawImage(steleSheet, steleRec.x, steleRec.y, steleRec.w, steleRec.h, lp[0] - pSize * 0.5, lp[1] - pSize * 0.5, pSize, pSize);
+              } else {
+                ctx.drawImage(spP, lp[0] - pSize * 0.5, lp[1] - pSize * 0.5, pSize, pSize);
+              }
               ctx.restore();
 
               drawnProps.push({
