@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r70';
+  var VER = '20261130r71';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1218,11 +1218,11 @@
         for (var ps = 4; ps <= 11; ps++) b.setRec(cx + pdx * ps, cy + pdy * ps, { ov: OV_PIER });
         for (var pt2 = -1; pt2 <= 1; pt2++) b.setRec(cx + pdx * 11 + pdy * pt2, cy + pdy * 11 + pdx * pt2, { ov: OV_PIER });
       } else {
-        // Inland boat-basin / creek landing (replaces bare sand circle in meadow with an authentic creek dock!)
-        var bDirX = pdx !== 0 ? pdx : flipX;
+        // Inland boat-basin / creek landing (strictly orthogonal along road axis so pier ALWAYS connects cleanly from road into water!)
+        var bDirX = pdx !== 0 ? pdx : (pdy === 0 ? flipX : 0);
         var bDirY = pdy !== 0 ? pdy : 0;
-        var pondCx = cx + bDirX * 6 + bDirY * 1;
-        var pondCy = cy + bDirY * 6 + (bDirY === 0 ? flipY : 0);
+        var pondCx = cx + bDirX * 7;
+        var pondCy = cy + bDirY * 7;
         for (var py2 = -3; py2 <= 3; py2++) {
           for (var px2 = -3; px2 <= 3; px2++) {
             if (Math.hypot(px2 / 2.8, py2 / 2.4) <= 1.0) {
@@ -1268,19 +1268,20 @@
       b.placeDecor(2.9 * flipX, -2.9, 'north_watch_tower', 1.45, 0);
       pool = ['keep_barracks', 'north_basalt_croft', 'keep_stone_hall', 'house_slate_b'];
     } else if (ruralKind === 'market') {
-      b.carvePath([[-7 * flipX, 2 * flipY], [-3 * flipX, 0], [0, 0], [4 * flipX, -1 * flipY], [7 * flipX, -3 * flipY]], OV_ROAD_STONE);
+      // Rural / forest market hamlet: warm packed-earth lanes & dirt market clearing (never urban grey stone bricks in woodland!)
+      b.carvePath([[-7 * flipX, 2 * flipY], [-3 * flipX, 0], [0, 0], [4 * flipX, -1 * flipY], [7 * flipX, -3 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, 0], [1 * flipX, 3 * flipY], [3 * flipX, 6 * flipY]], OV_ROAD_DIRT);
       b.carvePath([[0, 0], [-1 * flipX, -4 * flipY], [-3 * flipX, -6 * flipY]], OV_ROAD_DIRT);
       for (var mpy = -1; mpy <= 1; mpy++) {
-        for (var mpx = -2; mpx <= 1; mpx++) {
-          if (mpx * mpx + mpy * mpy <= 4) b.setRec(cx + mpx, cy + mpy, { g: G_COBBLE, ov: OV_ROAD_STONE });
+        for (var mpx = -1; mpx <= 1; mpx++) {
+          b.setRec(cx + mpx, cy + mpy, { g: G_GRASS, ov: OV_ROAD_DIRT });
         }
       }
       if (hasWorkshop) {
         b.placeShop('workshop', -2 * flipX, -2 * flipY, flipY > 0 ? DOOR_S : DOOR_N, BLD_ROOF_RED, tName + '百工農具集坊', 'market_hall');
       }
-      b.placeDecor(0.4 * flipX, -1.6 * flipY, 'strait_canopy_stall', 1.35, 0.05);
-      b.placeDecor(-1.4 * flipX, 1.6 * flipY, 'well_plaza_fountain', 1.10, 0);
+      b.placeDecor(2.2 * flipX, -2.0 * flipY, 'strait_canopy_stall', 1.35, 0.05);
+      b.placeDecor(-2.2 * flipX, 2.0 * flipY, 'well_plaza_fountain', 1.10, 0);
       pool = ['farm_thatch_a', 'farm_thatch_b', 'wgh_villa_warm', 'house_terra_a', 'house_wood_a'];
     } else {
       b.carvePath([[-6 * flipX, 1 * flipY], [-2 * flipX, 0], [1 * flipX, -1 * flipY], [6 * flipX, -2 * flipY]], OV_ROAD_DIRT);

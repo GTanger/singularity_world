@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261130r70';
+    var ver = window.__OI_ASSET_VER || '20261130r71';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -259,8 +259,20 @@
         if (data && typeof data === 'object' && data.status == null) {
           data.status = r.status;
         }
+        if (r.status === 401 && appState.authed && url !== '/api/rim/me' && url !== '/api/rim/auth' && url !== '/api/rim/logout') {
+          appState.authed = false;
+          appState.hiddenSince = null;
+          closeSheet();
+          showAuthScreen('通行憑證已逾時，請重新登入。');
+        }
         return data;
       }).catch(function () {
+        if (r.status === 401 && appState.authed && url !== '/api/rim/me' && url !== '/api/rim/auth' && url !== '/api/rim/logout') {
+          appState.authed = false;
+          appState.hiddenSince = null;
+          closeSheet();
+          showAuthScreen('通行憑證已逾時，請重新登入。');
+        }
         return { ok: false, status: r.status, msg: '海風吹散了回音，請再試一次。' };
       });
     }).catch(function () {
