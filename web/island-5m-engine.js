@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r59';
+  var VER = '20261130r60';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -668,14 +668,14 @@
       }
     });
     var decorProps = [
-      { key: 'well_plaza_fountain', tx: cx - 1.1, ty: cy - 1.1, sizeTiles: 1.15, rot: 0 },
-      { key: 'wgh_lm_founding_stele', tx: cx + 1.25, ty: cy - 1.10, sizeTiles: 1.02, rot: 0 },
-      { key: 'wgh_lm_clocktower', tx: cx - 1.85, ty: cy - 1.15, sizeTiles: 1.38, rot: 0 },
-      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.15, rot: 0 },
-      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.15, rot: 0 },
-      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 2.85, rot: -Math.PI * 0.5 },
-      { key: 'wgh_lm_watergate_wheel', tx: cx - 13.4, ty: cy + 6.0, sizeTiles: 2.55, rot: 0 },
-      { key: 'wgh_lm_harbor_warehouse', tx: cx + 11.2, ty: cy - 3.6, sizeTiles: 1.95, rot: 0 },
+      { key: 'well_plaza_fountain', tx: cx - 0.72, ty: cy - 0.95, sizeTiles: 0.88, rot: 0 },
+      { key: 'wgh_lm_founding_stele', tx: cx + 1.15, ty: cy - 0.95, sizeTiles: 0.78, rot: 0 },
+      { key: 'wgh_lm_clocktower', tx: cx - 2.25, ty: cy - 1.35, sizeTiles: 1.18, rot: 0 },
+      { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.55, rot: 0 },
+      { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.60, rot: 0 },
+      { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.35, rot: -Math.PI * 0.5 },
+      { key: 'wgh_lm_watergate_wheel', tx: cx - 13.5, ty: cy + 5.90, sizeTiles: 2.85, rot: 0 },
+      { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.25, ty: cy - 3.6, sizeTiles: 1.85, rot: 0 },
       { key: 'harbor_crane_crates', tx: cx + 13.8, ty: cy - 0.8, sizeTiles: 1.35, rot: 0.08 },
       { key: 'harbor_crane_crates', tx: cx + 15.2, ty: cy + 9.2, sizeTiles: 1.30, rot: -0.10 },
       { key: 'boat_drydock', tx: cx + 12.6, ty: cy + 12.2, sizeTiles: 1.35, rot: 0.14 },
