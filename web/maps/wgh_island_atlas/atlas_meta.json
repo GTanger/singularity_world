@@ -1681,9 +1681,9 @@
   },
   "wgh_lm_bal_forge": {
     "sheet": "pack_wgh_landmarks",
-    "x": 35,
+    "x": 23,
     "y": 12,
-    "w": 313,
+    "w": 338,
     "h": 360
   },
   "wgh_lm_herb_hall": {
@@ -1696,16 +1696,16 @@
   "wgh_lm_rusty_anchor": {
     "sheet": "pack_wgh_landmarks",
     "x": 780,
-    "y": 35,
+    "y": 18,
     "w": 360,
-    "h": 313
+    "h": 348
   },
   "wgh_lm_gale_carriage": {
     "sheet": "pack_wgh_landmarks",
     "x": 1164,
-    "y": 48,
+    "y": 53,
     "w": 360,
-    "h": 288
+    "h": 277
   },
   "wgh_lm_market_hall": {
     "sheet": "pack_wgh_landmarks",
@@ -1723,10 +1723,10 @@
   },
   "wgh_lm_tally_house": {
     "sheet": "pack_wgh_landmarks",
-    "x": 782,
-    "y": 401,
-    "w": 355,
-    "h": 349
+    "x": 780,
+    "y": 397,
+    "w": 360,
+    "h": 358
   },
   "wgh_lm_founding_stele": {
     "sheet": "pack_wgh_landmarks",
@@ -1737,10 +1737,10 @@
   },
   "wgh_lm_citadel_keep": {
     "sheet": "pack_wgh_landmarks",
-    "x": 12,
+    "x": 13,
     "y": 780,
-    "w": 360,
-    "h": 359
+    "w": 358,
+    "h": 360
   },
   "wgh_lm_north_gate": {
     "sheet": "pack_wgh_landmarks",
