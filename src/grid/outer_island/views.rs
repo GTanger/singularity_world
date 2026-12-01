@@ -496,6 +496,69 @@ pub fn build_view_json(
             Vec::new()
         };
 
+    // 同城鎮戶外真實活人清單（僅限戶外街道／廣場／碼頭／城門之真實存活個體，100% 綁定真實 actor_id，零假人、零室內透視）
+    let town_outdoor_npcs: Vec<Value> = if !node.indoor && !node.dungeon
+        && let Some(tslug) = super::movement::settlement_slug_for_node(doc, node)
+    {
+        let prefix = format!("oi:{tslug}:");
+        let mut out: Vec<Value> = Vec::new();
+        for (nid, occ_set) in delta.node_occupants.range(prefix.clone()..) {
+            if !nid.starts_with(&prefix) {
+                break;
+            }
+            if nid == &node.id {
+                continue;
+            }
+            let Some(nd) = doc.nodes.get(nid) else {
+                continue;
+            };
+            if nd.indoor || nd.dungeon {
+                continue;
+            }
+            for aid in occ_set {
+                if aid == &viewer.actor_id {
+                    continue;
+                }
+                let Some(a) = delta.actors.get(aid) else {
+                    continue;
+                };
+                if !a.alive || !a.setup_done || a.active_transit.is_some() {
+                    continue;
+                }
+                let known = viewer.is_acquainted_with(aid);
+                let shown_name = if a.controller_id.is_some() {
+                    if known {
+                        a.display_name.clone()
+                    } else {
+                        "外來旅人".to_string()
+                    }
+                } else if known {
+                    a.display_name.clone()
+                } else {
+                    format!("陌生的{}", a.role)
+                };
+                out.push(json!({
+                    "id": a.actor_id,
+                    "name": shown_name,
+                    "race": a.race,
+                    "role": a.role,
+                    "node_id": nid,
+                    "is_player": a.controller_id.is_some(),
+                    "moving": !a.route_plan.is_empty() || !a.walk_waypoints.is_empty(),
+                }));
+                if out.len() >= 96 {
+                    break;
+                }
+            }
+            if out.len() >= 96 {
+                break;
+            }
+        }
+        out
+    } else {
+        Vec::new()
+    };
+
     json!({
         "ok": true,
         "setup_done": viewer.setup_done,
@@ -531,6 +594,7 @@ pub fn build_view_json(
             "desc": live_desc,
             "happenings": super::living_presence::build_live_scene_happenings(doc, delta, viewer, node, clock),
             "npcs": visible_npcs,
+            "town_outdoor_npcs": town_outdoor_npcs,
             "crowd_overflow": crowd_overflow,
             "objects": scene_objects,
             "exits": exits_out,

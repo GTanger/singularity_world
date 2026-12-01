@@ -77,7 +77,7 @@ pub fn new_uninitialized_actor(
         known_state_cells,
         recent_breaths: VecDeque::new(),
         drift: CharacterDriftState::default(),
-        mind,
+        mind: mind.into(),
         dirty: true,
         flushed_rev: 0,
         flushed_copper: i64::MIN,

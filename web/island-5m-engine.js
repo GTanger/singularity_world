@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r77';
+  var VER = '20261130r78';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -155,6 +155,8 @@
     sceneExits: [],    // [{ tx, ty, label, dir, to, radius, isFar, distM }]
     scenePeople: [],   // [{ id, name, glyph, x, y, angle, walkPhase, alpha, presenceAlpha, leaving, goalX, goalY, pauseUntil, speed, isPlayerPeer }]
     npcMap: new Map(), // stable id -> live animated NPC state (ZERO teleport on 2s polls!)
+    townCrowdMap: new Map(), // stable actor_id -> live real outdoor residents across the whole town/island (ZERO fake crowd!)
+    townCrowd: [],
     wildTiles: new Map(), // "tx,ty" -> { g, ov } for wilderness trails/trees around rural nodes
     peopleSig: '',
     autoMoveCooldownUntil: 0,
@@ -540,6 +542,12 @@
     var decorProps = [
       { key: 'well_plaza_fountain', tx: cx - 0.72, ty: cy - 0.95, sizeTiles: 0.88, rot: 0, padX: 0.55, padY: 0.55 },
       { key: 'wgh_lm_clocktower', tx: cx - 2.25, ty: cy - 1.35, sizeTiles: 1.18, rot: 0, padX: 0.75, padY: 0.75 },
+      // Bustling White Gull Harbor central market plaza canopies & merchant cargo stacks (keeps dx=0 & dy=0 avenues wide open!)
+      { key: 'strait_canopy_stall', tx: cx + 2.25, ty: cy - 2.15, sizeTiles: 1.32, rot: 0.04, padX: 0.80, padY: 0.75 },
+      { key: 'strait_canopy_stall', tx: cx + 2.35, ty: cy + 2.15, sizeTiles: 1.32, rot: -0.04, padX: 0.80, padY: 0.75 },
+      { key: 'strait_canopy_stall', tx: cx - 2.35, ty: cy + 2.15, sizeTiles: 1.28, rot: 0.05, padX: 0.80, padY: 0.75 },
+      { key: 'barrels_crates', tx: cx + 3.65, ty: cy - 1.85, sizeTiles: 0.92, rot: 0.12, padX: 0.52, padY: 0.52 },
+      { key: 'barrels_crates', tx: cx - 3.65, ty: cy + 2.10, sizeTiles: 0.92, rot: -0.10, padX: 0.52, padY: 0.52 },
       { key: 'wgh_lm_north_gate', tx: cx + 0.5, ty: cy - 14.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.25, noOvalShadow: true },
       { key: 'wgh_lm_south_gate', tx: cx + 0.5, ty: cy + 16.5, sizeTiles: 3.45, rot: 0, padX: 1.95, padY: 1.95, noOvalShadow: true },
       { key: 'wgh_lm_west_gate', tx: cx - 13.5, ty: cy + 0.5, sizeTiles: 3.30, rot: -Math.PI * 0.5, padX: 1.45, padY: 1.95, noOvalShadow: true },
@@ -548,14 +556,18 @@
       { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.60, ty: cy - 11.4, sizeTiles: 2.25, rot: 0, padX: 1.30, padY: 0.90 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 8.4, sizeTiles: 1.28, rot: -0.55, padX: 0.85, padY: 0.85 },
       { key: 'barrels_crates', tx: cx + 12.10, ty: cy - 7.8, sizeTiles: 0.95, rot: 0.14, padX: 0.55, padY: 0.55 },
+      { key: 'strait_canopy_stall', tx: cx + 11.75, ty: cy - 5.6, sizeTiles: 1.28, rot: -0.03, padX: 0.80, padY: 0.75 },
       { key: 'wgh_lm_lighthouse', tx: cx + 14.50, ty: cy + 0.50, sizeTiles: 1.88, rot: 0, doorTx: cx + 14, doorTy: cy },
       { key: 'wgh_lm_south_beacon', tx: cx + 14.50, ty: cy + 10.50, sizeTiles: 1.66, rot: 0, doorTx: cx + 14, doorTy: cy + 10 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 2.05, sizeTiles: 1.28, rot: 0.72, padX: 0.85, padY: 0.85 },
+      { key: 'barrels_crates', tx: cx + 11.75, ty: cy - 1.5, sizeTiles: 0.92, rot: 0.08, padX: 0.52, padY: 0.52 },
       { key: 'strait_canopy_stall', tx: cx + 12.50, ty: cy + 2.4, sizeTiles: 1.36, rot: 0.03, padX: 0.85, padY: 0.80 },
       { key: 'barrels_crates', tx: cx + 13.55, ty: cy + 3.7, sizeTiles: 0.95, rot: -0.12, padX: 0.55, padY: 0.55 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.05, sizeTiles: 1.28, rot: 0.78, padX: 0.85, padY: 0.85 },
+      { key: 'barrels_crates', tx: cx + 11.75, ty: cy + 7.9, sizeTiles: 0.92, rot: -0.14, padX: 0.52, padY: 0.52 },
       { key: 'boat_drydock', tx: cx + 12.80, ty: cy + 12.4, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
-      { key: 'fish_rack_yard', tx: cx + 12.60, ty: cy + 14.3, sizeTiles: 1.25, rot: -0.06, padX: 0.80, padY: 0.75 },
+      { key: 'strait_canopy_stall', tx: cx + 11.65, ty: cy + 13.8, sizeTiles: 1.24, rot: 0.05, padX: 0.78, padY: 0.72 },
+      { key: 'fish_rack_yard', tx: cx + 13.10, ty: cy + 14.6, sizeTiles: 1.22, rot: -0.06, padX: 0.78, padY: 0.72 },
     ];
 
     // 8. Place standalone 1-tile residential houses cleanly along all streets (strict 1-to-1 count = town.roof_count, ZERO unenterable background houses, ZERO buried houses under landmarks!)
@@ -5502,6 +5514,91 @@
       }
     });
     liveState.scenePeople = Array.from(liveState.npcMap.values());
+    if (Array.isArray(sc.town_outdoor_npcs)) {
+      setTownOutdoorNpcs(sc.town_outdoor_npcs);
+    }
+  }
+
+  function pickResidentTunicColor(role, race, seed) {
+    var r = String(role || '');
+    if (/[船漁網水手鹽帆]/.test(r)) return '#2c5b82';
+    if (/[苦力鍛鐵匠煤木]/.test(r)) return '#8a4c28';
+    if (/[商記籌攤販掌櫃]/.test(r)) return '#9c6c22';
+    if (/[藥草林獵]/.test(r) || String(race || '') === '精靈') return '#3b6d49';
+    var pal = ['#2a4a6b', '#6d4b3c', '#3c5d63', '#7a5230', '#485a73'];
+    return pal[seed % pal.length];
+  }
+
+  function setTownOutdoorNpcs(rawList) {
+    if (!shared.ready || !Array.isArray(rawList)) return;
+    var nowT = performance.now();
+    var seen = new Set();
+    for (var i = 0; i < rawList.length; i++) {
+      var p = rawList[i];
+      if (!p || !p.id || !p.node_id) continue;
+      var pid = String(p.id);
+      if (liveState.npcMap.has(pid)) continue;
+      var anc = resolveNodeAnchor(p.node_id, null);
+      if (!anc) continue;
+      seen.add(pid);
+      var pname = String(p.name || p.role || '旅').trim();
+      var gSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
+      var glyph = gSrc.charAt(0) || '人';
+      var idSeed = 0;
+      for (var ci = 0; ci < pid.length; ci++) idSeed = ((idSeed * 31) + pid.charCodeAt(ci)) | 0;
+      idSeed = Math.abs(idSeed);
+      var col = pickResidentTunicColor(p.role, p.race, idSeed);
+
+      var ex = liveState.townCrowdMap.get(pid);
+      if (ex) {
+        ex.name = pname;
+        ex.glyph = glyph;
+        ex.color = col;
+        if (ex.nodeId !== p.node_id) {
+          ex.nodeId = p.node_id;
+          ex.anchorX = anc[0];
+          ex.anchorY = anc[1];
+          // Walk smoothly toward new street/plaza/dock if within town, else re-anchor cleanly
+          if (Math.hypot(ex.x - anc[0], ex.y - anc[1]) > 22) {
+            var sp0 = findNearestWalkable(anc[0] + (hash2(idSeed, 11, 613) - 0.5) * 3.0, anc[1] + (hash2(17, idSeed, 617) - 0.5) * 3.0);
+            ex.x = sp0[0]; ex.y = sp0[1];
+          }
+          var gp0 = findNearestWalkable(anc[0] + (hash2(idSeed, 23, 619) - 0.5) * 3.6, anc[1] + (hash2(29, idSeed, 631) - 0.5) * 3.6);
+          ex.goalX = gp0[0]; ex.goalY = gp0[1];
+          ex.pauseUntil = nowT;
+        }
+        continue;
+      }
+      var ang0 = hash2(idSeed, Math.floor(anc[0]), 641) * Math.PI * 2;
+      var rad0 = 0.6 + hash2(Math.floor(anc[1]), idSeed, 643) * 3.0;
+      var sp = findNearestWalkable(anc[0] + Math.cos(ang0) * rad0, anc[1] + Math.sin(ang0) * rad0);
+      var ang1 = hash2(idSeed + 7, Math.floor(anc[0]), 647) * Math.PI * 2;
+      var rad1 = 0.8 + hash2(Math.floor(anc[1]), idSeed + 13, 653) * 3.6;
+      var gp = findNearestWalkable(anc[0] + Math.cos(ang1) * rad1, anc[1] + Math.sin(ang1) * rad1);
+      liveState.townCrowdMap.set(pid, {
+        id: pid,
+        nodeId: p.node_id,
+        name: pname,
+        glyph: glyph,
+        color: col,
+        x: sp[0],
+        y: sp[1],
+        goalX: gp[0],
+        goalY: gp[1],
+        anchorX: anc[0],
+        anchorY: anc[1],
+        angle: Math.atan2(gp[1] - sp[1], gp[0] - sp[0]),
+        walkPhase: (idSeed % 12) * 0.55,
+        speed: 0.85 + (idSeed % 5) * 0.12,
+        pauseUntil: nowT + (idSeed % 6) * 550,
+        seed: idSeed,
+      });
+    }
+    var stale = [];
+    liveState.townCrowdMap.forEach(function (_v, k) { if (!seen.has(k)) stale.push(k); });
+    for (var si = 0; si < stale.length; si++) liveState.townCrowdMap.delete(stale[si]);
+    liveState.townCrowd = Array.from(liveState.townCrowdMap.values());
+    return liveState.townCrowd.length;
   }
 
   // Smooth per-frame NPC street walking + proximity sight-radius fade-in / fade-out!
@@ -5509,6 +5606,37 @@
   var NPC_SIGHT_OUTER_TILES = 11.2; // 32.5m..56m: smooth fade-out into fog/distance
 
   function stepScenePeople(dt, now) {
+    if (liveState.townCrowd && liveState.townCrowd.length > 0) {
+      for (var ci = 0; ci < liveState.townCrowd.length; ci++) {
+        var tc = liveState.townCrowd[ci];
+        if (now < (tc.pauseUntil || 0)) continue;
+        var tdx = tc.goalX - tc.x, tdy = tc.goalY - tc.y;
+        var tdist = Math.hypot(tdx, tdy);
+        if (tdist <= 0.18) {
+          tc.pauseUntil = now + 2200 + ((tc.seed * 67 + Math.floor(now * 0.01)) % 3600);
+          var nA = hash2(Math.floor(tc.x * 10) + tc.seed, Math.floor(tc.y * 10) + Math.floor(now * 0.001), 659) * Math.PI * 2;
+          var nR = 0.9 + hash2(tc.seed, Math.floor(now * 0.0005), 661) * 3.4;
+          var ns = findNearestWalkable(tc.anchorX + Math.cos(nA) * nR, tc.anchorY + Math.sin(nA) * nR);
+          tc.goalX = ns[0]; tc.goalY = ns[1];
+        } else {
+          var tspd = tc.speed / TILE_M;
+          var tstep = Math.min(tdist, tspd * dt);
+          var tux = tdx / tdist, tuy = tdy / tdist;
+          var tnx = tc.x + tux * tstep, tny = tc.y + tuy * tstep;
+          var tmoved = false;
+          if (canStandAt(tnx, tc.y)) { tc.x = tnx; tmoved = true; }
+          if (canStandAt(tc.x, tny)) { tc.y = tny; tmoved = true; }
+          if (tmoved) {
+            tc.angle = Math.atan2(tuy, tux);
+            tc.walkPhase = (tc.walkPhase || 0) + dt * 5.8;
+          } else {
+            tc.pauseUntil = now + 1400;
+            var talt = findNearestWalkable(tc.anchorX + (hash2(tc.seed, now | 0, 673) - 0.5) * 4.2, tc.anchorY + (hash2(now | 0, tc.seed, 677) - 0.5) * 4.2);
+            tc.goalX = talt[0]; tc.goalY = talt[1];
+          }
+        }
+      }
+    }
     if (!liveState.npcMap || liveState.npcMap.size === 0) return;
     var toDelete = null;
     liveState.npcMap.forEach(function (npc, pid) {
@@ -6155,29 +6283,29 @@
     var ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     if (ro) ro.observe(root);
 
-    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase, alpha) {
+    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase, alpha, fillHex) {
       var effAlpha = (alpha === undefined || alpha === null) ? 1 : Math.max(0, Math.min(1, alpha));
       if (effAlpha <= 0.015) return;
       var rPx = (PERSON_DIAM_M * 0.5 / TILE_M) * s;
       ctx.save();
       if (effAlpha < 0.995) ctx.globalAlpha *= effAlpha;
       if (s >= MICRO_THRESHOLD_PX) {
-        var r = Math.max(4, rPx);
-        var bob = Math.sin(walkPhase || 0) * Math.min(1.8, r * 0.08);
-        ctx.fillStyle = 'rgba(18, 14, 10, 0.34)';
+        var r = Math.max(5.5, rPx);
+        var bob = Math.sin(walkPhase || 0) * Math.min(1.8, r * 0.10);
+        ctx.fillStyle = 'rgba(18, 14, 10, 0.38)';
         ctx.beginPath();
-        ctx.ellipse(sx + r * 0.16, sy + r * 0.22, r * 1.02, r * 0.88, 0, 0, Math.PI * 2);
+        ctx.ellipse(sx + r * 0.16, sy + r * 0.24, r * 1.06, r * 0.88, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = isPlayer ? '#b53f24' : '#2a4a6b';
+        ctx.fillStyle = isPlayer ? '#b53f24' : (fillHex || '#2a4a6b');
         ctx.strokeStyle = '#fbf4e6';
-        ctx.lineWidth = Math.max(1.5, r * 0.14);
+        ctx.lineWidth = Math.max(1.5, r * 0.16);
         ctx.beginPath();
         ctx.arc(sx, sy + bob, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        if (r >= 7) {
+        if (r >= 6.8) {
           ctx.fillStyle = '#fff9ee';
           ctx.font = '700 ' + Math.round(r * 1.12) + 'px "Noto Sans TC", serif';
           ctx.textAlign = 'center';
@@ -6199,6 +6327,21 @@
         ctx.beginPath(); ctx.arc(sx, sy, 10.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         ctx.fillStyle = '#8b2020';
         ctx.beginPath(); ctx.arc(sx, sy, 4.4, 0, Math.PI * 2); ctx.fill();
+      } else if (s >= 14) {
+        // Town-overview real living pedestrian marker (warm tunic + crisp light rim + soft ground shadow)
+        var mr = Math.max(3.4, Math.min(5.8, s * 0.17));
+        var mbob = Math.sin(walkPhase || 0) * 0.7;
+        ctx.fillStyle = 'rgba(18, 14, 10, 0.30)';
+        ctx.beginPath();
+        ctx.ellipse(sx + 1.0, sy + 1.4, mr * 1.05, mr * 0.85, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = fillHex || '#2a4a6b';
+        ctx.strokeStyle = '#fbf4e6';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(sx, sy + mbob, mr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
       ctx.restore();
     }
@@ -6605,7 +6748,15 @@
           var np2 = pendingNameplates[npi2];
           drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive, np2.align, np2.clampX);
         }
-        if (isMicro && !isAtlas) {
+        if (s >= 14 && liveState.townCrowd && liveState.townCrowd.length > 0) {
+          for (var tci = 0; tci < liveState.townCrowd.length; tci++) {
+            var tc = liveState.townCrowd[tci];
+            var tcp = w2s(tc.x, tc.y);
+            if (tcp[0] < -20 || tcp[0] > viewW + 20 || tcp[1] < -20 || tcp[1] > viewH + 20) continue;
+            drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.walkPhase || 0, 0.94, tc.color);
+          }
+        }
+        if (s >= 14 && !isAtlas) {
           liveState.scenePeople.forEach(function (npc) {
             if (npc.alpha <= 0.015) return;
             var np = w2s(npc.x, npc.y);
@@ -7985,6 +8136,16 @@
         drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
       }
 
+      // Live real outdoor residents across town streets/plazas/docks (full opacity at s>=14 on both game & /world_atlas views!)
+      if (s >= 14 && liveState.townCrowd && liveState.townCrowd.length > 0) {
+        for (var tci2 = 0; tci2 < liveState.townCrowd.length; tci2++) {
+          var tc2 = liveState.townCrowd[tci2];
+          var tcp2 = w2s(tc2.x, tc2.y);
+          if (tcp2[0] < -20 || tcp2[0] > viewW + 20 || tcp2[1] < -20 || tcp2[1] > viewH + 20) continue;
+          drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.walkPhase || 0, 0.96, tc2.color);
+        }
+      }
+
       var ridingVehicleNow = !!(liveState.transit && liveState.transit.vehicle_id && shared.liveVehicles.has(liveState.transit.vehicle_id));
       if (!isAtlas && !ridingVehicleNow) {
         if (!isMicro) {
@@ -8126,7 +8287,7 @@
       lastT = now;
 
       if (shared.ready && !frozen && viewW > 10 && viewH > 10) {
-        if (!isAtlas && isInputOwner()) {
+        if (isInputOwner()) {
           stepScenePeople(dt, now);
         }
         if (isInputOwner()) {
@@ -8503,6 +8664,7 @@
     mount: mount,
     ensureLoaded: ensureLoaded,
     syncFromServerView: syncFromServerView,
+    setTownOutdoorNpcs: setTownOutdoorNpcs,
     setTreadTraces: setTreadTraces,
     setLiveVehicles: setLiveVehicles,
     setSpecialSites: function (list) {

@@ -683,7 +683,7 @@ pub fn apply_rural_v5_pg_upgrade(
             bound_weapon: default_tool_for_role(&seed.role, &seed.name),
             languages: seed.languages.clone(),
             known_state_cells: known_state,
-            mind,
+            mind: mind.into(),
             dirty: true,
             flushed_rev: 0,
             flushed_copper: i64::MIN,

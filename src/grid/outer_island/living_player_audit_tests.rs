@@ -289,7 +289,7 @@ fn r1_blind_audit_regressions_privacy_offline_guard_and_expedition_bfs() {
             .any(|s| s == "初用名甲")
     );
     assert!(restored.mind.ltm.mastery.witnessed_boss_slayer);
-    assert_eq!(restored.mind.stm.pending_spar_from.unwrap().0, "pl:p_pre");
+    assert_eq!(restored.mind.stm.pending_spar_from.as_ref().unwrap().0, "pl:p_pre");
     assert_eq!(delta.conservation_diff(&doc), 0);
 }
 

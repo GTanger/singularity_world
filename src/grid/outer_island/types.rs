@@ -330,6 +330,51 @@ pub struct PickupRecord {
     pub declared_to_guard: bool,
 }
 
+/// 透明 Copy-on-Write 心智封裝：讓 `UnifiedMindBody` 在每 2.5 秒移動座標、記帳或唯讀檢索時，
+/// 209 KB 的 `CognitiveMind`（長期情節記憶＋社交網＋已知節點）保持零深拷貝；唯有真正寫入心智欄位時才 `Arc::make_mut`。
+#[derive(Debug, Clone, Default)]
+pub struct CowMind(pub std::sync::Arc<CognitiveMind>);
+
+impl From<CognitiveMind> for CowMind {
+    #[inline]
+    fn from(m: CognitiveMind) -> Self {
+        Self(std::sync::Arc::new(m))
+    }
+}
+
+impl std::ops::Deref for CowMind {
+    type Target = CognitiveMind;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for CowMind {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl serde::Serialize for CowMind {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.0.as_ref().serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CowMind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        CognitiveMind::deserialize(deserializer).map(|m| Self(std::sync::Arc::new(m)))
+    }
+}
+
 /// 全世界唯一人物身心與記憶實體（`玩家 ≡ NPC` 100% 同構，僅以 `controller_id` 區分控制插頭！）
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -412,7 +457,7 @@ pub struct UnifiedMindBody {
     pub last_talk_unix_ms: u64,
     pub last_active_unix: i64,
     pub drift: CharacterDriftState,
-    pub mind: CognitiveMind,
+    pub mind: CowMind,
     pub dirty: bool,
     #[serde(skip)]
     pub flushed_rev: u64,
@@ -493,7 +538,7 @@ impl Default for UnifiedMindBody {
             last_talk_unix_ms: 0,
             last_active_unix: 0,
             drift: CharacterDriftState::default(),
-            mind: CognitiveMind::default(),
+            mind: CowMind::default(),
             dirty: true,
             flushed_rev: 0,
             flushed_copper: i64::MIN,

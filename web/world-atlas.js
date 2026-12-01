@@ -1029,6 +1029,24 @@
         ensureAtlas5mMounted();
         resetCameraForScale(state.scale);
       }
+      // Feed ONLY real outdoor living residents to the 5m engine (uses authoritative current_indoor flag — ZERO fake crowds & ZERO indoor sleepers shown outside!)
+      if (window.Island5mEngine && window.Island5mEngine.setTownOutdoorNpcs && Array.isArray(snap.residents)) {
+        var outdoorList = [];
+        snap.residents.forEach(function (r) {
+          var nid = r && r.current_node_id;
+          if (!nid || r.current_indoor) return;
+          outdoorList.push({
+            id: r.actor_id,
+            name: r.display_name || r.name || r.role || '旅',
+            race: r.race || '',
+            role: r.role || '',
+            node_id: nid,
+          });
+        });
+        window.Island5mEngine.ensureLoaded().then(function () {
+          window.Island5mEngine.setTownOutdoorNpcs(outdoorList);
+        });
+      }
       renderHeader();
       renderResidentsTab();
       renderPulseTab();

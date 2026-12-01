@@ -525,18 +525,88 @@ pub fn evaluate_personalized_desire(
         ));
     }
 
-    // 3. 往酒館或本村集場買熱食 (`buy_meal`)：酒館確有存糧且目標節點在 `known_nodes` 內
+    // 場所實體容量上限（防止百人無上限擠爆單間木桶酒館，超額後自然分流至廣場、酒館街與南北碼頭）
+    const TAVERN_SOFT_CAPACITY: usize = 26;
+    let tavern_occ = tav_opt
+        .and_then(|tn| delta.node_occupants.get(tn))
+        .map_or(0usize, |set| set.len());
+    let home_town_slug = super::world_weave_bio::settlement_slug_of(&a.household_id);
+    let town_prefix = format!("oi:{home_town_slug}:");
+    let plaza_opt = {
+        let cand = format!("{town_prefix}plaza");
+        doc.nodes.contains_key(&cand).then_some(cand)
+    };
+    let dock_opt = {
+        let cand = format!("{town_prefix}dock");
+        doc.nodes.contains_key(&cand).then_some(cand)
+    };
+    let south_dock_opt = {
+        let cand = format!("{town_prefix}south_dock");
+        doc.nodes.contains_key(&cand).then_some(cand)
+    };
+    let tavern_st_opt = {
+        let cand = format!("{town_prefix}tavern_st");
+        doc.nodes.contains_key(&cand).then_some(cand)
+    };
+    let smithy_st_opt = {
+        let cand = format!("{town_prefix}smithy_st");
+        doc.nodes.contains_key(&cand).then_some(cand)
+    };
+    let already_in_tavern = tav_opt.is_some_and(|tn| a.node_id == tn);
+    // 確定性分批名額（防 200 人同鐘點同時看到空酒館湧爆）：每鐘點僅 ~1/8 人潮可新入酒館室內，且總量硬鎖 <= 26 人
+    let tavern_batch_pass = (a.soul_seed.wrapping_add(abs_bell.unsigned_abs())) % 8 == 0;
+    let tavern_is_crowded =
+        (tavern_occ >= TAVERN_SOFT_CAPACITY || !tavern_batch_pass) && !already_in_tavern;
+
+    // 2b. 若單間酒館已超載（> 26 人），已在室內的非掌櫃多餘客人自然挪步至戶外廣場／商街／港坪透氣
+    if already_in_tavern
+        && tavern_occ > TAVERN_SOFT_CAPACITY
+        && a.role != "酒館掌櫃"
+        && (a.soul_seed.wrapping_add(abs_bell.unsigned_abs())) % 6 != 0
+    {
+        let spill_dst_opt: Option<&str> = match a.soul_seed % 4 {
+            0 => plaza_opt.as_deref(),
+            1 => dock_opt.as_deref().or(plaza_opt.as_deref()),
+            2 => south_dock_opt
+                .as_deref()
+                .or(tavern_st_opt.as_deref())
+                .or(plaza_opt.as_deref()),
+            _ => tavern_st_opt
+                .as_deref()
+                .or(smithy_st_opt.as_deref())
+                .or(plaza_opt.as_deref()),
+        };
+        if let Some(spill_dst) = spill_dst_opt
+            && a.mind.ltm.known_nodes.contains(spill_dst)
+        {
+            candidates.push((
+                135 + jitter(16),
+                DesireDecision {
+                    kind: "harbor_market_stroll",
+                    target_node: spill_dst.to_string(),
+                    focus_actor: None,
+                    reason_zh: "見酒館裡人聲鼎沸座無虛席，端著麥餅移步到廣場市集與港坪透氣閑聊"
+                        .to_string(),
+                },
+            ));
+        }
+    }
+
+    // 3. 往酒館或本村集場買熱食 (`buy_meal`)：酒館確有存糧且目標節點在 `known_nodes` 內；滿座／非本批改赴廣場食攤
     let rural_yard_opt = if a.household_id.starts_with("hh:burg_") {
-        let cand = format!(
-            "oi:{}:yard",
-            super::world_weave_bio::settlement_slug_of(&a.household_id)
-        );
+        let cand = format!("{town_prefix}yard");
         doc.nodes.contains_key(&cand).then_some(cand)
     } else {
         None
     };
     if let Some(tn) = tav_opt {
-        let meal_dst = rural_yard_opt.as_deref().unwrap_or(tn);
+        let meal_dst = if let Some(ref ry) = rural_yard_opt {
+            ry.as_str()
+        } else if tavern_is_crowded {
+            plaza_opt.as_deref().unwrap_or(tn)
+        } else {
+            tn
+        };
         if tavern_stock >= 1
             && a.mind.ltm.known_nodes.contains(meal_dst)
             && hunger >= 54
@@ -546,26 +616,37 @@ pub fn evaluate_personalized_desire(
             candidates.push((
                 sc,
                 DesireDecision {
-                    kind: "buy_meal",
+                    kind: if meal_dst == tn { "buy_meal" } else { "harbor_market_stroll" },
                     target_node: meal_dst.to_string(),
                     focus_actor: None,
-                    reason_zh: "腹中飢餓往市集買份熱食果腹".to_string(),
+                    reason_zh: if meal_dst == tn {
+                        "腹中飢餓往酒館買份熱食果腹".to_string()
+                    } else {
+                        "腹中飢餓往廣場市集露天食攤買份熱餅與鹹魚湯".to_string()
+                    },
                 },
             ));
         }
     }
 
-    // 4. 添購家常存糧 (`restock_larder`，家裡斷糧且無未清舊欠時亦得赴鋪賒購應急)
+    // 4. 添購家常存糧 (`restock_larder`)：須確有存糧避免空衝；酒館滿座時改往市集廣場露天糧攤分流
     if let Some(tn) = tav_opt {
-        let restock_dst = rural_yard_opt.as_deref().unwrap_or(tn);
-        if a.mind.ltm.known_nodes.contains(restock_dst)
+        let restock_dst = if let Some(ref ry) = rural_yard_opt {
+            ry.as_str()
+        } else if tavern_is_crowded {
+            plaza_opt.as_deref().unwrap_or(tn)
+        } else {
+            tn
+        };
+        if tavern_stock >= 1
+            && a.mind.ltm.known_nodes.contains(restock_dst)
             && larder_count < 3
             && (a.copper >= 2 || (larder_count == 0 && owed_creditor.is_none()))
         {
-            let sc = 58
-                + (3 - larder_count as i32) * 12
+            let sc = 56
+                + (3 - larder_count as i32) * 10
                 + if top_val == ValueAxis::SurvivalSafety || top_val == ValueAxis::KinshipLoyalty {
-                    10
+                    8
                 } else {
                     0
                 }
@@ -573,10 +654,82 @@ pub fn evaluate_personalized_desire(
             candidates.push((
                 sc,
                 DesireDecision {
-                    kind: "restock_larder",
+                    kind: if restock_dst == tn { "restock_larder" } else { "harbor_market_stroll" },
                     target_node: restock_dst.to_string(),
                     focus_actor: None,
-                    reason_zh: "見家裡米缸漸淺，赴集場酒館添置口糧".to_string(),
+                    reason_zh: if restock_dst == tn {
+                        "見家裡米缸漸淺，赴集場酒館添置口糧".to_string()
+                    } else {
+                        "酒館滿座，轉往市集廣場露天糧攤採買家常口糧".to_string()
+                    },
+                },
+            ));
+        }
+    }
+
+    // 4b. 白晝與黃昏商港職業與市集人流錨點（bell 3..=8：讓港口碼頭與市集廣場真正活絡，不再全鎖在支巷或酒館）
+    if (3..=8).contains(&bell_index)
+        && a.role != "酒館掌櫃"
+        && a.role != "車行掌櫃"
+        && (plaza_opt.is_some() || dock_opt.is_some())
+    {
+        let is_port_trade_role = a.role.contains("苦力")
+            || a.role.contains("記籌")
+            || a.role.contains("船")
+            || a.role.contains("漁")
+            || a.role.contains("網")
+            || a.role.contains("水手")
+            || a.role.contains("鹽")
+            || a.role.contains("箍桶")
+            || a.role.contains("帆");
+        let pick_slot = (a.soul_seed.wrapping_add(abs_bell.unsigned_abs())) % 6;
+        let hub_dst_opt: Option<(&str, &str)> = if is_port_trade_role {
+            match pick_slot {
+                0..=2 => dock_opt
+                    .as_deref()
+                    .map(|d| (d, "趁白晝潮水在港務棧橋理貨、照看船纜與卸貨")),
+                3..=4 => south_dock_opt
+                    .as_deref()
+                    .or(dock_opt.as_deref())
+                    .map(|d| (d, "赴南岸漁鹽埠點驗魚桶與補網晾帆")),
+                _ => plaza_opt
+                    .as_deref()
+                    .map(|p| (p, "提著剛卸下的海貨上廣場市集詢價交貨")),
+            }
+        } else {
+            match pick_slot {
+                0..=2 => plaza_opt
+                    .as_deref()
+                    .map(|p| (p, "趁白晝市集熱鬧在廣場攤棚採買日用、聽商旅議價")),
+                3 => tavern_st_opt
+                    .as_deref()
+                    .or(plaza_opt.as_deref())
+                    .map(|p| (p, "沿商街攤鋪閒逛問價、順道會晤鄰里熟人")),
+                4 => smithy_st_opt
+                    .as_deref()
+                    .or(plaza_opt.as_deref())
+                    .map(|p| (p, "往鍛鐵與工坊主街問詢器物活計與行市")),
+                _ => south_dock_opt
+                    .as_deref()
+                    .or(dock_opt.as_deref())
+                    .or(plaza_opt.as_deref())
+                    .map(|p| (p, "到港坪看靠岸帆船、順手買尾新鮮海魚")),
+            }
+        };
+        if let Some((hub_dst, hub_reason)) = hub_dst_opt
+            && a.mind.ltm.known_nodes.contains(hub_dst)
+        {
+            let hub_sc = if is_port_trade_role { 64 } else { 58 }
+                + if (4..=6).contains(&bell_index) { 8 } else { 0 }
+                + hysteresis("harbor_market_stroll")
+                + jitter(15);
+            candidates.push((
+                hub_sc,
+                DesireDecision {
+                    kind: "harbor_market_stroll",
+                    target_node: hub_dst.to_string(),
+                    focus_actor: None,
+                    reason_zh: hub_reason.to_string(),
                 },
             ));
         }
@@ -693,6 +846,7 @@ pub fn evaluate_personalized_desire(
     }
 
     // 8. 登門尋同鎮親厚師友傾訴商議或互助 (`visit_confidant`)
+    // 防連鎖磁鐵黑洞：若好友目前身處已滿座的室內酒館（>= TAVERN_SOFT_CAPACITY），改於戶外廣場／商街碰頭，不再拉全城湧爆單間酒館！
     let emotional_load = fear.max(anger).max(grief);
     if (emotional_load >= 28
         || bell_index >= 7
@@ -701,13 +855,26 @@ pub fn evaluate_personalized_desire(
             tend,
             ResponseTendency::SeekAlly | ResponseTendency::ShelterWeak
         ))
-        && let Some((fid, fname, fnid)) = find_confidant_scoped(
+        && let Some((fid, fname, raw_fnid)) = find_confidant_scoped(
             doc,
             delta,
             a,
             bell_index >= 5 || a.household_id.starts_with("hh:burg_"),
         )
     {
+        let target_is_crowded_indoor = doc.nodes.get(&raw_fnid).is_some_and(|n| n.indoor)
+            && delta
+                .node_occupants
+                .get(&raw_fnid)
+                .is_some_and(|set| set.len() >= TAVERN_SOFT_CAPACITY);
+        let fnid = if target_is_crowded_indoor {
+            plaza_opt
+                .clone()
+                .or_else(|| tavern_st_opt.clone())
+                .unwrap_or(raw_fnid)
+        } else {
+            raw_fnid
+        };
         let sc = 42
             + emotional_load / 2
             + if bell_index >= 7 { 16 } else { 0 }
@@ -721,6 +888,7 @@ pub fn evaluate_personalized_desire(
             } else {
                 0
             }
+            + if target_is_crowded_indoor { -12 } else { 0 }
             + hysteresis("visit_confidant")
             + jitter(9);
         candidates.push((
@@ -729,7 +897,11 @@ pub fn evaluate_personalized_desire(
                 kind: "visit_confidant",
                 target_node: fnid,
                 focus_actor: Some(fid),
-                reason_zh: format!("登門尋熟識親厚的{}傾談近況商議對策", fname),
+                reason_zh: if target_is_crowded_indoor {
+                    format!("見室內座無虛席，改在市集廣場約熟識親厚的{}傾談近況", fname)
+                } else {
+                    format!("登門尋熟識親厚的{}傾談近況商議對策", fname)
+                },
             },
         ));
     }
@@ -862,7 +1034,25 @@ pub fn evaluate_personalized_desire(
         ));
     }
     if let Some(tn) = tav_opt {
-        let unwind_dst = rural_yard_opt.as_deref().unwrap_or(tn);
+        let unwind_dst = if let Some(ref ry) = rural_yard_opt {
+            ry.as_str()
+        } else if tavern_is_crowded {
+            // 酒館滿座（>=26 人）時自然溢出至戶外廣場、酒館街或傍晚港坪吹風，絕不百人硬塞單屋
+            match a.soul_seed % 3 {
+                0 => plaza_opt.as_deref().unwrap_or(tn),
+                1 => tavern_st_opt
+                    .as_deref()
+                    .or(plaza_opt.as_deref())
+                    .unwrap_or(tn),
+                _ => south_dock_opt
+                    .as_deref()
+                    .or(dock_opt.as_deref())
+                    .or(plaza_opt.as_deref())
+                    .unwrap_or(tn),
+            }
+        } else {
+            tn
+        };
         if a.mind.ltm.known_nodes.contains(unwind_dst)
             && a.copper >= 8
             && (fatigue >= 22
@@ -894,7 +1084,11 @@ pub fn evaluate_personalized_desire(
                     kind: "tavern_unwind",
                     target_node: unwind_dst.to_string(),
                     focus_actor: None,
-                    reason_zh: "趁歇工往集場酒肆喝杯麥酒、打聽外鎮親故與商路風聲".to_string(),
+                    reason_zh: if unwind_dst == tn {
+                        "趁歇工往集場酒肆喝杯麥酒、打聽外鎮親故與商路風聲".to_string()
+                    } else {
+                        "見酒館座無虛席，改在廣場酒街與港坪納涼聽商旅閑話".to_string()
+                    },
                 },
             ));
         }

@@ -163,7 +163,7 @@ pub fn seed_genesis_actors_once(
             bound_weapon: default_tool_for_role(&seed.role, &seed.name),
             languages: seed.languages.clone(),
             known_state_cells: known_state,
-            mind,
+            mind: mind.into(),
             dirty: true,
             flushed_rev: 0,
             flushed_copper: i64::MIN,
@@ -264,7 +264,7 @@ pub fn spawn_dynamic_actors(
             bound_weapon: spec.bound_weapon,
             languages: spec.languages,
             known_state_cells: known_state,
-            mind,
+            mind: mind.into(),
             dirty: true,
             ..UnifiedMindBody::default()
         };
@@ -612,6 +612,39 @@ pub fn tick_outer_island_world(
         } else {
             2
         };
+
+        // 先唯讀快篩，避免對已死亡、戰鬥/載具中、在線玩家夜間或熟睡非錯峰鐘點角色呼叫 get_mut 觸發無謂 Arc::make_mut
+        let skip_mut = match delta.actors.get(aid) {
+            None => true,
+            Some(a) => {
+                if !a.alive || !a.setup_done {
+                    true
+                } else {
+                    let online_human =
+                        super::live_tide::is_actor_online_protected(a, clock.real_unix);
+                    if a.active_skirmish.is_some()
+                        || a.active_transit.is_some()
+                        || (online_human && clock.is_night)
+                    {
+                        true
+                    } else if clock.is_night && a.mind.pending_slow_think_score == 0 {
+                        let sleep_home_ref = a
+                            .owned_house_node
+                            .as_deref()
+                            .unwrap_or(a.home_node.as_str());
+                        let in_bed = super::live_tide::has_real_indoor_bed(doc, a, sleep_home_ref);
+                        let stagger_ok = (a.soul_seed % 2) == u64::from(clock.bell_index % 2)
+                            || clock.bell_index >= 10;
+                        in_bed && !stagger_ok
+                    } else {
+                        false
+                    }
+                }
+            }
+        };
+        if skip_mut {
+            continue;
+        }
 
         let mut need_offline_shelter = false;
         if let Some(a) = delta.actors.get_mut(aid) {
