@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r52';
+  var VER = '20261130r53';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -2171,13 +2171,13 @@
   function doorplateAnchorForTile(hsx, hsy, s, doorSide, bGeom, tx, ty, textLen) {
     var cx = bGeom ? bGeom.cx : (hsx + s * 0.5);
     var cy = bGeom ? bGeom.cy : (hsy + s * 0.5);
-    var roofHW = bGeom ? bGeom.halfW * 0.92 : s * 0.50;
-    var roofHH = bGeom ? bGeom.halfH * 0.92 : s * 0.50;
+    var roofHW = bGeom ? bGeom.halfW * 0.96 : s * 0.50;
+    var roofHH = bGeom ? bGeom.halfH * 0.96 : s * 0.50;
     if (doorSide === DOOR_N) {
-      return { x: cx, y: Math.min(cy - roofHH - 13, hsy - 13), align: 'center', clampX: null };
+      return { x: cx, y: Math.min(cy - roofHH - 14, hsy - 14), align: 'center', clampX: null };
     }
     if (doorSide === DOOR_S) {
-      return { x: cx, y: Math.max(cy + roofHH + 13, hsy + s + 13), align: 'center', clampX: null };
+      return { x: cx, y: Math.max(cy + roofHH + 14, hsy + s + 14), align: 'center', clampX: null };
     }
     if (doorSide === DOOR_E || doorSide === DOOR_W) {
       var isE = (doorSide === DOOR_E);
@@ -2681,12 +2681,12 @@
       var rec = ha.meta[spriteKey];
       var sheetImg = resolveAtlasSheetImg(rec);
       if (rec && sheetImg) {
-        var scaleMul = isLandmark ? 1.54 : 1.34;
+        var scaleMul = isLandmark ? 1.36 : 1.14;
         var aspect = rec.w / Math.max(1, rec.h);
         var dw = drawSz * scaleMul, dh = drawSz * scaleMul;
         if (aspect > 1.0) dh = dw / aspect; else dw = dh * aspect;
-        var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.16;
-        var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.16;
+        var jx = isLandmark ? 0 : (hash2(tx, ty, 907) - 0.5) * drawSz * 0.04;
+        var jy = isLandmark ? 0 : (hash2(tx, ty, 919) - 0.5) * drawSz * 0.04;
         var cxB = sx + drawSz * 0.5 + jx, cyB = sy + drawSz * 0.5 + jy;
         return {
           hasAtlas: true, spriteKey: spriteKey, rec: rec, sheetImg: sheetImg, isLandmark: isLandmark,
@@ -5587,7 +5587,7 @@
           ctx.save();
           ctx.font = '600 11.5px "Noto Serif TC", "Noto Sans TC", serif';
           ctx.textAlign = 'center';
-          var minYG = 58, maxYG = Math.max(minYG + 10, viewH - 56);
+          var minYG = 68, maxYG = Math.max(minYG + 10, viewH - 116);
           var pillsG = [];
           liveState.sceneExits.forEach(function (ex) {
             var ep = w2s(ex.tx, ex.ty);
@@ -5700,7 +5700,7 @@
           } else if (isMicro) {
             var walkDistMG = Math.round(Math.hypot(liveState.x - liveState.anchorX, liveState.y - liveState.anchorY) * TILE_M);
             var underG = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
-            if (walkDistMG >= 6 || underG.g === G_FOREST || liveState.targetX !== null) {
+            if (walkDistMG >= 25 || underG.g === G_FOREST || liveState.targetX !== null) {
               var terrNameG = (underG.ov & OV_ROAD_STONE) ? '石板街'
                 : (underG.ov & OV_ROAD_DIRT) ? '驛道土路'
                 : (underG.ov & OV_PIER) ? '木棧碼頭'
@@ -5721,12 +5721,21 @@
             ctx.save();
             var hFont = '600 11.5px "Noto Sans TC", sans-serif';
             ctx.font = hFont; ctx.textAlign = 'left';
-            var hwG = Math.min(viewW - 96, measureTextCached(ctx, hFont, hudTxtG) + 18);
+            var placePillG = document.getElementById('oi-place-pill');
+            var hudXG = 12, hudYG = 12;
+            if (placePillG && placePillG.offsetWidth > 0) {
+              var pRectG = placePillG.getBoundingClientRect();
+              var cRectG = canvas.getBoundingClientRect();
+              hudXG = Math.round(pRectG.right - cRectG.left + 8);
+              hudYG = Math.round(pRectG.top - cRectG.top + Math.max(0, (pRectG.height - 24) * 0.5));
+              if (hudXG + 140 > viewW - 96) { hudXG = 12; hudYG = Math.round(pRectG.bottom - cRectG.top + 6); }
+            }
+            var hwG = Math.min(Math.max(80, viewW - hudXG - 96), measureTextCached(ctx, hFont, hudTxtG) + 18);
             ctx.fillStyle = liveState.transit ? 'rgba(34, 24, 12, 0.88)' : (liveState.waitingTransit ? 'rgba(22, 30, 38, 0.86)' : 'rgba(22, 20, 18, 0.78)');
             ctx.strokeStyle = liveState.transit ? 'rgba(246, 206, 118, 0.78)' : 'rgba(232, 198, 144, 0.45)';
             ctx.lineWidth = 1;
-            ctx.beginPath(); ctx.roundRect(12, 12, hwG, 24, 12); ctx.fill(); ctx.stroke();
-            ctx.fillStyle = '#f8ecd4'; ctx.fillText(hudTxtG, 21, 28);
+            ctx.beginPath(); ctx.roundRect(hudXG, hudYG, hwG, 24, 12); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#f8ecd4'; ctx.fillText(hudTxtG, hudXG + 9, hudYG + 16, hwG - 16);
             ctx.restore();
           }
         }
@@ -6696,7 +6705,7 @@
             ctx.save();
             ctx.font = '600 11.5px "Noto Sans TC", sans-serif';
             ctx.textAlign = 'center';
-            var minY = 58, maxY = Math.max(minY + 10, viewH - 56);
+            var minY = 68, maxY = Math.max(minY + 10, viewH - 116);
             var pills = [];
             liveState.sceneExits.forEach(function (ex) {
               var ep = w2s(ex.tx, ex.ty);
@@ -6906,7 +6915,7 @@
         } else if (isMicro) {
           var walkDistM = Math.round(Math.hypot(liveState.x - liveState.anchorX, liveState.y - liveState.anchorY) * TILE_M);
           var under = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
-          if (walkDistM >= 6 || under.g === G_FOREST || liveState.targetX !== null) {
+          if (walkDistM >= 25 || under.g === G_FOREST || liveState.targetX !== null) {
             var terrName = (under.ov & OV_ROAD_STONE) ? '石板街'
               : (under.ov & OV_ROAD_DIRT) ? '驛道土路'
               : (under.ov & OV_PIER) ? '木棧碼頭'
@@ -6932,7 +6941,16 @@
           ctx.save();
           ctx.font = '600 11.5px "Noto Sans TC", sans-serif';
           ctx.textAlign = 'left';
-          var hw = Math.min(viewW - 96, ctx.measureText(hudTxt).width + 18);
+          var placePill2 = document.getElementById('oi-place-pill');
+          var hudX2 = 12, hudY2 = 12;
+          if (placePill2 && placePill2.offsetWidth > 0) {
+            var pRect2 = placePill2.getBoundingClientRect();
+            var cRect2 = canvas.getBoundingClientRect();
+            hudX2 = Math.round(pRect2.right - cRect2.left + 8);
+            hudY2 = Math.round(pRect2.top - cRect2.top + Math.max(0, (pRect2.height - 24) * 0.5));
+            if (hudX2 + 140 > viewW - 96) { hudX2 = 12; hudY2 = Math.round(pRect2.bottom - cRect2.top + 6); }
+          }
+          var hw = Math.min(Math.max(80, viewW - hudX2 - 96), ctx.measureText(hudTxt).width + 18);
           ctx.fillStyle = liveState.transit
             ? 'rgba(34, 24, 12, 0.88)'
             : (liveState.waitingTransit ? 'rgba(22, 30, 38, 0.86)' : 'rgba(22, 20, 18, 0.78)');
@@ -6941,10 +6959,10 @@
             : 'rgba(232, 198, 144, 0.45)';
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.roundRect(12, 12, hw, 24, 12);
+          ctx.roundRect(hudX2, hudY2, hw, 24, 12);
           ctx.fill(); ctx.stroke();
           ctx.fillStyle = '#f5e9d4';
-          ctx.fillText(hudTxt, 21, 28, hw - 16);
+          ctx.fillText(hudTxt, hudX2 + 9, hudY2 + 16, hw - 16);
           ctx.restore();
         }
       }

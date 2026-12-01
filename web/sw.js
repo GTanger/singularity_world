@@ -1,20 +1,20 @@
-// PWA Service Worker（v20261130r52：PixiJS WebGL2 60fps 5m 大地圖＋GPU 圖塊烘焙＋古羊皮紙手繪門牌＋室內 1m×1m 逐格水彩地圖）
-const CACHE = 'sw-shell-v20261130r52';
+// PWA Service Worker（v20261130r53：PixiJS WebGL2 60fps 5m 大地圖＋GPU 圖塊烘焙＋古羊皮紙手繪門牌＋室內 1m×1m 逐格水彩地圖）
+const CACHE = 'sw-shell-v20261130r53';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261130r52',
-  '/town-basemaps.js?v=20261130r52',
-  '/static-node-map.js?v=20261130r52',
-  '/vendor/pixi.min.js?v=20261130r52',
-  '/island-5m-webgl.js?v=20261130r52',
-  '/island-5m-engine.js?v=20261130r52',
-  '/island-indoor-engine.js?v=20261130r52',
-  '/island-ui.js?v=20261130r52',
-  '/data/island-5m-world.json?v=20261130r52',
-  '/maps/basemap/manifest.json?v=20261130r52',
-  '/maps/basemap/0/0/0.webp?v=20261130r52',
-  '/maps/tiles5m/terrain_lut.png?v=20261130r52',
+  '/island-ui.css?v=20261130r53',
+  '/town-basemaps.js?v=20261130r53',
+  '/static-node-map.js?v=20261130r53',
+  '/vendor/pixi.min.js?v=20261130r53',
+  '/island-5m-webgl.js?v=20261130r53',
+  '/island-5m-engine.js?v=20261130r53',
+  '/island-indoor-engine.js?v=20261130r53',
+  '/island-ui.js?v=20261130r53',
+  '/data/island-5m-world.json?v=20261130r53',
+  '/maps/basemap/manifest.json?v=20261130r53',
+  '/maps/basemap/0/0/0.webp?v=20261130r53',
+  '/maps/tiles5m/terrain_lut.png?v=20261130r53',
   '/icon.svg',
   '/manifest.webmanifest'
 ];
