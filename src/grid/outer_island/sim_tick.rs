@@ -563,9 +563,15 @@ pub fn tick_outer_island_world(
                 || a.active_skirmish.is_some()
                 || a.active_transit.is_some()
                 || online_human
-                || clock.is_night
                 || parity_claimed.contains(aid)
             {
+                return None;
+            }
+            if a.controller_id.is_some() {
+                return None;
+            }
+            let innate = derive_innate_persona(a.soul_seed.max(1));
+            if clock.is_night && !is_dusk_lantern_awake(doc, a, clock, &innate) {
                 return None;
             }
             let sleep_home = a
@@ -576,10 +582,6 @@ pub fn tick_outer_island_world(
             let (tav_opt, ik_opt) = cell_tavern_cache
                 .get(&home_cell)
                 .map_or((None, None), |(t, k)| (t.as_deref(), k.as_deref()));
-            if a.controller_id.is_some() {
-                return None;
-            }
-            let innate = derive_innate_persona(a.soul_seed.max(1));
             Some(evaluate_personalized_desire(
                 doc,
                 delta,
@@ -714,7 +716,10 @@ pub fn tick_outer_island_world(
                 .cloned()
                 .unwrap_or((None, None));
 
-            let target_opt: Option<(&'static str, String, String)> = if clock.is_night {
+            let dusk_lantern_awake =
+                clock.is_night && is_dusk_lantern_awake(doc, a, clock, &innate);
+            let target_opt: Option<(&'static str, String, String)> =
+                if clock.is_night && !dusk_lantern_awake {
                 let in_bed = super::live_tide::has_real_indoor_bed(doc, a, &sleep_home);
                 if in_bed {
                     let stagger_ok = (a.soul_seed % 2) == u64::from(clock.bell_index % 2)
@@ -1001,4 +1006,29 @@ pub fn tick_outer_island_world(
     super::live_lifecycle::tick_daily_lifecycle(doc, delta, clock);
     settle_due_contracts(doc, delta, clock);
     propagate_gossip_o1(doc, delta, clock);
+}
+
+/// 暮色二鐘（`bell_index == 10`，約 20:00–22:00）容許未疲倦且外向的五大核心城鎮居民多留一鐘在燈火商街／酒館茶樓活動；
+/// `bell 11, 0, 1, 2` 仍全員回屋安睡並完整執行睡眠整合，不影響健康與經濟守恆。
+fn is_dusk_lantern_awake(
+    doc: &WorldStaticDoc,
+    a: &UnifiedMindBody,
+    clock: &SolarClockSnapshot,
+    innate: &super::persona::InnatePersona,
+) -> bool {
+    if clock.bell_index != 10
+        || a.controller_id.is_some()
+        || a.actor_id.starts_with("pl:")
+        || a.household_id.starts_with("hh:burg_")
+        || a.fatigue >= 48
+        || a.mind.stm.affect.hunger >= 72
+        || innate.temperament.approach_avoid < 8
+    {
+        return false;
+    }
+    let sleep_home = a
+        .owned_house_node
+        .as_deref()
+        .unwrap_or(a.home_node.as_str());
+    !super::live_tide::has_real_indoor_bed(doc, a, sleep_home)
 }

@@ -462,8 +462,10 @@ pub fn evaluate_personalized_desire(
         let sc = hunger
             + fatigue / 2
             + 12
-            + if bell_index == 3 || bell_index >= 8 {
+            + if bell_index == 3 {
                 18
+            } else if bell_index >= 9 {
+                10
             } else {
                 0
             }
@@ -687,14 +689,29 @@ pub fn evaluate_personalized_desire(
         }
     }
 
-    // 4b. 白晝與黃昏商港職業與市集人流錨點（bell 3..=8：讓港口碼頭與市集廣場真正活絡，不再全鎖在支巷或酒館）
-    if (3..=8).contains(&bell_index)
+    // 4b. 白晝、黃昏與暮色燈火商街／市集人流錨點（bell 3..=10：讓五大城鎮廣場、酒館街與碼頭從晨市一路熱鬧至暮色晚市）
+    if (3..=10).contains(&bell_index)
         && a.role != "酒館掌櫃"
         && a.role != "車行掌櫃"
         && (plaza_opt.is_some() || dock_opt.is_some())
     {
         let pick_slot = (a.soul_seed.wrapping_add(abs_bell.unsigned_abs())) % 6;
-        let hub_dst_opt: Option<(&str, &str)> = if is_port_trade_role {
+        let hub_dst_opt: Option<(&str, &str)> = if bell_index >= 9 {
+            match pick_slot {
+                0..=2 => tavern_st_opt
+                    .as_deref()
+                    .or(plaza_opt.as_deref())
+                    .map(|p| (p, "趁暮色燈火沿酒館商街散步閒聊、聽商旅話家常")),
+                3..=4 => plaza_opt
+                    .as_deref()
+                    .map(|p| (p, "趁黃昏晚市在點起燈籠的市集廣場逛攤看熱鬧")),
+                _ => south_dock_opt
+                    .as_deref()
+                    .or(dock_opt.as_deref())
+                    .or(plaza_opt.as_deref())
+                    .map(|p| (p, "趁晚風漫步港坪看歸帆燈影、順道會晤鄰里")),
+            }
+        } else if is_port_trade_role {
             match pick_slot {
                 0..=2 => dock_opt
                     .as_deref()
@@ -730,8 +747,13 @@ pub fn evaluate_personalized_desire(
         if let Some((hub_dst, hub_reason)) = hub_dst_opt
             && a.mind.ltm.known_nodes.contains(hub_dst)
         {
-            let hub_sc = if is_port_trade_role { 64 } else { 58 }
-                + if (4..=6).contains(&bell_index) { 8 } else { 0 }
+            let hub_sc = if bell_index >= 9 {
+                62
+            } else if is_port_trade_role {
+                64
+            } else {
+                58
+            } + if (4..=6).contains(&bell_index) { 8 } else { 0 }
                 + hysteresis("harbor_market_stroll")
                 + jitter(15);
             candidates.push((

@@ -967,3 +967,76 @@ fn legacy_supply_anomalies_reconciliation_and_no_recurrence() {
     let touched2 = super::live_commodities::reconcile_legacy_supply_anomalies_once(&doc, &mut delta, 6670);
     assert_eq!(touched2, 0, "second reconcile pass must be 100% idempotent");
 }
+
+#[test]
+fn all_five_towns_sustain_daytime_dusk_and_lantern_bustle_then_sleep_at_night() {
+    let (doc, mut delta) = seeded_world();
+    let towns = [
+        "white_gull_harbor",
+        "gull_tail_port",
+        "west_strait_ferry",
+        "greypine_post",
+        "north_cape_beacon",
+    ];
+    let outdoor_count = |d: &IslandWorldDelta, slug: &str| -> usize {
+        let prefix = format!("oi:{slug}:");
+        d.actors
+            .values()
+            .filter(|a| {
+                a.alive
+                    && a.controller_id.is_none()
+                    && a.node_id.starts_with(&prefix)
+                    && doc.nodes.get(&a.node_id).is_some_and(|n| !n.indoor && !n.dungeon)
+            })
+            .count()
+    };
+
+    // 推進白晝（bell 4..=8）→ 黃昏晚市（bell 9）→ 暮色二鐘燈火銜接（bell 10）
+    let mut dusk_counts = std::collections::BTreeMap::new();
+    let mut lantern_counts = std::collections::BTreeMap::new();
+    for bell in 4..=10_u8 {
+        let clk = test_clock_for(3, bell);
+        let ms = (clk.real_unix as u64) * 1000;
+        tick_outer_island_world(&doc, &mut delta, &clk, ms);
+        tick_outer_island_world(&doc, &mut delta, &clk, ms + 60_000);
+        if bell == 9 {
+            for t in towns {
+                dusk_counts.insert(t, outdoor_count(&delta, t));
+            }
+        }
+        if bell == 10 {
+            for t in towns {
+                lantern_counts.insert(t, outdoor_count(&delta, t));
+            }
+        }
+    }
+    for t in towns {
+        let dc = dusk_counts[t];
+        let lc = lantern_counts[t];
+        assert!(
+            dc >= 10,
+            "{t} must have lively sunset dusk outdoor crowd at bell 9, got {dc}"
+        );
+        assert!(
+            lc >= 3,
+            "{t} must retain dusk-lantern walkers at bell 10 instead of instant ghost town, got {lc}"
+        );
+    }
+
+    // 深夜（bell 11 與隔日 bell 0..=1）仍須收斂回屋安睡，且銅幣嚴格守恆
+    for (day, bell) in [(3, 11_u8), (4, 0_u8), (4, 1_u8)] {
+        let clk = test_clock_for(day, bell);
+        let ms = (clk.real_unix as u64) * 1000;
+        tick_outer_island_world(&doc, &mut delta, &clk, ms);
+        tick_outer_island_world(&doc, &mut delta, &clk, ms + 60_000);
+    }
+    for t in towns {
+        let night_out = outdoor_count(&delta, t);
+        assert!(
+            night_out < dusk_counts[t],
+            "{t} deep-night outdoor crowd ({night_out}) must drop well below dusk ({})",
+            dusk_counts[t]
+        );
+    }
+    assert_eq!(delta.conservation_diff(&doc), 0);
+}

@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r81';
+  var VER = '20261130r82';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1120,6 +1120,10 @@
     b.shopCoords.set('moss_well_ln', [cx + 4.5, cy + 4.5]);
     b.placeDecor(-0.4, -1.2, 'campfire_wagon_yard', 1.65, 0.08);
     b.placeDecor(2.4, 7.2, 'market_tea_pavilion', 1.35, 0);
+    // 林間驛站廣場周邊山貨與旅商小攤（保持中央十字土路與五間商鋪門前暢通）
+    b.placeDecor(2.3, 1.8, 'strait_canopy_stall', 1.24, -0.04);
+    b.placeDecor(-2.4, -1.8, 'strait_canopy_stall', 1.22, 0.05);
+    b.placeDecor(1.8, -2.0, 'barrels_crates', 0.88, 0.12);
     // 36 EXCLUSIVE Greypine Post woodland/elven-waystation roofs (exceeds 27 houses -> 0 duplicates!)
     var gpPool = [
       'pine_log_cabin', 'pine_lodge_long', 'pine_horse_stable', 'pine_charcoal_hut',
@@ -1195,6 +1199,10 @@
     b.placeDecor(2.0, -8.8, 'harbor_crane_crates', 1.22, -0.35);
     b.placeDecor(-2.0, -8.8, 'barrels_crates', 0.92, 0.14);
     b.placeDecor(2.2, -1.6, 'well_stone', 0.92, 0);
+    // 北岬石堡廣場避風海味與暖爐攤棚（保持中央石道與各鋪門前暢通）
+    b.placeDecor(2.4, 1.5, 'strait_canopy_stall', 1.20, 0.04);
+    b.placeDecor(3.7, -1.6, 'strait_canopy_stall', 1.16, -0.05);
+    b.placeDecor(-2.0, 1.6, 'barrels_crates', 0.88, -0.08);
     // 36 EXCLUSIVE North Cape Beacon basalt/turf highland roofs (exceeds 22 houses -> 0 duplicates!)
     var ncbPool = [
       'north_basalt_croft', 'north_turf_hut', 'north_driftwood_hall', 'town_stone_slab_cottage',
@@ -4995,7 +5003,7 @@
     return (parts.length > 1 ? parts[parts.length - 1] : s).replace(/（[^）]*）/g, '').trim() || s;
   }
 
-  function resolveNodeAnchor(nodeId, pos) {
+  function resolveNodeAnchor(nodeId, pos, noWghFallback) {
     var wgh = shared.townBySlug.get('white_gull_harbor');
     if (wgh && nodeId && WGH_NODE_OFFSETS[nodeId]) {
       var off = WGH_NODE_OFFSETS[nodeId];
@@ -5049,6 +5057,7 @@
       }
     }
     if (pos && pos.length >= 2) return azToTile(pos);
+    if (noWghFallback) return null;
     if (wgh) return [wgh.tile[0] + 0.5, wgh.tile[1] + 0.5];
     return [28256.5, 18199.5];
   }
@@ -5548,7 +5557,9 @@
       if (!p || !p.id || !p.node_id) continue;
       var pid = String(p.id);
       if (liveState.npcMap.has(pid)) continue;
-      var anc = resolveNodeAnchor(p.node_id, null);
+      var anc = (Number.isFinite(p.tx) && Number.isFinite(p.ty))
+        ? [p.tx, p.ty]
+        : resolveNodeAnchor(p.node_id, p.pos || null, true);
       if (!anc) continue;
       seen.add(pid);
       var pname = String(p.name || p.role || '旅').trim();
