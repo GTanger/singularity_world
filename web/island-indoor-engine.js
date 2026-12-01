@@ -458,49 +458,94 @@
       g.npcSpots = [[6.5, 6.5], [9.5, 6.5], [7.5, 4.5], [8.5, 8.5]];
       g.objSpots = [[7.5, 7.5], [6.5, 5.5], [9.5, 5.5], [5.5, 7.5]];
     } else if (arch === 'lighthouse') {
-      // 長明燈塔塔室（11×11 八角切角厚石圓塔底層：燈油桶、守燈人值班案、螺旋石梯與三向望海石窗）
+      // 長明燈塔塔室（11×11 八角切角厚石圓塔底層；白鷗港北燈塔為東西雙門穿行港關塔樓：西通城內港坪、東出北木棧碼頭）
+      var isWghNorthTower = (nid === 'oi:white_gull_harbor:north_lighthouse');
       g = createRoom(11, 11, FL_STONE, ST_WALL_STONE);
       // 四角切角厚石垛（形塑八角形石燈塔內壁）
       g.setSt(1, 1, ST_WALL_STONE); g.setSt(9, 1, ST_WALL_STONE);
       g.setSt(1, 9, ST_WALL_STONE); g.setSt(9, 9, ST_WALL_STONE);
-      g.setSt(5, 0, ST_WINDOW); g.setSt(0, 5, ST_WINDOW); g.setSt(10, 5, ST_WINDOW);
-      g.addProp({ kind: 'rug', x: 3.5, y: 4.5, w: 3, h: 2, color: 'red', solid: false });
-      g.addProp({ kind: 'hearth', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'stairs_up', x: 5, y: 1, w: 2, h: 2, solid: false });
-      g.addProp({ kind: 'barrel', x: 1, y: 3 }); g.addProp({ kind: 'barrel', x: 1, y: 4 });
-      g.addProp({ kind: 'barrel', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
-      g.addProp({ kind: 'table', x: 7, y: 4, w: 2, h: 1 });
-      g.addProp({ kind: 'stool', x: 7, y: 5, solid: false });
-      g.addProp({ kind: 'cabinet', x: 7, y: 7, w: 2, h: 1, dir: 'N' });
-      g.addProp({ kind: 'chest', x: 2, y: 8, w: 2, h: 1, dir: 'N' });
-      g.setSt(5, 10, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 5, y: 10, w: 1, to: mainExit.to, label: '出塔 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+      if (isWghNorthTower) {
+        g.setSt(5, 0, ST_WINDOW); g.setSt(5, 10, ST_WINDOW);
+        g.addProp({ kind: 'rug', x: 2.5, y: 4.5, w: 6, h: 2, color: 'red', solid: false });
+        g.addProp({ kind: 'hearth', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
+        g.addProp({ kind: 'stairs_up', x: 5, y: 1, w: 2, h: 2, solid: false });
+        g.addProp({ kind: 'barrel', x: 1, y: 3 }); g.addProp({ kind: 'barrel', x: 2, y: 3 });
+        g.addProp({ kind: 'barrel', x: 1, y: 7 }); g.addProp({ kind: 'crate', x: 2, y: 7 });
+        g.addProp({ kind: 'table', x: 7, y: 3, w: 2, h: 1 });
+        g.addProp({ kind: 'stool', x: 7, y: 4, solid: false });
+        g.addProp({ kind: 'cabinet', x: 7, y: 8, w: 2, h: 1, dir: 'N' });
+        g.addProp({ kind: 'chest', x: 3, y: 8, w: 2, h: 1, dir: 'N' });
+        g.setSt(0, 5, ST_DOOR); g.setSt(10, 5, ST_DOOR);
+        if (mainExit) {
+          g.doors.push({ x: 0, y: 5, w: 1, to: mainExit.to, label: '西門 · 城內港坪', isMainExit: true, dir: 'W' });
+          g.doors.push({ x: 10, y: 5, w: 1, to: mainExit.to, label: '東門 · 北木棧碼頭', isMainExit: false, dir: 'E' });
+        }
+        g.spawn = (window.__OI_LAST_ENTER_SIDE === 'E') ? [8.8, 5.5] : [2.2, 5.5];
+        g.npcSpots = [[5.5, 4.5], [4.5, 6.5], [6.5, 6.5]];
+        g.objSpots = [[3.5, 6.5], [7.5, 6.5], [4.5, 3.5]];
+      } else {
+        g.setSt(5, 0, ST_WINDOW); g.setSt(0, 5, ST_WINDOW); g.setSt(10, 5, ST_WINDOW);
+        g.addProp({ kind: 'rug', x: 3.5, y: 4.5, w: 3, h: 2, color: 'red', solid: false });
+        g.addProp({ kind: 'hearth', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
+        g.addProp({ kind: 'stairs_up', x: 5, y: 1, w: 2, h: 2, solid: false });
+        g.addProp({ kind: 'barrel', x: 1, y: 3 }); g.addProp({ kind: 'barrel', x: 1, y: 4 });
+        g.addProp({ kind: 'barrel', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
+        g.addProp({ kind: 'table', x: 7, y: 4, w: 2, h: 1 });
+        g.addProp({ kind: 'stool', x: 7, y: 5, solid: false });
+        g.addProp({ kind: 'cabinet', x: 7, y: 7, w: 2, h: 1, dir: 'N' });
+        g.addProp({ kind: 'chest', x: 2, y: 8, w: 2, h: 1, dir: 'N' });
+        g.setSt(5, 10, ST_DOOR);
+        if (mainExit) {
+          g.doors.push({ x: 5, y: 10, w: 1, to: mainExit.to, label: '出塔 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+        }
+        g.spawn = [5.5, 8.6];
+        g.npcSpots = [[5.5, 5.5], [3.5, 4.5], [6.5, 6.5]];
+        g.objSpots = [[3.5, 6.5], [7.5, 3.5], [4.5, 3.5]];
       }
-      g.spawn = [5.5, 8.6];
-      g.npcSpots = [[5.5, 5.5], [3.5, 4.5], [6.5, 6.5]];
-      g.objSpots = [[3.5, 6.5], [7.5, 3.5], [4.5, 3.5]];
     } else if (arch === 'beacon_tower') {
-      // 引航烽火台／烽火望樓室（11×10 方石要塞哨室：守夜暖爐、松脂柴堆、守望鋪位與登頂烽火木梯）
+      // 引航烽火台／烽火望樓室（11×10 方石要塞哨室；白鷗港南烽火台為東西雙門穿行港關塔樓：西通城內港坪、東出南木棧碼頭）
+      var isWghSouthTower = (nid === 'oi:white_gull_harbor:south_beacon');
       g = createRoom(11, 10, FL_STONE, ST_WALL_STONE);
-      g.setSt(3, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
-      g.setSt(0, 4, ST_WINDOW); g.setSt(10, 4, ST_WINDOW);
-      g.addProp({ kind: 'rug', x: 3, y: 3, w: 4, h: 2, color: 'red', solid: false });
-      g.addProp({ kind: 'hearth', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'stairs_up', x: 8, y: 1, w: 2, h: 2, solid: false });
-      g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 }); g.addProp({ kind: 'barrel', x: 1, y: 2 });
-      g.addProp({ kind: 'crate', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
-      g.addProp({ kind: 'table', x: 3, y: 5, w: 2, h: 1 });
-      g.addProp({ kind: 'stool', x: 3, y: 6, solid: false });
-      g.addProp({ kind: 'bed', x: 9, y: 5, w: 1, h: 2, dir: 'W' });
-      g.addProp({ kind: 'cabinet', x: 7, y: 8, w: 2, h: 1, dir: 'N' });
-      g.setSt(5, 9, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 5, y: 9, w: 1, to: mainExit.to, label: '出塔 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+      if (isWghSouthTower) {
+        g.setSt(3, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
+        g.setSt(5, 9, ST_WINDOW);
+        g.addProp({ kind: 'rug', x: 2.5, y: 3.5, w: 6, h: 2, color: 'red', solid: false });
+        g.addProp({ kind: 'hearth', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
+        g.addProp({ kind: 'stairs_up', x: 8, y: 1, w: 2, h: 2, solid: false });
+        g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 }); g.addProp({ kind: 'barrel', x: 1, y: 2 });
+        g.addProp({ kind: 'crate', x: 1, y: 7 }); g.addProp({ kind: 'crate', x: 2, y: 7 });
+        g.addProp({ kind: 'table', x: 4, y: 6, w: 2, h: 1 });
+        g.addProp({ kind: 'stool', x: 4, y: 7, solid: false });
+        g.addProp({ kind: 'bed', x: 9, y: 6, w: 1, h: 2, dir: 'W' });
+        g.addProp({ kind: 'cabinet', x: 6, y: 8, w: 2, h: 1, dir: 'N' });
+        g.setSt(0, 4, ST_DOOR); g.setSt(10, 4, ST_DOOR);
+        if (mainExit) {
+          g.doors.push({ x: 0, y: 4, w: 1, to: mainExit.to, label: '西門 · 城內港坪', isMainExit: true, dir: 'W' });
+          g.doors.push({ x: 10, y: 4, w: 1, to: mainExit.to, label: '東門 · 南木棧碼頭', isMainExit: false, dir: 'E' });
+        }
+        g.spawn = (window.__OI_LAST_ENTER_SIDE === 'E') ? [8.8, 4.5] : [2.2, 4.5];
+        g.npcSpots = [[5.5, 4.5], [6.5, 3.5], [3.5, 5.5]];
+        g.objSpots = [[3.5, 3.5], [7.5, 5.5], [3.5, 7.5]];
+      } else {
+        g.setSt(3, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
+        g.setSt(0, 4, ST_WINDOW); g.setSt(10, 4, ST_WINDOW);
+        g.addProp({ kind: 'rug', x: 3, y: 3, w: 4, h: 2, color: 'red', solid: false });
+        g.addProp({ kind: 'hearth', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
+        g.addProp({ kind: 'stairs_up', x: 8, y: 1, w: 2, h: 2, solid: false });
+        g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 }); g.addProp({ kind: 'barrel', x: 1, y: 2 });
+        g.addProp({ kind: 'crate', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
+        g.addProp({ kind: 'table', x: 3, y: 5, w: 2, h: 1 });
+        g.addProp({ kind: 'stool', x: 3, y: 6, solid: false });
+        g.addProp({ kind: 'bed', x: 9, y: 5, w: 1, h: 2, dir: 'W' });
+        g.addProp({ kind: 'cabinet', x: 7, y: 8, w: 2, h: 1, dir: 'N' });
+        g.setSt(5, 9, ST_DOOR);
+        if (mainExit) {
+          g.doors.push({ x: 5, y: 9, w: 1, to: mainExit.to, label: '出塔 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
+        }
+        g.spawn = [5.5, 7.8];
+        g.npcSpots = [[5.5, 5.5], [6.5, 3.5], [2.5, 4.5]];
+        g.objSpots = [[3.5, 3.5], [7.5, 4.5], [2.5, 7.5]];
       }
-      g.spawn = [5.5, 7.8];
-      g.npcSpots = [[5.5, 5.5], [6.5, 3.5], [2.5, 4.5]];
-      g.objSpots = [[3.5, 3.5], [7.5, 4.5], [2.5, 7.5]];
     } else if (arch === 'house_vacant') {
       g = createRoom(10, 8, FL_PLANK_DUSTY, ST_WALL_STONE);
       g.setSt(4, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
@@ -1373,7 +1418,10 @@
     });
     doorPrompt.addEventListener('click', function (e) {
       e.stopPropagation();
-      if (state.activeDoor && state.activeDoor.to) onMoveNode(state.activeDoor.to);
+      if (state.activeDoor && state.activeDoor.to) {
+        window.__OI_LAST_EXIT_DIR = state.activeDoor.dir || null;
+        onMoveNode(state.activeDoor.to);
+      }
     });
 
     canvas.addEventListener('pointerdown', function (e) {
@@ -1501,7 +1549,10 @@
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       var k = e.key.toLowerCase();
       if ((k === 'e' || k === 'enter') && state.activeDoor && state.activeDoor.to) {
-        e.preventDefault(); onMoveNode(state.activeDoor.to); return;
+        e.preventDefault();
+        window.__OI_LAST_EXIT_DIR = state.activeDoor.dir || null;
+        onMoveNode(state.activeDoor.to);
+        return;
       }
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) keys.add(k);
     }
@@ -1682,7 +1733,9 @@
             var dcx = state.pendingDoor.x + (state.pendingDoor.w === 2 ? 1.0 : 0.5);
             var dcy = state.pendingDoor.y + 0.5;
             if (Math.hypot(state.x - dcx, state.y - dcy) <= 1.15 || state.path.length === 0) {
-              var goTo = state.pendingDoor.to; state.pendingDoor = null; state.path = [];
+              var goTo = state.pendingDoor.to;
+              window.__OI_LAST_EXIT_DIR = state.pendingDoor.dir || null;
+              state.pendingDoor = null; state.path = [];
               onMoveNode(goTo);
             }
           }

@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261130r74';
+  var VER = '20261130r75';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -171,10 +171,10 @@
     'oi:white_gull_harbor:plaza': [0, 0],
     'oi:white_gull_harbor:market_avenue': [5, 0],
     'oi:white_gull_harbor:dock': [11, 0],
-    'oi:white_gull_harbor:north_lighthouse': [17, -1],
+    'oi:white_gull_harbor:north_lighthouse': [14, 0],
     'oi:white_gull_harbor:linjin_bridge': [10, 5],
     'oi:white_gull_harbor:south_dock': [11, 10],
-    'oi:white_gull_harbor:south_beacon': [18, 11],
+    'oi:white_gull_harbor:south_beacon': [14, 10],
     'oi:white_gull_harbor:craft_south_st': [0, -5],
     'oi:white_gull_harbor:smithy_st': [0, -10],
     'oi:white_gull_harbor:north_gate': [0, -15],
@@ -205,8 +205,8 @@
     { nodeId: 'oi:white_gull_harbor:rusty_anchor_tavern', label: '鏽錨酒館', dx: -1, dy: 8, door: DOOR_E, bld: BLD_ROOF_RED },
     { nodeId: 'oi:white_gull_harbor:gale_carriage', label: '疾風驛馬行', dx: 1, dy: 12, door: DOOR_W, bld: BLD_ROOF_SLATE },
     { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:north_lighthouse', label: '北防波堤燈塔', dx: 17, dy: -2, door: DOOR_S, bld: BLD_TOWER },
-    { nodeId: 'oi:white_gull_harbor:south_beacon', label: '南棧烽火台', dx: 18, dy: 12, door: DOOR_N, bld: BLD_TOWER },
+    { nodeId: 'oi:white_gull_harbor:north_lighthouse', label: '北防波堤燈塔', dx: 14, dy: 0, door: DOOR_W, door2: DOOR_E, bld: BLD_TOWER },
+    { nodeId: 'oi:white_gull_harbor:south_beacon', label: '南棧烽火台', dx: 14, dy: 10, door: DOOR_W, door2: DOOR_E, bld: BLD_TOWER },
   ];
 
   // Permanent outdoor public/civic/commercial landmark buildings (visual hubs beside street nodes, no fake indoor portal)
@@ -494,23 +494,13 @@
       }
     }
 
-    // 4. Continuous Eastern Wooden Harbor Piers jutting EAST off the stone seawall (dx >= 15 strictly over open harbor water!)
-    // North Pier (seawall dx=14 -> unobstructed pier dx=15..20, T-head dx=20 dy=-2..+2)
+    // 4. Continuous Eastern Wooden Harbor Piers jutting EAST off the pass-through seawall gate-towers (dx >= 15 strictly over open harbor water!)
+    // North Pier (pass-through North Lighthouse at dx=14, dy=0 -> clean unobstructed wooden pier dx=15..20, T-head dx=20 dy=-2..+2)
     for (var px1 = 15; px1 <= 20; px1++) setRec(cx + px1, cy, { ov: OV_PIER });
     for (var py1 = -2; py1 <= 2; py1++) setRec(cx + 20, cy + py1, { ov: OV_PIER });
-    // Dedicated 2×2 North Pier Stone Bastion (dx=17..18, dy=-3..-2) + 1-tile wood bridge step (17,-1) for North Lighthouse (keeps pier walkway 100% unobstructed!)
-    for (var lby = -3; lby <= -2; lby++) {
-      for (var lbx = 17; lbx <= 18; lbx++) setRec(cx + lbx, cy + lby, { g: G_COBBLE });
-    }
-    setRec(cx + 17, cy - 1, { ov: OV_PIER });
-    // South Pier (seawall dx=14 -> unobstructed pier dx=15..21 at dy=10, T-head dx=21 dy=8..12)
+    // South Pier (pass-through South Beacon Tower at dx=14, dy=10 -> clean unobstructed wooden pier dx=15..21, T-head dx=21 dy=8..12)
     for (var px2 = 15; px2 <= 21; px2++) setRec(cx + px2, cy + 10, { ov: OV_PIER });
     for (var py3 = 8; py3 <= 12; py3++) setRec(cx + 21, cy + py3, { ov: OV_PIER });
-    // Dedicated 2×2 South Pier Stone Bastion (dx=17..18, dy=12..13) + 1-tile wood bridge step (18,11) for South Beacon Tower
-    for (var sby = 12; sby <= 13; sby++) {
-      for (var sbx = 17; sbx <= 18; sbx++) setRec(cx + sbx, cy + sby, { g: G_COBBLE });
-    }
-    setRec(cx + 18, cy + 11, { ov: OV_PIER });
 
     // 5. Continuous Sea-Reaching Stone City Walls enclosing the ENTIRE Harbor (North -15 extends to dx=+17 & South +16 extends to dx=+18 straight into open sea; old inland dx=+9 wall removed!)
     // Only leave the 1-tile road opening (wx === 0 / wly === 0) and 2-tile Zeon River opening (wly === 5 || wly === 6) so walls run SOLIDLY into gatehouse/watergate flanks with 0.00px gap!
@@ -558,12 +548,12 @@
       { key: 'wgh_lm_harbor_warehouse', tx: cx + 12.60, ty: cy - 11.4, sizeTiles: 2.25, rot: 0, padX: 1.30, padY: 0.90 },
       { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 8.4, sizeTiles: 1.28, rot: -0.55, padX: 0.85, padY: 0.85 },
       { key: 'barrels_crates', tx: cx + 12.10, ty: cy - 7.8, sizeTiles: 0.95, rot: 0.14, padX: 0.55, padY: 0.55 },
-      { key: 'wgh_lm_lighthouse', tx: cx + 18.0, ty: cy - 2.0, sizeTiles: 2.15, rot: 0, doorTx: cx + 17, doorTy: cy - 2 },
-      { key: 'wgh_lm_south_beacon', tx: cx + 18.0, ty: cy + 13.0, sizeTiles: 1.80, rot: 0, doorTx: cx + 18, doorTy: cy + 12 },
-      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 1.15, sizeTiles: 1.32, rot: 0.72, padX: 0.85, padY: 0.85 },
+      { key: 'wgh_lm_lighthouse', tx: cx + 14.50, ty: cy + 0.50, sizeTiles: 1.88, rot: 0, doorTx: cx + 14, doorTy: cy },
+      { key: 'wgh_lm_south_beacon', tx: cx + 14.50, ty: cy + 10.50, sizeTiles: 1.66, rot: 0, doorTx: cx + 14, doorTy: cy + 10 },
+      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy - 2.05, sizeTiles: 1.28, rot: 0.72, padX: 0.85, padY: 0.85 },
       { key: 'strait_canopy_stall', tx: cx + 12.50, ty: cy + 2.4, sizeTiles: 1.36, rot: 0.03, padX: 0.85, padY: 0.80 },
       { key: 'barrels_crates', tx: cx + 13.55, ty: cy + 3.7, sizeTiles: 0.95, rot: -0.12, padX: 0.55, padY: 0.55 },
-      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.85, sizeTiles: 1.30, rot: 0.78, padX: 0.85, padY: 0.85 },
+      { key: 'harbor_crane_crates', tx: cx + 13.70, ty: cy + 8.05, sizeTiles: 1.28, rot: 0.78, padX: 0.85, padY: 0.85 },
       { key: 'boat_drydock', tx: cx + 12.80, ty: cy + 12.4, sizeTiles: 1.35, rot: 0.14, padX: 0.85, padY: 0.85 },
       { key: 'fish_rack_yard', tx: cx + 12.60, ty: cy + 14.3, sizeTiles: 1.25, rot: -0.06, padX: 0.80, padY: 0.75 },
     ];
@@ -2068,8 +2058,8 @@
   // Authoritative island-wide solid collision hulls for ALL architectural decor landmarks, towers, warehouses, cranes & site huts
   // (Pass-through archways such as city gates & watergate wheel are intentionally omitted so roads/rivers pass cleanly through!)
   var DECOR_COLLISION_RULES = {
-    wgh_lm_lighthouse: { shape: 'circle', r: 0.82 },
-    wgh_lm_south_beacon: { shape: 'circle', r: 0.72 },
+    wgh_lm_lighthouse: { shape: 'circle', r: 0.50 },
+    wgh_lm_south_beacon: { shape: 'circle', r: 0.50 },
     lighthouse_tower: { shape: 'circle', r: 0.80 },
     north_watch_tower: { shape: 'circle', r: 0.62 },
     wgh_lm_clocktower: { shape: 'circle', r: 0.46 },
@@ -5107,9 +5097,13 @@
         }
       }
       if (!liveState.transit && wgh && exitedShop && !sc.indoor) {
-        var dv = DOOR_VEC[exitedShop.door];
-        liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * 0.72;
-        liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * 0.72;
+        var exitSide = exitedShop.door;
+        if (exitedShop.door2 && window.__OI_LAST_EXIT_DIR === 'E') exitSide = exitedShop.door2;
+        window.__OI_LAST_EXIT_DIR = null;
+        var dv = DOOR_VEC[exitSide];
+        var exitOff = exitedShop.door2 ? 0.85 : 0.72;
+        liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * exitOff;
+        liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * exitOff;
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.walkPath = [];
@@ -5212,6 +5206,7 @@
               tx: wgh2.tile[0] + permW.dx,
               ty: wgh2.tile[1] + permW.dy,
               side: permW.door,
+              side2: permW.door2 || null,
               bld: permW.bld,
               label: shortName(td.name || permW.label),
               nodeId: td.node_id,
@@ -5570,18 +5565,38 @@
     }
   }
 
+  function pickDoorSideForPlayer(d, fallbackSide) {
+    var s1 = (d && d.side) || fallbackSide;
+    if (!d || !d.side2) return s1;
+    var v1 = DOOR_VEC[s1], v2 = DOOR_VEC[d.side2];
+    var d1 = Math.hypot(liveState.x - (d.tx + 0.5 + v1[0] * 0.85), liveState.y - (d.ty + 0.5 + v1[1] * 0.85));
+    var d2 = Math.hypot(liveState.x - (d.tx + 0.5 + v2[0] * 0.85), liveState.y - (d.ty + 0.5 + v2[1] * 0.85));
+    return d2 < d1 ? d.side2 : s1;
+  }
+
+  function rememberEnterDoorSide(d) {
+    if (d && d.side2) {
+      window.__OI_LAST_ENTER_SIDE = (liveState.x > d.tx + 0.5) ? 'E' : 'W';
+    } else {
+      window.__OI_LAST_ENTER_SIDE = null;
+    }
+  }
+
   function detectActiveDoor() {
     var best = null, bestD = Infinity;
     for (var i = 0; i < liveState.sceneDoors.length; i++) {
       var d = liveState.sceneDoors[i];
-      var dv = DOOR_VEC[d.side];
-      var doorX = d.tx + 0.5 + dv[0] * 0.5;
-      var doorY = d.ty + 0.5 + dv[1] * 0.5;
-      var outward = (liveState.x - doorX) * dv[0] + (liveState.y - doorY) * dv[1];
-      var lateral = Math.abs((liveState.x - doorX) * (-dv[1]) + (liveState.y - doorY) * dv[0]);
-      if (outward >= 0.04 && outward <= 0.48 && lateral <= 0.34) {
-        var dist = Math.hypot(outward, lateral);
-        if (dist < bestD) { bestD = dist; best = d; }
+      var sides = d.side2 ? [d.side, d.side2] : [d.side];
+      for (var si = 0; si < sides.length; si++) {
+        var dv = DOOR_VEC[sides[si]];
+        var doorX = d.tx + 0.5 + dv[0] * 0.5;
+        var doorY = d.ty + 0.5 + dv[1] * 0.5;
+        var outward = (liveState.x - doorX) * dv[0] + (liveState.y - doorY) * dv[1];
+        var lateral = Math.abs((liveState.x - doorX) * (-dv[1]) + (liveState.y - doorY) * dv[0]);
+        if (outward >= 0.04 && outward <= 0.55 && lateral <= 0.40) {
+          var dist = Math.hypot(outward, lateral);
+          if (dist < bestD) { bestD = dist; best = d; }
+        }
       }
     }
     return best;
@@ -5857,6 +5872,7 @@
     doorPrompt.addEventListener('click', function (e) {
       e.stopPropagation();
       if (!liveState.transit && liveState.activeDoor && liveState.activeDoor.nodeId) {
+        rememberEnterDoorSide(liveState.activeDoor);
         onMoveNode(liveState.activeDoor.nodeId, liveState.x, liveState.y);
       }
     });
@@ -6066,11 +6082,13 @@
         }
       }
       if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
-        var dv = DOOR_VEC[ht.door];
-        var dGoalX = htx + 0.5 + dv[0] * 0.72;
-        var dGoalY = hty + 0.5 + dv[1] * 0.72;
-        setWalkGoal(dGoalX, dGoalY);
         var clickedDoor = liveState.sceneDoorsByKey.get(htx + ',' + hty) || null;
+        var chosenSide = pickDoorSideForPlayer(clickedDoor, ht.door);
+        var dv = DOOR_VEC[chosenSide];
+        var stepOff = (clickedDoor && clickedDoor.side2) ? 0.85 : 0.72;
+        var dGoalX = htx + 0.5 + dv[0] * stepOff;
+        var dGoalY = hty + 0.5 + dv[1] * stepOff;
+        setWalkGoal(dGoalX, dGoalY);
         if (clickedDoor) {
           liveState.pendingEnterDoor = clickedDoor;
         }
@@ -6100,6 +6118,7 @@
       var k = e.key.toLowerCase();
       if ((k === 'e' || k === 'enter') && liveState.activeDoor && liveState.activeDoor.nodeId) {
         e.preventDefault();
+        rememberEnterDoorSide(liveState.activeDoor);
         onMoveNode(liveState.activeDoor.nodeId, liveState.x, liveState.y);
         return;
       }
@@ -8167,6 +8186,7 @@
                       liveState.lastSyncTs = now;
                       liveState.lastSyncedX = liveState.x;
                       liveState.lastSyncedY = liveState.y;
+                      rememberEnterDoorSide(enterD);
                       onMoveNode(enterD.nodeId, liveState.x, liveState.y);
                     } else if (liveState.pendingMoveNode) {
                       var go = liveState.pendingMoveNode;
@@ -8342,9 +8362,11 @@
         for (var di = 0; di < liveState.sceneDoors.length; di++) {
           var d = liveState.sceneDoors[di];
           if (d.nodeId === nodeId) {
-            var dv = DOOR_VEC[d.side];
-            var tx = d.tx + 0.5 + dv[0] * 0.72;
-            var ty = d.ty + 0.5 + dv[1] * 0.72;
+            var chosenS = pickDoorSideForPlayer(d, d.side);
+            var dv = DOOR_VEC[chosenS];
+            var sOff = d.side2 ? 0.85 : 0.72;
+            var tx = d.tx + 0.5 + dv[0] * sOff;
+            var ty = d.ty + 0.5 + dv[1] * sOff;
             liveState.clickRun = !!runFast;
             setWalkGoal(tx, ty);
             liveState.pendingEnterDoor = d;
