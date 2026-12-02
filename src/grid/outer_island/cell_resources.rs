@@ -895,13 +895,28 @@ pub fn settle_sell_specialty_action(
         t
     };
     if let Some(item) = taken {
-        super::live_commodities::store_purchased_specialty_in_town(
+        let sold_slug = item.slug.clone();
+        let buyer_shop = delta
+            .actors
+            .get(&buyer_aid)
+            .map(|b| b.work_node.clone())
+            .unwrap_or_else(|| node.id.clone());
+        let converted = super::real_livelihood::convert_delivered_food_to_shop_rations(
             doc,
             delta,
             &buyer_aid,
-            node.cell_id,
-            item,
+            &buyer_shop,
+            &sold_slug,
         );
+        if converted == 0 {
+            super::live_commodities::store_purchased_specialty_in_town(
+                doc,
+                delta,
+                &buyer_aid,
+                node.cell_id,
+                item,
+            );
+        }
     }
     let buyer_name = delta
         .actors

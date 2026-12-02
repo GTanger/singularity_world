@@ -128,7 +128,7 @@ pub fn collect_nearby_outdoor_bodies(
         .get(exclude_actor_id)
         .and_then(|a| doc.nodes.get(&a.node_id))
         .and_then(|n| settlement_slug_for_node(doc, n));
-    let mut out = Vec::new();
+    let mut ranked: Vec<(f64, String, [f64; 2])> = Vec::new();
     for a in delta.actors.values() {
         if a.actor_id == exclude_actor_id || !a.alive || !a.setup_done || a.active_transit.is_some()
         {
@@ -151,18 +151,23 @@ pub fn collect_nearby_outdoor_bodies(
                 continue;
             }
             let anc = resolve_node_anchor_5m(world, doc, &a.node_id);
-            let coarse_r = radius_tiles + 4.5;
+            let coarse_r = radius_tiles + 5.8;
             if (anc[0] - cx).powi(2) + (anc[1] - cy).powi(2) > coarse_r * coarse_r {
                 continue;
             }
             deterministic_street_spot(world, doc, a, &[])
         };
         let d2 = (fx - cx).powi(2) + (fy - cy).powi(2);
-        if d2 <= r2 {
-            out.push([fx, fy]);
+        if d2 <= r2 && has_5m_sight_line(world, cx, cy, fx, fy) {
+            ranked.push((d2, a.actor_id.clone(), [fx, fy]));
         }
     }
-    out
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    ranked
+        .into_iter()
+        .take(MAX_VISIBLE_5M_ACTORS)
+        .map(|(_, _, pt)| pt)
+        .collect()
 }
 
 /// 判斷發話者與目標人物是否處於合法當面交談距離（室內嚴守同室且無隔牆，室外支援同節點或連續 5m 街區 <= 22.5m 且視線無遮蔽）。
@@ -315,10 +320,10 @@ fn deterministic_street_spot(
     }
     let anchor = resolve_node_anchor_5m(world, doc, &a.node_id);
     let seed = actor_seed(&a.actor_id);
-    let min_sep2 = (MIN_ACTOR_SEP_TILES * 1.15).powi(2);
-    for attempt in 0..16u64 {
+    let min_sep2 = (MIN_ACTOR_SEP_TILES * 1.25).powi(2);
+    for attempt in 0..32u64 {
         let ang = (((seed.wrapping_mul(37).wrapping_add(attempt * 53)) % 360) as f64).to_radians();
-        let rad = 0.45 + ((seed.wrapping_add(attempt * 19) % 24) as f64) * 0.14;
+        let rad = 0.55 + ((seed.wrapping_add(attempt * 19) % 36) as f64) * 0.14;
         let cx = anchor[0] + ang.cos() * rad;
         let cy = anchor[1] + ang.sin() * rad;
         if !can_stand_at_5m(world, cx, cy) || !has_5m_sight_line(world, anchor[0], anchor[1], cx, cy) {
@@ -331,7 +336,15 @@ fn deterministic_street_spot(
             return [cx, cy];
         }
     }
-    anchor
+    let fallback_ang = ((seed % 360) as f64).to_radians();
+    let fallback_rad = 0.30 + (((seed >> 8) % 9) as f64) * 0.08;
+    let fx = anchor[0] + fallback_ang.cos() * fallback_rad;
+    let fy = anchor[1] + fallback_ang.sin() * fallback_rad;
+    if can_stand_at_5m(world, fx, fy) {
+        [fx, fy]
+    } else {
+        anchor
+    }
 }
 
 /// 取得某戶外觀察者在 56m 視距與建築／城牆 LOS 內**真正看得見**的所有戶外人物清單。
@@ -553,7 +566,7 @@ pub fn tick_active_5m_bubble(
             body_idx.insert(a.actor_id.clone(), local_bodies.len());
             local_bodies.push((a.actor_id.clone(), bpt));
         }
-        if a.controller_id.is_none()
+        if !super::live_tide::is_actor_online_protected(a, clock.real_unix)
             && a.active_skirmish.is_none()
             && min_d <= ACTIVE_BUBBLE_RADIUS_TILES
         {
@@ -650,6 +663,34 @@ pub fn tick_active_5m_bubble(
             }
         }
 
+        // 若已抵達 route_plan.front() 對應之戶外節點錨點，平滑交接 node_id 並彈出該段路標，避免巨觀瞬移蒸發。
+        let outdoor_hop_reached: Option<(String, u32)> = delta.actors.get(&aid).and_then(|a| {
+            let next_nid = a.route_plan.front()?;
+            let dst = doc.nodes.get(next_nid)?;
+            if dst.indoor || dst.dungeon {
+                return None;
+            }
+            let anchor = resolve_node_anchor_5m(world, doc, next_nid);
+            let dist = (anchor[0] - cur[0]).hypot(anchor[1] - cur[1]);
+            (dist <= 1.65).then(|| (next_nid.clone(), dst.cell_id))
+        });
+        if let Some((reached_nid, reached_cell)) = outdoor_hop_reached {
+            let keep_xy = [cur[0] as f32, cur[1] as f32];
+            delta.relocate_actor(&aid, &reached_nid, reached_cell, false);
+            if let Some(a) = delta.actors.get_mut(&aid) {
+                a.world_5m_xy = Some(keep_xy);
+                a.route_plan.pop_front();
+                a.walk_waypoints.clear();
+                a.walk_goal_enter_node = None;
+                a.walk_5m_path.clear();
+                a.walk_5m_last_tick_ms = now_ms;
+                a.walk_5m_pause_until_ms = 0;
+                a.mark_mutated();
+            }
+            stepped_count += 1;
+            continue;
+        }
+
         let need_plan = delta.actors.get(&aid).is_some_and(|a| {
             a.walk_5m_path.is_empty() && now_ms >= a.walk_5m_pause_until_ms
         });
@@ -682,6 +723,7 @@ pub fn tick_active_5m_bubble(
                             .into_iter()
                             .map(|[px, py]| [px as f32, py as f32])
                             .collect();
+                        a.walk_5m_last_tick_ms = now_ms;
                     } else {
                         a.walk_5m_pause_until_ms = now_ms + 2_600 + (actor_seed(&aid) % 3_200);
                     }

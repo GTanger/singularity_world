@@ -17,6 +17,7 @@ pub mod chronicle_export;
 pub mod clock_and_lang;
 pub mod commercial_venues;
 pub mod desire_effects;
+pub mod desire_helpers;
 pub mod desire_sim;
 pub mod dialogue_consequence;
 pub mod dialogue_llm;
@@ -103,6 +104,7 @@ pub mod place_registry;
 pub mod population_v6;
 pub mod population_v6_history;
 pub mod population_v6_nodes;
+pub mod real_livelihood;
 #[cfg(test)]
 mod rural_ecosystem_tests;
 #[cfg(test)]

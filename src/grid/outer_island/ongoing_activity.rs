@@ -293,17 +293,27 @@ pub fn start_claim_dock_haul(
     {
         return Err("你手頭已有正在進行的活計，請先送達或放下手頭貨箱。".to_string());
     }
-    let has_dock_clerk = delta.node_occupants.get(&node.id).is_some_and(|occ| {
-        occ.iter().any(|oid| {
-            oid != aid
-                && delta.actors.get(oid).is_some_and(|o| {
-                    o.alive
-                        && o.setup_done
-                        && o.node_id == node.id
-                        && matches!(o.role.as_str(), "港務記籌手" | "碼頭苦力")
-                })
-        })
+    let is_self_dock_staff = delta.actors.get(aid).is_some_and(|a| {
+        matches!(
+            a.role.as_str(),
+            "港務記籌手" | "碼頭苦力" | "扛包理艙手" | "理貨記籌手" | "跑街送貨手"
+        )
     });
+    let has_dock_clerk = is_self_dock_staff
+        || delta.node_occupants.get(&node.id).is_some_and(|occ| {
+            occ.iter().any(|oid| {
+                oid != aid
+                    && delta.actors.get(oid).is_some_and(|o| {
+                        o.alive
+                            && o.setup_done
+                            && o.node_id == node.id
+                            && matches!(
+                                o.role.as_str(),
+                                "港務記籌手" | "碼頭苦力" | "扛包理艙手" | "理貨記籌手"
+                            )
+                    })
+            })
+        });
     if !has_dock_clerk {
         return Err("棧橋記籌案前此刻暫無人看顧竹籌，稍候記籌手回到岸邊再領箱吧。".to_string());
     }

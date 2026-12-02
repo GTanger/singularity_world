@@ -23,10 +23,14 @@ pub struct BellDecisionIndex {
     pub creditor_to_overdue_debtor: BTreeMap<String, String>,
     pub debtors_with_unpaid_record: BTreeSet<String>,
     pub venue_load: BTreeMap<String, usize>,
+    /// 各核心鎮真實營業中之鋪主索引（`town_cell_id -> Vec<(actor_id, work_node, shop_kind)>`），供 $O(1)$ 買家媒合。
+    pub shop_buyers_by_town: BTreeMap<u32, Vec<(String, String, &'static str)>>,
+    /// 農戶已開墾田地索引（`owner_id -> (node_id, earliest_mature_day)`），供 $O(1)$ 查詢成熟田。
+    pub farm_plot_by_owner: BTreeMap<String, (String, i64)>,
 }
 
 impl BellDecisionIndex {
-    pub fn build(delta: &IslandWorldDelta) -> Self {
+    pub fn build(doc: &WorldStaticDoc, delta: &IslandWorldDelta) -> Self {
         let hh_larders = super::household_economy::build_household_larder_index(delta);
         let mut debtor_to_creditor = BTreeMap::new();
         let mut creditor_to_overdue_debtor = BTreeMap::new();
@@ -56,6 +60,8 @@ impl BellDecisionIndex {
                 venue_load.insert(nid.clone(), set.len());
             }
         }
+        let mut shop_buyers_by_town: BTreeMap<u32, Vec<(String, String, &'static str)>> =
+            BTreeMap::new();
         for a in delta.actors.values() {
             if !a.alive || !a.setup_done {
                 continue;
@@ -70,6 +76,29 @@ impl BellDecisionIndex {
             {
                 *venue_load.entry(dst.to_string()).or_insert(0) += 1;
             }
+            if let Some(wnd) = doc.nodes.get(&a.work_node)
+                && wnd.kind == "shop"
+                && super::shop_leases::actor_operates_shop(delta, &a.actor_id, &a.work_node)
+            {
+                let tcid = super::rural_migrate::nearest_core_town_cell_id(doc, wnd.cell_id);
+                let skind = super::shop_leases::infer_shop_kind(wnd);
+                shop_buyers_by_town.entry(tcid).or_default().push((
+                    a.actor_id.clone(),
+                    a.work_node.clone(),
+                    skind,
+                ));
+            }
+        }
+        let mut farm_plot_by_owner: BTreeMap<String, (String, i64)> = BTreeMap::new();
+        for plot in delta.farm_plots.values() {
+            farm_plot_by_owner
+                .entry(plot.owner_id.clone())
+                .and_modify(|e| {
+                    if plot.mature_day < e.1 {
+                        *e = (plot.node_id.clone(), plot.mature_day);
+                    }
+                })
+                .or_insert_with(|| (plot.node_id.clone(), plot.mature_day));
         }
         Self {
             hh_larders,
@@ -77,6 +106,8 @@ impl BellDecisionIndex {
             creditor_to_overdue_debtor,
             debtors_with_unpaid_record,
             venue_load,
+            shop_buyers_by_town,
+            farm_plot_by_owner,
         }
     }
 

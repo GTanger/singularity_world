@@ -211,17 +211,23 @@ fn count_actor_edible_home_rations(a: &UnifiedMindBody) -> u32 {
             .map(|i| i.count)
             .sum()
     });
-    let in_bag: u32 = if a.controller_id.is_some() {
-        0
-    } else {
-        a.backpack
-            .iter()
-            .filter(|i| {
-                i.slug == HOME_RATION_SLUG && i.bound_owner.is_none() && i.stolen_from.is_none()
-            })
-            .map(|i| i.count)
-            .sum()
-    };
+    let in_bag: u32 = a
+        .backpack
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.slug.as_str(),
+                HOME_RATION_SLUG
+                    | "rye_bread"
+                    | "wild_berries"
+                    | "shellfish_meat"
+                    | "fresh_fish_basket"
+                    | "salt_fish_barrel"
+            ) && i.bound_owner.is_none()
+                && i.stolen_from.is_none()
+        })
+        .map(|i| i.count)
+        .sum();
     in_box.saturating_add(in_bag)
 }
 
@@ -239,7 +245,7 @@ pub(super) fn make_home_ration(count: u32) -> CarryItem {
 pub fn build_household_larder_index(delta: &IslandWorldDelta) -> BTreeMap<String, u32> {
     let mut out: BTreeMap<String, u32> = BTreeMap::new();
     for a in delta.actors.values() {
-        if !a.alive || a.controller_id.is_some() || a.actor_id.starts_with("pl:") {
+        if !a.alive {
             continue;
         }
         let key = household_bucket_key(a);
@@ -306,19 +312,14 @@ pub fn ensure_household_larders_seeded_once(delta: &mut IslandWorldDelta) {
 }
 
 pub fn count_household_larder_rations(delta: &IslandWorldDelta, actor: &UnifiedMindBody) -> u32 {
-    if actor.controller_id.is_some() || actor.actor_id.starts_with("pl:") {
+    if actor.household_id.is_empty() {
         return count_actor_edible_home_rations(actor);
     }
     let my_bucket = household_bucket_key(actor);
     delta
         .actors
         .values()
-        .filter(|o| {
-            o.alive
-                && o.controller_id.is_none()
-                && !o.actor_id.starts_with("pl:")
-                && household_bucket_key(o) == my_bucket
-        })
+        .filter(|o| o.alive && household_bucket_key(o) == my_bucket)
         .map(count_actor_edible_home_rations)
         .fold(0u32, u32::saturating_add)
 }
@@ -358,16 +359,31 @@ fn deduct_one_edible_from_actor(a: &mut UnifiedMindBody, home_key: &str) -> bool
     {
         return true;
     }
-    deduct_clean_slug_one(&mut a.backpack, HOME_RATION_SLUG)
+    if deduct_clean_slug_one(&mut a.backpack, HOME_RATION_SLUG)
+        || deduct_clean_slug_one(&mut a.backpack, "rye_bread")
+        || deduct_clean_slug_one(&mut a.backpack, "wild_berries")
+        || deduct_clean_slug_one(&mut a.backpack, "shellfish_meat")
+    {
+        return true;
+    }
+    if deduct_clean_slug_one(&mut a.backpack, "fresh_fish_basket")
+        || deduct_clean_slug_one(&mut a.backpack, "salt_fish_barrel")
+    {
+        // 一筐鮮魚／一桶鹹魚份量充足：現煮果腹之餘，其餘裝成 3 份家常魚乾口糧存進自家木箱
+        let hv = a.inn_lockers.entry(home_key.to_string()).or_default();
+        add_carry_item(hv, make_home_ration(3));
+        return true;
+    }
+    false
 }
 
-/// H1 + R2-L5 修正：離線玩家絕不自動扣糧；家戶開伙優先透過 `ltm.social` 同屋親眷 $O(1)$ 查表取糧！
+/// 玩家 ≡ NPC 統一開伙規則：優先取自己木箱／行囊存糧，其次向同住親眷家戶共糧取用；無糧且飢餓 >= 62 觸發生計憂慮。
 pub fn try_consume_household_meal(
     delta: &mut IslandWorldDelta,
     actor_id: &str,
     abs_bell: i64,
 ) -> bool {
-    let (home_key, hh_bucket, is_player, cohabitant_ids) = {
+    let (home_key, hh_bucket, has_household, cohabitant_ids) = {
         let Some(a) = delta.actors.get(actor_id) else {
             return false;
         };
@@ -376,31 +392,26 @@ pub fn try_consume_household_meal(
             .ltm
             .social
             .values()
-            .filter(|s| s.cohabiting && !s.target_id.starts_with("pl:"))
+            .filter(|s| s.cohabiting)
             .map(|s| s.target_id.clone())
             .collect();
         (
             effective_home_node(a).to_string(),
             household_bucket_key(a),
-            a.controller_id.is_some() || a.actor_id.starts_with("pl:"),
+            !a.household_id.is_empty(),
             cohabs,
         )
     };
-    if is_player {
-        return false;
-    }
 
     let mut consumed = delta
         .actors
         .get_mut(actor_id)
         .is_some_and(|a| deduct_one_edible_from_actor(a, &home_key));
 
-    if !consumed {
+    if !consumed && has_household {
         for cid in cohabitant_ids {
             let p_home_opt = delta.actors.get(&cid).and_then(|o| {
                 (o.alive
-                    && o.controller_id.is_none()
-                    && !o.actor_id.starts_with("pl:")
                     && household_bucket_key(o) == hh_bucket
                     && count_actor_edible_home_rations(o) > 0)
                     .then(|| effective_home_node(o).to_string())
@@ -416,7 +427,7 @@ pub fn try_consume_household_meal(
         }
     }
 
-    if !consumed {
+    if !consumed && has_household {
         // 優先掃描同住屋（node_occupants）成員，避免萬人規模下全島 O(N) 線性掃描
         let provider_opt = delta
             .node_occupants
@@ -427,8 +438,6 @@ pub fn try_consume_household_meal(
                 let o = delta.actors.get(oid)?;
                 (oid != actor_id
                     && o.alive
-                    && o.controller_id.is_none()
-                    && !o.actor_id.starts_with("pl:")
                     && household_bucket_key(o) == hh_bucket
                     && count_actor_edible_home_rations(o) > 0)
                     .then(|| (oid.clone(), effective_home_node(o).to_string()))
@@ -454,7 +463,6 @@ pub fn try_consume_household_meal(
     }
 
     if let Some(a) = delta.actors.get_mut(actor_id)
-        && a.controller_id.is_none()
         && a.mind.stm.affect.hunger >= 62
     {
         let innate = derive_innate_persona(a.soul_seed.max(1));
@@ -472,7 +480,7 @@ pub fn try_consume_household_meal(
     false
 }
 
-/// H2 修正：驗貨與扣貨嚴格統一於 `count_box_home_rations_only` / `deduct_box_home_rations`，先成功扣貨再轉帳入倉，零口糧增生！
+/// H2 修正：驗貨與扣貨嚴格統一於 `count_box_home_rations_only` / `deduct_box_home_rations`，先成功扣貨再轉帳入倉，零口糧增生（玩家 ≡ NPC 共用）！
 pub fn try_restock_household_larder(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
@@ -485,11 +493,8 @@ pub fn try_restock_household_larder(
         let Some(a) = delta.actors.get(buyer_id) else {
             return false;
         };
-        if a.controller_id.is_some() || a.actor_id.starts_with("pl:") {
-            return false;
-        }
         let hk = effective_home_node(a).to_string();
-        let cid = doc.nodes.get(&hk).map_or(4616, |n| n.cell_id);
+        let cid = doc.nodes.get(&a.node_id).or_else(|| doc.nodes.get(&hk)).map_or(4616, |n| n.cell_id);
         (hk, a.display_name.clone(), cid, a.copper)
     };
     let can_open_credit = cur_copper < 2
@@ -637,16 +642,17 @@ pub fn settle_daily_town_livelihood_and_levy(
         let mut cell_masters: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         let mut cell_helpers: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         let mut cell_low_workers: BTreeMap<u32, Vec<(String, String)>> = BTreeMap::new();
-        let mut producers: Vec<(String, u32, u32, String, String)> = Vec::new();
-        let mut public_workers: Vec<(String, String)> = Vec::new();
-        let mut town_larder_caps: BTreeMap<u32, u32> = BTreeMap::new();
 
         for (aid, a) in &delta.actors {
-            if !a.alive || !a.setup_done || a.controller_id.is_some() || aid.starts_with("pl:") {
+            if !a.alive || !a.setup_done {
                 continue;
             }
             let hk = effective_home_node(a).to_string();
-            let raw_cid = doc.nodes.get(&hk).map_or(4616, |n| n.cell_id);
+            let raw_cid = doc
+                .nodes
+                .get(&a.node_id)
+                .or_else(|| doc.nodes.get(&hk))
+                .map_or(4616, |n| n.cell_id);
             let cid = super::rural_migrate::nearest_core_town_cell_id(doc, raw_cid);
             if a.copper < 120 {
                 cell_low_workers
@@ -654,129 +660,21 @@ pub fn settle_daily_town_livelihood_and_levy(
                     .or_default()
                     .push((aid.clone(), a.display_name.clone()));
             }
-            if is_food_producer_role(&a.role) {
-                producers.push((aid.clone(), raw_cid, cid, hk, a.display_name.clone()));
-            } else if is_public_works_role(&a.role)
-                || (a.household_id.starts_with("hh:burg_") && a.copper < 72)
-            {
-                public_workers.push((aid.clone(), a.display_name.clone()));
-            } else if is_craft_or_shop_master_role(&a.role) && a.copper >= 28 {
+            if is_craft_or_shop_master_role(&a.role) && a.copper >= 28 {
                 cell_masters.entry(cid).or_default().push(aid.clone());
-            } else if is_helper_or_apprentice_role(&a.role) {
+            } else if is_helper_or_apprentice_role(&a.role)
+                && a.node_id == a.work_node
+                && doc.nodes.get(&a.work_node).is_some_and(|n| n.kind == "shop")
+            {
+                // 僅對真正到舖內現場當值之學徒／幫手結算舖頭工錢，杜絕隔空自動發薪
                 cell_helpers.entry(cid).or_default().push(aid.clone());
             }
         }
-        for c in doc.cells.values() {
-            if c.kind == "settlement" {
-                town_larder_caps.insert(
-                    c.cell_id,
-                    super::economy_valves::town_tavern_larder_cap(doc, delta, c.cell_id),
-                );
-            }
-        }
 
-        // 1. 農漁獵戶依水患、墾田與地塊實存產出當日真實口糧；未斷橋未封鎖者餘糧方可運售區域酒館
-        for (pid, raw_cid, cid, home_node, pname) in producers {
-            let daily_yield =
-                super::live_commodities::harvest_daily_producer_rations(doc, delta, raw_cid);
-            if let Some(p) = delta.actors.get_mut(&pid) {
-                let cur = count_box_home_rations_only(p, &home_node);
-                if cur < MAX_HOUSEHOLD_LARDER {
-                    let add_n = (MAX_HOUSEHOLD_LARDER - cur).min(daily_yield);
-                    let bv = p.inn_lockers.entry(home_node.clone()).or_default();
-                    add_carry_item(bv, make_home_ration(add_n));
-                    p.mind.stm.today_goal_progressed = true;
-                    p.mark_mutated();
-                }
-            }
-
-            if !super::live_commodities::can_deliver_surplus_to_town(doc, delta, raw_cid, cid) {
-                continue;
-            }
-            let town_cap = town_larder_caps
-                .get(&cid)
-                .copied()
-                .unwrap_or(MAX_TAVERN_LARDER);
-            if let Some((Some(tav_nid), Some(ik_id))) = cell_tavern_cache.get(&cid)
-                && ik_id != &pid
-            {
-                for _batch in 0..4 {
-                    let can_sell = delta
-                        .actors
-                        .get(&pid)
-                        .is_some_and(|p| count_box_home_rations_only(p, &home_node) >= 5);
-                    let tav_stk = delta
-                        .actors
-                        .get(ik_id)
-                        .map_or(0, |ik| count_box_home_rations_only(ik, tav_nid));
-                    let wholesale_copper = if tav_stk < 15 { 3 } else { 2 };
-                    if !can_sell || tav_stk >= town_cap {
-                        break;
-                    }
-                    let payer_id = if delta
-                        .actors
-                        .get(ik_id)
-                        .is_some_and(|ik| ik.copper >= wholesale_copper + 12)
-                    {
-                        ik_id.as_str()
-                    } else if delta.municipal_treasury_copper
-                        > eco.treasury_food_stabilize_floor + wholesale_copper
-                    {
-                        "municipal_treasury"
-                    } else {
-                        break;
-                    };
-                    let deducted = delta
-                        .actors
-                        .get_mut(&pid)
-                        .is_some_and(|p| deduct_box_home_rations(p, &home_node, 3));
-                    if !deducted {
-                        break;
-                    }
-                    if delta.transfer_copper(
-                        clock.game_days,
-                        clock.bell_index,
-                        "tavern_provision_buy",
-                        payer_id,
-                        &pid,
-                        wholesale_copper,
-                        format!("酒館向{}收購新鮮魚麥食材", pname),
-                    ) {
-                        if let Some(p) = delta.actors.get_mut(&pid) {
-                            p.mark_mutated();
-                        }
-                        if let Some(ik) = delta.actors.get_mut(ik_id) {
-                            let tv = ik.inn_lockers.entry(tav_nid.clone()).or_default();
-                            add_carry_item(tv, make_home_ration(3));
-                            ik.mark_mutated();
-                        }
-                    } else if let Some(p) = delta.actors.get_mut(&pid) {
-                        let pv = p.inn_lockers.entry(home_node.clone()).or_default();
-                        add_carry_item(pv, make_home_ration(3));
-                        break;
-                    }
-                }
-            }
-        }
-
-        // 2. 鋪主與富裕產糧大戶發放幫手與學徒日常工錢
+        // 1. 廢除鐘點 5 後台憑空灌糧與隔空賣糧假帳：所有魚、麥、口糧改由實地捕撈、耕作與市集交易產出！
+        // 2. 鋪主對真正到店當值之幫手與學徒發放實薪
         for (cid, helpers) in cell_helpers {
-            let mut employers = cell_masters.get(&cid).cloned().unwrap_or_default();
-            if employers.len() < 4 {
-                for (aid, a) in &delta.actors {
-                    if a.alive
-                        && !aid.starts_with("pl:")
-                        && a.controller_id.is_none()
-                        && a.copper >= 95
-                        && doc
-                            .nodes
-                            .get(&a.home_node)
-                            .is_some_and(|n| n.cell_id == cid)
-                    {
-                        employers.push(aid.clone());
-                    }
-                }
-            }
+            let employers = cell_masters.get(&cid).cloned().unwrap_or_default();
             if employers.is_empty() {
                 continue;
             }
@@ -807,7 +705,7 @@ pub fn settle_daily_town_livelihood_and_levy(
             }
         }
 
-        // 2b. 穩定閥 2：富商多管道比例回流（動態僱工 ＋ 實體工坊委託，取代 6 人硬上限）
+        // 2b. 實體工坊修繕原料委託（實扣原料換取工錢，不憑空發薪）
         super::economy_valves::settle_wealth_recycling_and_craft_commissions(
             doc,
             delta,
@@ -815,15 +713,13 @@ pub fn settle_daily_town_livelihood_and_levy(
             &cell_low_workers,
         );
 
-        // 2c. R4-H1：鎮內工匠加工原料交付港務公用（採購批數與公庫門檻依 EconomicScale 縮放）
+        // 2c. 鎮內工匠（玩家 ≡ NPC 共用）實扣舖倉原料交付港務公用
         let craft_ids: Vec<String> = delta
             .actors
             .iter()
             .filter_map(|(aid, a)| {
                 (a.alive
                     && a.setup_done
-                    && a.controller_id.is_none()
-                    && !aid.starts_with("pl:")
                     && a.inn_lockers.get(&a.work_node).is_some_and(|v| {
                         v.iter().any(|i| {
                             matches!(i.slug.as_str(), "iron_ore" | "driftwood" | "herb_bundle")
@@ -920,45 +816,7 @@ pub fn settle_daily_town_livelihood_and_levy(
             }
         }
 
-        // 3. 港務公庫發放公共勞務薪餉（隨全島經濟比例尺與公庫充裕度調節 1..=3 銅）
-        let wage_amt = if delta.municipal_treasury_copper >= eco.treasury_wage_high {
-            3
-        } else {
-            1 + i64::from(delta.municipal_treasury_copper >= eco.treasury_wage_mid)
-        };
-        let pw_len = public_workers.len();
-        let pw_off = if pw_len > 0 {
-            (clock.game_days.unsigned_abs() as usize * 17) % pw_len
-        } else {
-            0
-        };
-        for i in 0..pw_len {
-            if delta.municipal_treasury_copper <= eco.treasury_wage_floor {
-                break;
-            }
-            let (ref wid, ref wname) = public_workers[(pw_off + i) % pw_len];
-            if delta.transfer_copper(
-                clock.game_days,
-                clock.bell_index,
-                "municipal_wage",
-                "municipal_treasury",
-                wid,
-                wage_amt,
-                format!("港務公庫發放{}當值薪餉", wname),
-            ) && let Some(w) = delta.actors.get_mut(wid)
-            {
-                w.mind.stm.today_goal_progressed = true;
-                w.mark_mutated();
-            }
-        }
-
-        // 4. 穩定閥 3：日間工食供膳與以工抵糧非現金緩衝（嚴格物資守恆）
-        super::economy_valves::settle_non_cash_subsistence_buffers(
-            doc,
-            delta,
-            clock,
-            cell_tavern_cache,
-        );
+        // 3. 廢除無條件隔空發放港務公庫薪餉：改由真實完成碼頭搬運（haul_dock_cargo）與巡城巡防（patrol_beat）現場領餉！
     }
 
     if clock.bell_index == 8 {
@@ -970,8 +828,7 @@ pub fn settle_daily_town_livelihood_and_levy(
             .actors
             .iter()
             .filter_map(|(aid, a)| {
-                if !a.alive || !a.setup_done || a.controller_id.is_some() || aid.starts_with("pl:")
-                {
+                if !a.alive || !a.setup_done {
                     return None;
                 }
                 let operates_active_shop =

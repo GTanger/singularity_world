@@ -297,7 +297,7 @@ pub fn step_autonomous_skirmishes_and_transits(
             a.alive
                 && a.setup_done
                 && (a.active_skirmish.is_some() || a.active_transit.is_some())
-                && a.controller_id.is_none()
+                && !super::live_tide::is_actor_online_protected(a, clock.real_unix)
         })
         .map(|(id, a)| (splitmix64(a.soul_seed ^ (abs_step as u64)), id.clone()))
         .collect();

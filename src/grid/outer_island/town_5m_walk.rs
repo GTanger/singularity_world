@@ -292,14 +292,14 @@ pub fn step_5m_dir_with_bodies(
                     }
                 }
             }
-            // 僅在四面緊貼包圍（半徑 1.75m 內 >= 4 名近身人物完全鎖死去路）時允許 0.45x 脫困，絕不在 1~3 人正常相遇時穿身！
+            // 僅在多人貼身圍堵（半徑 2.6m 內 >= 3 名近身人物且側避全失敗）時允許 0.45x 脫困，絕不在 1~2 人正常相遇時穿身！
             if !moved && blocked_by_person {
-                let tight_r2 = (MIN_ACTOR_SEP_TILES * 1.45).powi(2);
+                let tight_r2 = (MIN_ACTOR_SEP_TILES * 2.2).powi(2);
                 let tight_blockers = bodies
                     .iter()
                     .filter(|&&[bx, by]| (bx - cur_x).powi(2) + (by - cur_y).powi(2) <= tight_r2)
                     .count();
-                if tight_blockers >= 4 {
+                if tight_blockers >= 3 {
                     let sq_x = cur_x + mx * (sub_d * 0.45);
                     let sq_y = cur_y + my * (sub_d * 0.45);
                     if can_stand_at_5m(world, sq_x, sq_y) {
@@ -354,11 +354,11 @@ fn wgh_node_offset(node_id: &str) -> Option<[i32; 2]> {
         "oi:white_gull_harbor:south_beacon" => Some([14, 10]),
         "oi:white_gull_harbor:craft_south_st" => Some([0, -5]),
         "oi:white_gull_harbor:smithy_st" => Some([0, -10]),
-        "oi:white_gull_harbor:north_gate" => Some([0, -15]),
+        "oi:white_gull_harbor:north_gate" => Some([0, -16]),
         "oi:white_gull_harbor:white_gull_bridge" => Some([0, 5]),
         "oi:white_gull_harbor:river_tavern_st" => Some([0, 9]),
         "oi:white_gull_harbor:tavern_st" => Some([0, 13]),
-        "oi:white_gull_harbor:south_gate" => Some([0, 16]),
+        "oi:white_gull_harbor:south_gate" => Some([0, 18]),
         "oi:white_gull_harbor:citadel_gate" => Some([-5, 0]),
         "oi:white_gull_harbor:west_watergate_bridge" => Some([-9, 5]),
         "oi:white_gull_harbor:cooper_ln" => Some([5, -5]),

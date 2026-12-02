@@ -642,6 +642,7 @@ pub fn apply_peer_assist_skirmish(
                     vessel_meta: None,
                     gear_meta: None,
                     manual_meta: None,
+                    spoil_after_day: None,
                 },
             );
         }

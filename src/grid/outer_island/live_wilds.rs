@@ -302,16 +302,17 @@ pub fn tick_daily_live_wilds(
                     if escorted {
                         return None;
                     }
-                    let victim_id =
-                        v.passengers
-                            .iter()
-                            .find(|pid| {
-                                delta.actors.get(*pid).is_some_and(|p| {
-                                    p.controller_id.is_none() && p.copper >= toll_amt
-                                })
-                            })
-                            .cloned()
-                            .unwrap_or_else(|| "municipal_treasury".to_string());
+                    let victim_id = v
+                        .passengers
+                        .iter()
+                        .find(|pid| {
+                            delta
+                                .actors
+                                .get(*pid)
+                                .is_some_and(|p| p.alive && p.copper >= toll_amt)
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| "municipal_treasury".to_string());
                     Some((v_idx, cur_vnid.clone(), victim_id))
                 });
             if let Some((v_idx, stop_nid, victim_id)) = target_car {

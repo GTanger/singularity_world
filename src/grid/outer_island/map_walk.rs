@@ -408,6 +408,36 @@ pub fn step_npc_grid_walk_tick(
         return;
     }
 
+    // 活躍 5m 氣泡讓權保護：若角色在戶外且近 8 秒內正由 5m 氣泡平滑推進同鎮移動，巨觀步進讓權避免在玩家眼前瞬移蒸發。
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let bubble_owned = delta.actors.get(aid).is_some_and(|a| {
+        if a.world_5m_xy.is_none()
+            || a.walk_5m_last_tick_ms == 0
+            || now_ms.saturating_sub(a.walk_5m_last_tick_ms) > 8_000
+        {
+            return false;
+        }
+        let Some(cnd) = doc.nodes.get(&a.node_id) else {
+            return false;
+        };
+        if cnd.indoor || cnd.dungeon {
+            return false;
+        }
+        let Some(next_nid) = a.route_plan.front() else {
+            return !a.walk_5m_path.is_empty() || a.walk_5m_pending_door.is_some();
+        };
+        doc.nodes.get(next_nid).is_some_and(|dst| {
+            !dst.dungeon
+                && super::movement::settlement_slug_for_node(doc, cnd)
+                    == super::movement::settlement_slug_for_node(doc, dst)
+        })
+    });
+    if bubble_owned {
+        return;
+    }
+
     let high_tide = is_high_tide_slot(derive_tide_clock_details(clock).tide_slot);
     let mut budget = max_tiles;
     let mut hop_guard = 0usize;

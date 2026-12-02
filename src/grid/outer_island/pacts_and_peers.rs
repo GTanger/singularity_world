@@ -361,6 +361,7 @@ pub fn accept_escrow_pact(
                     vessel_meta: None,
                     gear_meta: None,
                     manual_meta: None,
+                    spoil_after_day: None,
                 },
             );
             con.mark_mutated();

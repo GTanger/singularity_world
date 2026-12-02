@@ -39,7 +39,7 @@ impl EconomicScale {
         let alive_npcs = delta
             .actors
             .values()
-            .filter(|a| a.alive && a.setup_done && a.controller_id.is_none() && !a.actor_id.starts_with("pl:"))
+            .filter(|a| a.alive && a.setup_done)
             .count();
         let pop_milli = (alive_npcs as i64).max(1_000);
         let money_milli = if delta.genesis_total_copper > 0 {
@@ -165,7 +165,7 @@ pub fn settle_wealth_recycling_and_craft_commissions(
     let mut cell_artisans: BTreeMap<u32, Vec<(String, String, String)>> = BTreeMap::new();
 
     for (aid, a) in &delta.actors {
-        if !a.alive || !a.setup_done || a.controller_id.is_some() || aid.starts_with("pl:") {
+        if !a.alive || !a.setup_done {
             continue;
         }
         let hk = effective_home_node(a);
@@ -264,46 +264,8 @@ pub fn settle_wealth_recycling_and_craft_commissions(
             }
         }
 
-        // 管道 B：動態比例僱工（名額依超額現金比例擴張，不再寫死 6 人，優先流向同鎮底層）
-        let Some(local_workers) = cell_low_workers.get(&cid) else {
-            continue;
-        };
-        if local_workers.is_empty() {
-            continue;
-        }
-        let cur_copper = delta.actors.get(&pid).map_or(0, |a| a.copper);
-        let excess = (cur_copper - reserve).max(0);
-        let hire_slots = ((excess / 36) as usize).clamp(2, 40).min(local_workers.len());
-        let base_off = (clock.game_days.unsigned_abs() as usize) * 7;
-
-        for slot in 0..hire_slots {
-            if delta.actors.get(&pid).is_none_or(|p| p.copper < reserve) {
-                break;
-            }
-            let (wid, wname) = &local_workers[(base_off + slot) % local_workers.len()];
-            if wid == &pid {
-                continue;
-            }
-            let wage = if excess >= 360 { 5 } else { 4 };
-            let paid = delta.transfer_copper(
-                clock.game_days,
-                clock.bell_index,
-                "tavern_upkeep",
-                &pid,
-                wid,
-                wage,
-                format!("{pname}僱請{wname}修繕屋瓦水渠、搬貨添柴"),
-            );
-            if paid {
-                if let Some(p) = delta.actors.get_mut(&pid) {
-                    p.mark_mutated();
-                }
-                if let Some(w) = delta.actors.get_mut(wid) {
-                    w.mind.stm.today_goal_progressed = true;
-                    w.mark_mutated();
-                }
-            }
-        }
+        // 管道 B 已廢除無勞務隔空派薪：底層銅幣改由實地捕魚／耕作／搬運碼頭貨／巡城巡防之真實成交與勞務流回！
+        let _ = cell_low_workers;
     }
 }
 
@@ -323,7 +285,7 @@ pub fn settle_non_cash_subsistence_buffers(
     let mut needy_actors: Vec<(String, u32, String, bool)> = Vec::new();
 
     for (aid, a) in &delta.actors {
-        if !a.alive || !a.setup_done || a.controller_id.is_some() || aid.starts_with("pl:") {
+        if !a.alive || !a.setup_done {
             continue;
         }
         let hk = effective_home_node(a).to_string();
@@ -446,7 +408,7 @@ pub fn settle_daily_physical_depreciation_and_repair(
     let mut repair_candidates: Vec<(String, u32, String)> = Vec::new();
 
     for (aid, a) in &delta.actors {
-        if !a.alive || !a.setup_done || a.controller_id.is_some() || aid.starts_with("pl:") {
+        if !a.alive || !a.setup_done {
             continue;
         }
         let hk = effective_home_node(a);

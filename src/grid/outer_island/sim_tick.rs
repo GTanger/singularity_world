@@ -519,6 +519,9 @@ pub fn tick_outer_island_world(
         super::live_lifecycle::tick_daily_lifecycle(doc, delta, &missed_clk);
         settle_due_contracts(doc, delta, &missed_clk);
     }
+    if clock.bell_index == 3 {
+        let _ = super::real_livelihood::expire_perishable_items_for_day(delta, clock.game_days);
+    }
     delta.last_settled_bell = abs_bell;
 
     let mut ranked_ids: Vec<(u64, String)> = delta
@@ -535,7 +538,7 @@ pub fn tick_outer_island_world(
     let all_ids: Vec<String> = ranked_ids.into_iter().map(|(_, id)| id).collect();
     let parity_claimed =
         super::unified_kernel::execute_player_parity_bell_actions(doc, delta, clock, &all_ids);
-    let mut bell_idx_cache = BellDecisionIndex::build(delta);
+    let mut bell_idx_cache = BellDecisionIndex::build(doc, delta);
     for aid in &all_ids {
         let mut pay_innkeeper: Option<(String, String, String, i64, String)> = None;
         let mut open_meal_tab: Option<(String, String, i64, String)> = None;
@@ -553,7 +556,7 @@ pub fn tick_outer_island_world(
             .map_or(0, |a| bell_idx_cache.larder_of(a));
         let has_unpaid_debt = bell_idx_cache.debtors_with_unpaid_record.contains(aid);
         let co_rival_opt = delta.actors.get(aid).and_then(|a| {
-            if a.controller_id.is_some() {
+            if super::live_tide::is_actor_online_protected(a, clock.real_unix) {
                 return None;
             }
             let sleep_home = a
@@ -570,11 +573,10 @@ pub fn tick_outer_island_world(
                     oid != aid
                         && delta.actors.get(oid).is_none_or(|o| {
                             (o.household_id.is_empty() || o.household_id != a.household_id)
-                                && !(o.controller_id.is_some()
-                                    && !super::live_tide::is_actor_online_protected(
-                                        o,
-                                        clock.real_unix,
-                                    ))
+                                && !super::live_tide::is_actor_online_protected(
+                                    o,
+                                    clock.real_unix,
+                                )
                         })
                         && a.mind.ltm.social.get(oid).is_some_and(|s| {
                             !s.cohabiting
@@ -596,17 +598,20 @@ pub fn tick_outer_island_world(
             {
                 return None;
             }
-            if a.controller_id.is_some() {
-                return None;
-            }
             let innate = derive_innate_persona(a.soul_seed.max(1));
-            let sleep_home = a
-                .owned_house_node
-                .as_deref()
-                .unwrap_or(a.home_node.as_str());
-            let home_cell = doc.nodes.get(sleep_home).map_or(4616, |n| n.cell_id);
+            let local_cell = doc
+                .nodes
+                .get(&a.node_id)
+                .map(|n| super::rural_migrate::nearest_core_town_cell_id(doc, n.cell_id))
+                .unwrap_or_else(|| {
+                    let sleep_home = a
+                        .owned_house_node
+                        .as_deref()
+                        .unwrap_or(a.home_node.as_str());
+                    doc.nodes.get(sleep_home).map_or(4616, |n| n.cell_id)
+                });
             let (tav_opt, ik_opt) = cell_tavern_cache
-                .get(&home_cell)
+                .get(&local_cell)
                 .map_or((None, None), |(t, k)| (t.as_deref(), k.as_deref()));
             Some(evaluate_personalized_desire(
                 doc,
@@ -680,7 +685,7 @@ pub fn tick_outer_island_world(
             continue;
         }
 
-        let mut need_offline_shelter = false;
+        let mut deferred_local_route: Option<(&'static str, String, String)> = None;
         if let Some(a) = delta.actors.get_mut(aid) {
             if !a.alive || !a.setup_done {
                 continue;
@@ -701,15 +706,33 @@ pub fn tick_outer_island_world(
                 mutated = true;
             }
 
-            let sleep_home = a
-                .owned_house_node
-                .clone()
-                .unwrap_or_else(|| a.home_node.clone());
-            let in_bed_now = super::live_tide::has_real_indoor_bed(doc, a, &sleep_home);
+            let local_cell = doc
+                .nodes
+                .get(&a.node_id)
+                .map(|n| super::rural_migrate::nearest_core_town_cell_id(doc, n.cell_id))
+                .unwrap_or_else(|| {
+                    let sh = a
+                        .owned_house_node
+                        .as_deref()
+                        .unwrap_or(a.home_node.as_str());
+                    doc.nodes.get(sh).map_or(4616, |n| n.cell_id)
+                });
+            let (tav_opt, ik_opt) = cell_tavern_cache
+                .get(&local_cell)
+                .cloned()
+                .unwrap_or((None, None));
+            let sleep_home = super::desire_helpers::resolve_local_rest_node(
+                doc,
+                a,
+                tav_opt.as_deref(),
+            );
+            let in_bed_now = super::live_tide::has_real_indoor_bed(doc, a, &sleep_home)
+                || (a.node_id == sleep_home
+                    && doc.nodes.get(&sleep_home).is_some_and(|n| n.indoor));
             let sleeping_in_bed_now =
                 in_bed_now && desired_opt.as_ref().is_some_and(|d| d.kind == "go_home_sleep");
 
-            if !sleeping_in_bed_now && a.controller_id.is_none() {
+            if !sleeping_in_bed_now {
                 let (h_step, f_step) = if clock.is_night { (0, 4) } else { (6, 5) };
                 a.mind.stm.affect.hunger = (a.mind.stm.affect.hunger.saturating_add(h_step)).min(95);
                 a.mind.stm.affect.fatigue =
@@ -747,33 +770,7 @@ pub fn tick_outer_island_world(
                 mutated = true;
             }
 
-            let home_cell = doc.nodes.get(&sleep_home).map_or(4616, |n| n.cell_id);
-            let (tav_opt, ik_opt) = cell_tavern_cache
-                .get(&home_cell)
-                .cloned()
-                .unwrap_or((None, None));
-
-            let target_opt: Option<(&'static str, String, String)> = if a.controller_id.is_some()
-                && clock.is_night
-            {
-                if in_bed_now {
-                    let stagger_ok = (a.soul_seed % 2) == u64::from(clock.bell_index % 2)
-                        || clock.bell_index >= 10;
-                    if stagger_ok {
-                        super::live_tide::prune_stale_day_window_keys(
-                            &mut a.explored_windows,
-                            clock.game_days,
-                        );
-                        a.fatigue = a.fatigue.saturating_sub(12);
-                        mutated = true;
-                    }
-                } else {
-                    a.fatigue = a.fatigue.saturating_sub(6);
-                    mutated = true;
-                    need_offline_shelter = true;
-                }
-                None
-            } else if let Some(dec) = desired_opt {
+            let target_opt: Option<(&'static str, String, String)> = if let Some(dec) = desired_opt {
                 if dec.kind == "go_home_sleep" && in_bed_now {
                     let stagger_ok = !clock.is_night
                         || (a.soul_seed % 2) == u64::from(clock.bell_index % 2)
@@ -784,7 +781,7 @@ pub fn tick_outer_island_world(
                             clock.game_days,
                         );
                         if clock.is_night {
-                            if !a.actor_id.starts_with("pl:") && a.mind.stm.affect.hunger >= 36 {
+                            if a.mind.stm.affect.hunger >= 36 {
                                 night_eat_home = true;
                             }
                             a.fatigue = 0;
@@ -800,6 +797,13 @@ pub fn tick_outer_island_world(
                                 doc,
                                 a,
                                 clock.game_days,
+                            );
+                            super::desire_helpers::record_offline_diary_for_decision(
+                                doc,
+                                a,
+                                clock,
+                                "go_home_sleep",
+                                &a.node_id.clone(),
                             );
                         } else {
                             a.fatigue = a.fatigue.saturating_sub(35);
@@ -820,10 +824,13 @@ pub fn tick_outer_island_world(
                             pay_innkeeper = Some((
                                 ik_id.clone(),
                                 tn.clone(),
-                                venue_nid,
+                                venue_nid.clone(),
                                 venue_price,
                                 a.display_name.clone(),
                             ));
+                            super::desire_helpers::record_offline_diary_for_decision(
+                                doc, a, clock, "buy_meal", &venue_nid,
+                            );
                         } else if !has_unpaid_debt {
                             let sit = Situation16D::new(
                                 5, 0, 25, 0, -20, 45, 35, 30, 15, 0, 0, 0, 50, 15, 10, 10,
@@ -861,16 +868,30 @@ pub fn tick_outer_island_world(
                                 abs_bell,
                             );
                         }
-                    } else if a.controller_id.is_none() {
+                    } else {
                         night_eat_home = true;
                     }
                     mutated = true;
                     None
                 } else if a.node_id != dec.target_node {
-                    if dec.kind == "forage_wild"
-                        && !a.mind.ltm.known_nodes.contains(&dec.target_node)
+                    if matches!(
+                        dec.kind,
+                        "forage_wild"
+                            | "fish_coast"
+                            | "salt_fish"
+                            | "farm_work"
+                            | "haul_dock_cargo"
+                            | "deliver_dock_cargo"
+                            | "patrol_beat"
+                            | "sell_foraged"
+                            | "go_home_sleep"
+                            | "buy_meal"
+                    ) && !a.mind.ltm.known_nodes.contains(&dec.target_node)
                     {
-                        a.mind.ltm.known_nodes.insert(dec.target_node.clone());
+                        super::real_livelihood::ensure_town_work_node_known(a, &dec.target_node);
+                        if dec.kind == "forage_wild" || dec.kind == "farm_work" {
+                            a.mind.ltm.known_nodes.insert(dec.target_node.clone());
+                        }
                     }
                     Some((dec.kind, dec.target_node, dec.reason_zh))
                 } else {
@@ -890,6 +911,13 @@ pub fn tick_outer_island_world(
                             created_bell: abs_bell,
                         });
                     }
+                    super::desire_helpers::record_offline_diary_for_decision(
+                        doc,
+                        a,
+                        clock,
+                        dec.kind,
+                        &a.node_id.clone(),
+                    );
                     if dec.kind == "walk_work" {
                         a.mind.stm.today_goal_progressed = true;
                     } else {
@@ -919,25 +947,32 @@ pub fn tick_outer_island_world(
                 if a.route_plan.is_empty()
                     && a.walk_waypoints.is_empty()
                     && a.node_id != dst_nid
-                    && a.mind.ltm.known_nodes.contains(&dst_nid)
-                    && let Some(full_path) =
-                        shortest_walk_path(doc, &a.node_id, &dst_nid, &a.mind.ltm.known_nodes)
                 {
-                    if kind == "detour_avoid" {
-                        a.mind.stm.last_detour_bell = (abs_bell + 100_000).max(1);
+                    if a.mind.ltm.known_nodes.contains(&dst_nid)
+                        && let Some(full_path) =
+                            shortest_walk_path(doc, &a.node_id, &dst_nid, &a.mind.ltm.known_nodes)
+                    {
+                        if kind == "detour_avoid" {
+                            a.mind.stm.last_detour_bell = (abs_bell + 100_000).max(1);
+                        }
+                        bell_idx_cache.record_venue_route(&a.node_id, &dst_nid);
+                        a.route_plan = full_path.into_iter().skip(1).collect();
+                        if a.mind.stm.intentions.len() >= 4 {
+                            a.mind.stm.intentions.pop_front();
+                        }
+                        a.mind.stm.intentions.push_back(ActiveIntention {
+                            kind: kind.to_string(),
+                            target_node: dst_nid,
+                            reason_zh: reason,
+                            created_bell: abs_bell,
+                        });
+                        mutated = true;
+                    } else if super::desire_helpers::node_settlement_slug(&dst_nid).is_some()
+                        && super::desire_helpers::node_settlement_slug(&dst_nid)
+                            == super::desire_helpers::node_settlement_slug(&a.node_id)
+                    {
+                        deferred_local_route = Some((kind, dst_nid, reason));
                     }
-                    bell_idx_cache.record_venue_route(&a.node_id, &dst_nid);
-                    a.route_plan = full_path.into_iter().skip(1).collect();
-                    if a.mind.stm.intentions.len() >= 4 {
-                        a.mind.stm.intentions.pop_front();
-                    }
-                    a.mind.stm.intentions.push_back(ActiveIntention {
-                        kind: kind.to_string(),
-                        target_node: dst_nid,
-                        reason_zh: reason,
-                        created_bell: abs_bell,
-                    });
-                    mutated = true;
                 }
             }
 
@@ -946,18 +981,54 @@ pub fn tick_outer_island_world(
             }
         }
 
-        if need_offline_shelter {
-            super::live_tide::assign_offline_shelter_route_if_needed(doc, delta, aid, abs_bell);
-        } else if !clock.is_night {
-            super::offline_autonomy::tick_offline_player_day_autonomy(
-                doc, delta, clock, aid, abs_bell,
-            );
+        if let Some((kind, dst_nid, reason)) = deferred_local_route
+            && let Some(full_path) = delta.actors.get(aid).and_then(|a| {
+                super::live_tide::plan_safe_offline_shelter_path(doc, delta, a, &dst_nid)
+            })
+            && full_path.len() > 1
+            && let Some(a) = delta.actors.get_mut(aid)
+        {
+            a.mind.ltm.known_nodes.insert(dst_nid.clone());
+            bell_idx_cache.record_venue_route(&a.node_id, &dst_nid);
+            a.route_plan = full_path.into_iter().skip(1).collect();
+            if a.mind.stm.intentions.len() >= 4 {
+                a.mind.stm.intentions.pop_front();
+            }
+            a.mind.stm.intentions.push_back(ActiveIntention {
+                kind: kind.to_string(),
+                target_node: dst_nid,
+                reason_zh: reason,
+                created_bell: abs_bell,
+            });
+            a.mark_mutated();
+        }
+
+        if !clock.is_night {
             super::wild_hunt_and_events::tick_npc_unified_world_habits(
                 doc, delta, clock, aid, abs_bell,
             );
         }
 
-        if night_eat_home {
+        // 真實行旅常識：若角色在野外／途間極度飢餓（>= 68）且背囊正好帶有隨身食物（乾糧、野果、鮮貝、鮮魚），就地果腹免於餓死在回家路上！
+        let eat_trail_food = delta.actors.get(aid).is_some_and(|a| {
+            a.alive
+                && !super::live_tide::is_actor_online_protected(a, clock.real_unix)
+                && a.mind.stm.affect.hunger >= 68
+                && a.backpack.iter().any(|i| {
+                    matches!(
+                        i.slug.as_str(),
+                        "home_ration"
+                            | "rye_bread"
+                            | "wild_berries"
+                            | "shellfish_meat"
+                            | "fresh_fish_basket"
+                            | "salt_fish_barrel"
+                    ) && i.count > 0
+                        && i.bound_owner.is_none()
+                        && i.stolen_from.is_none()
+                })
+        });
+        if night_eat_home || eat_trail_food {
             let _ = try_consume_household_meal(delta, aid, abs_bell);
         }
 
@@ -966,6 +1037,7 @@ pub fn tick_outer_island_world(
                 doc,
                 delta,
                 clock,
+                Some(&bell_idx_cache),
                 aid,
                 ekind,
                 f_actor.as_deref(),

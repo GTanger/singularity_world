@@ -56,7 +56,7 @@ const CROP_CATALOG: &[CropSpec] = &[
         yield_name_zh: "飽滿黑麥穀袋",
         yield_count: 2,
         weight_units: 3,
-        grow_days: 2,
+        grow_days: 1,
     },
     CropSpec {
         kind: "paddy_grain",

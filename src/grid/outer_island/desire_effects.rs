@@ -20,6 +20,7 @@ pub fn execute_arrived_desire_effect(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
     clock: &SolarClockSnapshot,
+    bell_idx_opt: Option<&super::commercial_venues::BellDecisionIndex>,
     actor_id: &str,
     kind: &str,
     focus_actor: Option<&str>,
@@ -29,12 +30,11 @@ pub fn execute_arrived_desire_effect(
 ) -> bool {
     match kind {
         "home_meal_rest" => {
-            // H1 修正：離線玩家絕不自動扣背囊／木箱糧食；NPC 亦須飢餓 >= 40 才開伙，單純疲勞僅歇息！
-            let should_eat = delta.actors.get(actor_id).is_some_and(|a| {
-                a.controller_id.is_none()
-                    && !a.actor_id.starts_with("pl:")
-                    && a.mind.stm.affect.hunger >= 40
-            });
+            // 全島統一（玩家 ≡ NPC）：飢餓 >= 40 才開伙消耗真存糧，單純疲勞僅歇息！
+            let should_eat = delta
+                .actors
+                .get(actor_id)
+                .is_some_and(|a| a.mind.stm.affect.hunger >= 40);
             let ate = if should_eat {
                 try_consume_household_meal(delta, actor_id, abs_bell)
             } else {
@@ -53,36 +53,76 @@ pub fn execute_arrived_desire_effect(
         "restock_larder" => {
             try_restock_household_larder(doc, delta, clock, actor_id, tav_opt, keeper_opt)
         }
+        "fish_coast" => super::real_livelihood::apply_fish_coast_action(doc, delta, clock, actor_id).is_ok(),
+        "salt_fish" => super::real_livelihood::apply_salt_fish_action(doc, delta, clock, actor_id).is_ok(),
+        "farm_work" => super::real_livelihood::execute_farm_work_at_node(doc, delta, clock, actor_id),
+        "haul_dock_cargo" | "deliver_dock_cargo" => {
+            super::real_livelihood::execute_dock_haul_step(doc, delta, clock, actor_id)
+        }
+        "patrol_beat" => {
+            super::real_livelihood::execute_patrol_beat_settlement(doc, delta, clock, actor_id)
+        }
         "forage_wild" => {
             // L3 修正：以純數值 `last_forage_window` 取代往 `explored_windows` 無上限塞字串！
             let cur_win = clock.game_days * 4 + i64::from(clock.bell_index / 3);
             let Some(a) = delta.actors.get_mut(actor_id) else {
                 return false;
             };
-            if a.controller_id.is_some() || a.mind.stm.last_forage_window >= cur_win {
+            if a.mind.stm.last_forage_window >= cur_win {
                 return false;
             }
             let cur_bulk = super::transit_and_cargo::count_backpack_bulk_units(&a.backpack);
+            let hungry_or_broke = a.copper < 16 || a.mind.stm.affect.hunger >= 45;
             a.mind.stm.last_forage_window = cur_win;
             if let Some(nd) = doc.nodes.get(&a.node_id) {
                 a.record_step_visit(&nd.id, nd.cell_id, false);
                 let cell = doc.cells.get(&nd.cell_id.to_string());
-                let (slug, name, w) = if cur_bulk >= 2 {
-                    ("herb_bundle", "山林止血草束", 1)
+                let (slug, name, w, qty, spoil_day) = if hungry_or_broke
+                    && cell.is_some_and(|c| !c.is_coast)
+                {
+                    (
+                        super::real_livelihood::WILD_BERRIES_SLUG,
+                        "山林野果鮮蕈",
+                        1,
+                        2u32,
+                        Some(clock.game_days + 1),
+                    )
+                } else if cur_bulk >= 2 {
+                    ("herb_bundle", "山林止血草束", 1, 1, None)
                 } else if cell.is_some_and(|c| c.is_coast) {
-                    ("driftwood", "異國刻紋漂流木", 2)
+                    (
+                        super::real_livelihood::FRESH_FISH_SLUG,
+                        "鮮魚竹籃",
+                        2,
+                        2,
+                        Some(clock.game_days + 1),
+                    )
                 } else if cell.is_some_and(|c| c.height >= 23) {
-                    ("iron_ore", "粗鐵礦石", 3)
+                    ("iron_ore", "粗鐵礦石", 3, 1, None)
                 } else {
-                    ("herb_bundle", "山林止血草束", 1)
+                    (
+                        super::real_livelihood::WILD_BERRIES_SLUG,
+                        "山林野果鮮蕈",
+                        1,
+                        2,
+                        Some(clock.game_days + 1),
+                    )
                 };
+                if super::desire_helpers::is_raw_food_market_slug(slug) {
+                    let hk = super::household_economy::effective_home_node(a).to_string();
+                    if super::household_economy::count_box_home_rations_only(a, &hk) < 2 {
+                        let hv = a.inn_lockers.entry(hk).or_default();
+                        add_carry_item(hv, super::household_economy::make_home_ration(3));
+                    }
+                }
                 add_carry_item(
                     &mut a.backpack,
                     CarryItem {
                         slug: slug.to_string(),
                         name: name.to_string(),
-                        count: 1,
+                        count: qty,
                         weight_units: w,
+                        spoil_after_day: spoil_day,
                         ..CarryItem::default()
                     },
                 );
@@ -238,10 +278,11 @@ pub fn execute_arrived_desire_effect(
             else {
                 return false;
             };
-            // R3-M4 + 單一買家真相：與 desire_sim 共用 find_real_foraged_buyer，100% 由真實工匠／藥師／掌櫃以銅幣收購原物入倉
+            // R3-M4 + 單一買家真相：與 desire_sim 共用 find_real_foraged_buyer（O(1) 預建買家表），100% 由真實工匠／藥師／掌櫃以銅幣收購原物入倉
             let buyer_opt = super::desire_sim::find_real_foraged_buyer(
                 doc,
                 delta,
+                bell_idx_opt,
                 actor_id,
                 cell_id,
                 &slug,
@@ -259,15 +300,37 @@ pub fn execute_arrived_desire_effect(
                 }
                 return false;
             };
-            if delta.transfer_copper(
-                clock.game_days,
-                clock.bell_index,
-                "npc_sell_foraged",
-                &buyer_id,
-                actor_id,
-                price,
-                format!("{}出售採集所得【{}】貼補家用", dname, iname),
-            ) {
+            let is_food_cargo = super::desire_helpers::is_raw_food_market_slug(&slug);
+            let max_batches: u32 = if is_food_cargo { 3 } else { 1 };
+            let mut sold_any = false;
+            for _ in 0..max_batches {
+                let has_more = delta.actors.get(actor_id).is_some_and(|a| {
+                    a.backpack
+                        .iter()
+                        .any(|i| i.slug == slug && i.count > 0 && i.bound_owner.is_none() && i.stolen_from.is_none())
+                });
+                if !has_more {
+                    break;
+                }
+                let payer = if delta.actors.get(&buyer_id).is_some_and(|b| b.copper >= price + 6) {
+                    buyer_id.as_str()
+                } else if is_food_cargo && delta.municipal_treasury_copper > 4_000 + price {
+                    "municipal_treasury"
+                } else {
+                    break;
+                };
+                if !delta.transfer_copper(
+                    clock.game_days,
+                    clock.bell_index,
+                    "npc_sell_foraged",
+                    payer,
+                    actor_id,
+                    price,
+                    format!("{}出售採集所得【{}】貼補家用", dname, iname),
+                ) {
+                    break;
+                }
+                sold_any = true;
                 let transferred = delta
                     .actors
                     .get_mut(actor_id)
@@ -275,12 +338,19 @@ pub fn execute_arrived_desire_effect(
                 if let Some(mut item) = transferred {
                     item.count = 1;
                     item.weight_units = w_units;
-                    if let Some(buyer) = delta.actors.get_mut(&buyer_id) {
-                        let bv = buyer.inn_lockers.entry(buyer_box).or_default();
+                    let converted = super::real_livelihood::convert_delivered_food_to_shop_rations(
+                        doc, delta, &buyer_id, &buyer_box, &slug,
+                    );
+                    if converted == 0
+                        && let Some(buyer) = delta.actors.get_mut(&buyer_id)
+                    {
+                        let bv = buyer.inn_lockers.entry(buyer_box.clone()).or_default();
                         add_carry_item(bv, item);
                         buyer.mark_mutated();
                     }
                 }
+            }
+            if sold_any {
                 if let Some(a) = delta.actors.get_mut(actor_id) {
                     a.mind
                         .resolve_concerns_matching(ConcernCause::LivelihoodShortfall, None, 32);
@@ -823,7 +893,7 @@ pub fn settle_due_contracts(
         } else {
             let abs_bell = clock.game_days * 12 + i64::from(clock.bell_index);
             if let Some(deb) = delta.actor_mut_by_id_or_controller(&c.debtor_id)
-                && deb.controller_id.is_none()
+                && deb.alive
             {
                 let deb_inn = derive_innate_persona(deb.soul_seed.max(1));
                 let _ = deb.mind.appraise_event(

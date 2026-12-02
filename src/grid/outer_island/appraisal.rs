@@ -866,7 +866,7 @@ pub fn awaken_lived_concerns_and_intentions_once(
             );
         }
     }
-    let bell_idx = BellDecisionIndex::build(delta);
+    let bell_idx = BellDecisionIndex::build(doc, delta);
     let ids: Vec<String> = delta.actors.keys().cloned().collect();
 
     for aid in ids {

@@ -414,7 +414,9 @@ pub fn step_staggered_minute_routines(
                     c.status == "in_progress" && (c.creditor_id == **aid || c.debtor_id == **aid)
                 })
                 && !is_actor_online_protected(a, clock.real_unix)
-                && due_slots.contains(&(a.soul_seed % 120))
+                && (due_slots.contains(&(a.soul_seed % 120))
+                    || (clock.is_night
+                        && doc.nodes.get(&a.node_id).is_some_and(|n| !n.indoor)))
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -423,7 +425,7 @@ pub fn step_staggered_minute_routines(
         return;
     }
 
-    let mut bell_idx_cache = BellDecisionIndex::build(delta);
+    let mut bell_idx_cache = BellDecisionIndex::build(doc, delta);
     for aid in due_ids {
         let decision_opt: Option<(&'static str, String, String, bool)> = {
             let Some(a) = delta.actors.get(&aid) else {
@@ -437,21 +439,18 @@ pub fn step_staggered_minute_routines(
                 )
             }) {
                 None
-            } else if a.controller_id.is_some() {
-                if clock.is_night {
-                    resolve_offline_player_night_target(doc, delta, a)
-                        .map(|(k, dst, r)| (k, dst, r, true))
-                } else {
-                    None
-                }
             } else {
                 let sleep_home = a
                     .owned_house_node
                     .as_deref()
                     .unwrap_or(a.home_node.as_str());
-                let home_cell = doc.nodes.get(sleep_home).map_or(4616, |n| n.cell_id);
+                let local_cell = doc
+                    .nodes
+                    .get(&a.node_id)
+                    .map(|n| super::rural_migrate::nearest_core_town_cell_id(doc, n.cell_id))
+                    .unwrap_or_else(|| doc.nodes.get(sleep_home).map_or(4616, |n| n.cell_id));
                 let (tav_opt, ik_opt) = cell_tavern_cache
-                    .get(&home_cell)
+                    .get(&local_cell)
                     .map_or((None, None), |(t, k)| (t.as_deref(), k.as_deref()));
                 let innate = derive_innate_persona(a.soul_seed.max(1));
                 let DesireDecision {
@@ -473,7 +472,25 @@ pub fn step_staggered_minute_routines(
                 if kind == "go_home_sleep" && has_real_indoor_bed(doc, a, sleep_home) {
                     None
                 } else {
-                    (a.node_id != target_node).then_some((kind, target_node, reason_zh, false))
+                    let allow_local_public = matches!(
+                        kind,
+                        "go_home_sleep"
+                            | "buy_meal"
+                            | "sell_foraged"
+                            | "fish_coast"
+                            | "salt_fish"
+                            | "farm_work"
+                            | "haul_dock_cargo"
+                            | "deliver_dock_cargo"
+                            | "patrol_beat"
+                    ) && super::desire_helpers::node_settlement_slug(&target_node)
+                        == super::desire_helpers::node_settlement_slug(&a.node_id);
+                    (a.node_id != target_node).then_some((
+                        kind,
+                        target_node,
+                        reason_zh,
+                        allow_local_public,
+                    ))
                 }
             }
         };

@@ -701,6 +701,7 @@ pub fn forge_living_vessel(
                 vessel_meta: Some(meta),
                 gear_meta: None,
                 manual_meta: None,
+                spoil_after_day: None,
             },
         );
         a.fatigue = (a.fatigue + 16).min(95);
@@ -819,6 +820,7 @@ pub fn equip_living_vessel(
             vessel_meta: Some(old_tool),
             gear_meta: None,
             manual_meta: None,
+            spoil_after_day: None,
         },
     );
     a.mark_mutated();

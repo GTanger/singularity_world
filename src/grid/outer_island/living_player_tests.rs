@@ -1107,7 +1107,7 @@ fn sell_foraged_routes_to_real_buyer_and_skips_when_no_buyer_can_buy() {
             a.copper = a.copper.max(80);
         }
     }
-    let idx = super::desire_sim::BellDecisionIndex::build(&delta);
+    let idx = super::desire_sim::BellDecisionIndex::build(&doc, &delta);
     let seller = &delta.actors[&seller_id];
     let innate = super::persona::derive_innate_persona(seller.soul_seed.max(1));
     let dec_with_buyer = super::desire_sim::evaluate_personalized_desire(
@@ -1136,7 +1136,7 @@ fn sell_foraged_routes_to_real_buyer_and_skips_when_no_buyer_can_buy() {
             a.copper = 0;
         }
     }
-    let idx2 = super::desire_sim::BellDecisionIndex::build(&delta);
+    let idx2 = super::desire_sim::BellDecisionIndex::build(&doc, &delta);
     let seller2 = &delta.actors[&seller_id];
     let dec_no_buyer = super::desire_sim::evaluate_personalized_desire(
         &doc,

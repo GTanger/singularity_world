@@ -212,6 +212,9 @@ pub struct CarryItem {
     pub gear_meta: Option<super::body_gear_craft::BodyGearPiece>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_meta: Option<super::martial_art_and_manuals::MartialManualMeta>,
+    /// 生鮮食材自然保鮮截止遊戲日（超過即腐壞不可再食用或出售；醃漬乾貨為 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spoil_after_day: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

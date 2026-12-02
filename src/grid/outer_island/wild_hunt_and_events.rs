@@ -617,7 +617,7 @@ pub fn tick_npc_unified_world_habits(
             return;
         };
         if !a.alive
-            || a.controller_id.is_some()
+            || super::live_tide::is_actor_online_protected(a, clock.real_unix)
             || a.active_skirmish.is_some()
             || a.active_transit.is_some()
             || a.ongoing_activity.is_some()

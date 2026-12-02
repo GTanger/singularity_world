@@ -9,6 +9,10 @@ use super::commercial_venues::{
     pick_open_dining_venue as pick_town_dining_venue, restock_reason_zh, town_grain_restock_venue,
     unwind_reason_zh, venue_max_dwell_bells,
 };
+pub(super) use super::desire_helpers::{
+    FORAGED_SELLABLE_SLUGS, OFFLINE_PLAYER_COPPER_RESERVE, find_real_foraged_buyer,
+    offline_policy_bias, resolve_local_rest_node, resolve_local_town_slug, resolve_local_work_node,
+};
 use super::household_economy::count_box_home_rations_only;
 use super::persona::{InnatePersona, ResponseTendency, Situation16D, ValueAxis};
 use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
@@ -289,11 +293,11 @@ pub(super) fn find_confidant_in_known_nodes(
         .ltm
         .social
         .values()
-        .filter(|s| !s.target_id.starts_with("pl:") && s.warmth >= 32 && s.target_id != a.actor_id)
+        .filter(|s| s.warmth >= 32 && s.target_id != a.actor_id)
         .max_by_key(|s| (s.warmth, s.familiarity))
         .and_then(|best| {
             let friend = delta.actors.get(&best.target_id)?;
-            if !friend.alive || friend.controller_id.is_some() {
+            if !friend.alive {
                 return None;
             }
             let dst = if a.mind.ltm.known_nodes.contains(&friend.node_id) {
@@ -318,23 +322,23 @@ fn find_confidant_scoped(
     if !same_cell_only {
         return find_confidant_in_known_nodes(delta, a);
     }
-    let my_cell = doc.nodes.get(&a.home_node).map_or(4616, |n| n.cell_id);
+    let my_cell = doc.nodes.get(&a.node_id).map_or(4616, |n| n.cell_id);
     a.mind
         .ltm
         .social
         .values()
-        .filter(|s| !s.target_id.starts_with("pl:") && s.warmth >= 32 && s.target_id != a.actor_id)
+        .filter(|s| s.warmth >= 32 && s.target_id != a.actor_id)
         .filter(|s| {
             delta
                 .actors
                 .get(&s.target_id)
-                .and_then(|f| doc.nodes.get(&f.home_node))
+                .and_then(|f| doc.nodes.get(&f.node_id))
                 .is_some_and(|n| n.cell_id == my_cell)
         })
         .max_by_key(|s| (s.warmth, s.familiarity))
         .and_then(|best| {
             let friend = delta.actors.get(&best.target_id)?;
-            if !friend.alive || friend.controller_id.is_some() {
+            if !friend.alive {
                 return None;
             }
             let dst = if a.mind.ltm.known_nodes.contains(&friend.node_id) {
@@ -348,93 +352,6 @@ fn find_confidant_scoped(
             };
             Some((best.target_id.clone(), friend.display_name.clone(), dst))
         })
-}
-
-pub(super) const FORAGED_SELLABLE_SLUGS: &[(&str, i64)] = &[
-    ("iron_ore", 5),
-    ("black_coal", 4),
-    ("charcoal_sack", 4),
-    ("timber_log", 4),
-    ("driftwood", 4),
-    ("herb_bundle", 4),
-    ("quarantine_wormwood", 4),
-    ("wheat_grain", 3),
-];
-
-/// 單一真相買家媒合：供 `desire_sim`（出發決策）與 `desire_effects`（到店結算）共用。
-/// 僅回傳本鎮確實活著、店鋪營業中、有餘錢（`copper >= price + 12`）、鋪倉未滿（`< 36`）且門戶可進的真實買家。
-pub(super) fn find_real_foraged_buyer<F>(
-    doc: &WorldStaticDoc,
-    delta: &IslandWorldDelta,
-    seller_id: &str,
-    seller_town_cell: u32,
-    slug: &str,
-    price: i64,
-    tav_opt: Option<&str>,
-    keeper_opt: Option<&str>,
-    mut can_enter_node: F,
-) -> Option<(String, String)>
-where
-    F: FnMut(&str) -> bool,
-{
-    let direct = delta.actors.iter().find_map(|(bid, ba)| {
-        if bid == seller_id
-            || !ba.alive
-            || ba.controller_id.is_some()
-            || bid.starts_with("pl:")
-            || ba.copper < price + 12
-            || super::rural_migrate::nearest_core_town_cell_id(
-                doc,
-                doc.nodes.get(&ba.home_node).map_or(0, |n| n.cell_id),
-            ) != seller_town_cell
-        {
-            return None;
-        }
-        let skind = doc
-            .nodes
-            .get(&ba.work_node)
-            .filter(|n| {
-                n.kind == "shop" && super::shop_leases::actor_operates_shop(delta, bid, &ba.work_node)
-            })
-            .map(super::shop_leases::infer_shop_kind);
-        let role_match = match slug {
-            "iron_ore" | "black_coal" | "charcoal_sack" => skind == Some("smithy"),
-            "driftwood" | "timber_log" => {
-                skind == Some("carpentry")
-                    || skind == Some("carriage")
-                    || (skind == Some("smithy")
-                        && super::live_commodities::count_smithy_fuel(delta, &ba.work_node) < 6)
-            }
-            "wheat_grain" => {
-                skind == Some("tavern") || is_grain_restock_venue(&ba.work_node)
-            }
-            _ => skind == Some("apothecary") || skind == Some("tavern"),
-        };
-        if !role_match || !can_enter_node(&ba.work_node) {
-            return None;
-        }
-        let cur_cnt: u32 = ba.inn_lockers.get(&ba.work_node).map_or(0, |v| {
-            v.iter().filter(|i| i.slug == slug).map(|i| i.count).sum()
-        });
-        (cur_cnt < 36).then(|| (bid.clone(), ba.work_node.clone()))
-    });
-    if direct.is_some() {
-        return direct;
-    }
-
-    let kid = keeper_opt?;
-    let ka = delta.actors.get(kid)?;
-    if kid == seller_id || !ka.alive || ka.copper < price + 12 {
-        return None;
-    }
-    let wkey = tav_opt.unwrap_or(ka.work_node.as_str()).to_string();
-    if !can_enter_node(&wkey) {
-        return None;
-    }
-    let cur_cnt: u32 = ka.inn_lockers.get(&wkey).map_or(0, |v| {
-        v.iter().filter(|i| i.slug == slug).map(|i| i.count).sum()
-    });
-    (cur_cnt < 36).then(|| (kid.to_string(), wkey))
 }
 
 #[expect(
@@ -485,10 +402,9 @@ pub fn evaluate_personalized_desire(
             tavern_stock,
         );
 
-    let bed_node = a
-        .owned_house_node
-        .clone()
-        .unwrap_or_else(|| a.home_node.clone());
+    let local_town_slug = resolve_local_town_slug(doc, a);
+    let bed_node = resolve_local_rest_node(doc, a, tav_opt);
+    let local_work_node = resolve_local_work_node(doc, delta, a, local_town_slug);
 
     let jitter = |slot: u64| -> i32 {
         let h = splitmix64(a.soul_seed ^ (abs_bell.unsigned_abs().wrapping_mul(131)) ^ slot);
@@ -572,15 +488,34 @@ pub fn evaluate_personalized_desire(
     if a.role == "酒館掌櫃" || a.role == "車行掌櫃" {
         work_sc += 20;
     }
+    if !super::real_livelihood::outdoor_work_has_seat(doc, delta, &local_work_node, &a.actor_id) {
+        work_sc -= 36;
+    }
     candidates.push((
         work_sc,
         DesireDecision {
             kind: "walk_work",
-            target_node: a.work_node.clone(),
+            target_node: local_work_node.clone(),
             focus_actor: None,
             reason_zh: "前往當值處操持本業營生".to_string(),
         },
     ));
+    super::real_livelihood::append_real_livelihood_desires(
+        doc,
+        delta,
+        idx,
+        a,
+        local_town_slug,
+        tavern_stock,
+        larder_count,
+        fatigue,
+        hunger,
+        is_dark_night,
+        bell_index,
+        abs_bell,
+        game_day,
+        &mut candidates,
+    );
 
     // 1b. 回屋就寢安歇 (`go_home_sleep`)：由真實疲勞度與夜色寒涼環境驅動，不在地窟探險中強搶路線，也不由時鐘一刀切強制轟人上床
     let in_dungeon_now = doc.nodes.get(&a.node_id).is_some_and(|n| n.dungeon);
@@ -617,9 +552,15 @@ pub fn evaluate_personalized_desire(
     }
 
     // 2. 返家開伙用飯／歇息 (`home_meal_rest`)：家中有存糧才由飢餓驅動返家開伙；家中斷糧時不可拿飢餓度硬壓過外出買飯或添糧！
-    if (hunger >= 48 && larder_count > 0) || (fatigue >= 68 && hunger < 62) {
+    //    若玩家離線方針明設為 `rest_inn`（客棧歇息養神）且目前未極度飢餓，亦將留駐當地安歇點納入候選。
+    let prefers_rest_inn = a.controller_id.is_some()
+        && super::offline_autonomy::normalize_offline_policy(&a.offline_policy) == "rest_inn"
+        && hunger < 54;
+    if (hunger >= 48 && larder_count > 0) || (fatigue >= 68 && hunger < 62) || prefers_rest_inn {
         let sc = if larder_count > 0 {
             hunger + fatigue / 2 + 16
+        } else if prefers_rest_inn {
+            fatigue.max(38) + 8
         } else {
             fatigue + 8
         } + hysteresis("home_meal_rest")
@@ -640,7 +581,7 @@ pub fn evaluate_personalized_desire(
     }
 
     // 實體座位數 × 翻桌率 × 客群分層選店（徹底移除人工抽籤與假散步，全依真實座位空缺與內在需求運轉）
-    let home_town_slug = super::world_weave_bio::settlement_slug_of(&a.household_id);
+    let home_town_slug = local_town_slug;
     let town_prefix = format!("oi:{home_town_slug}:");
     let plaza_opt = {
         let cand = format!("{town_prefix}plaza");
@@ -664,12 +605,14 @@ pub fn evaluate_personalized_desire(
     // 2b. 翻桌離席約束（Turnover）：坐滿翻桌時長或店內超載時，僅解除對本店的佔位，讓其他真實需求自然接手下一站，絕不硬推馬路散步！
     let must_leave_current_venue = if let Some(cur_cap) = venue_seat_capacity(&a.node_id)
         && !is_venue_staff
+        && hunger < 65
+        && !prefers_rest_inn
     {
         let cur_occ = node_occ(&a.node_id);
         let stayed_bells = if a.venue_entered_bell > 0 {
             (abs_bell - a.venue_entered_bell).max(0)
         } else {
-            2
+            0
         };
         let max_dwell = venue_max_dwell_bells(&a.node_id, hunger);
         stayed_bells >= max_dwell || cur_occ > cur_cap
@@ -729,18 +672,21 @@ pub fn evaluate_personalized_desire(
     if !is_deep_night
         && tav_opt.is_some()
         && tavern_stock >= 1
-        && hunger >= if is_dark_night { 68 } else { 54 }
+        && hunger >= if is_dark_night { 64 } else { 50 }
         && (larder_count == 0 || a.copper >= 18)
         && (a.copper >= 2 || owed_creditor.is_none())
     {
         let meal_dst_opt = if let Some(ref ry) = rural_yard_opt {
             a.mind.ltm.known_nodes.contains(ry.as_str()).then_some(ry.as_str())
         } else {
-            pick_open_dining_venue(true)
+            pick_open_dining_venue(true).or_else(|| {
+                (hunger >= 68).then_some(tav_opt).flatten()
+            })
         };
         if let Some(meal_dst) = meal_dst_opt {
             let _ = is_indoor_dining_venue(meal_dst);
-            let sc = hunger * 2 - 36 + if larder_count == 0 { 24 } else { 0 } + jitter(3);
+            let emergency = if hunger >= 74 { 56 } else if hunger >= 64 { 20 } else { 0 };
+            let sc = hunger * 2 - 28 + emergency + if larder_count == 0 { 24 } else { 0 } + jitter(3);
             candidates.push((
                 sc,
                 DesireDecision {
@@ -973,15 +919,23 @@ pub fn evaluate_personalized_desire(
                     && i.stolen_from.is_none()
             })
             .map(|i| {
-                let dyn_p = doc
-                    .nodes
-                    .get(&a.node_id)
-                    .and_then(|cur_nd| {
-                        super::live_commodities::quote_specialty_buyback_copper(
-                            doc, delta, cur_nd, None, i,
-                        )
-                    })
-                    .unwrap_or(base_p);
+                let dyn_p = if matches!(
+                    slug,
+                    super::real_livelihood::FRESH_FISH_SLUG
+                        | super::real_livelihood::SHELLFISH_SLUG
+                        | super::real_livelihood::SALT_FISH_SLUG
+                ) {
+                    super::real_livelihood::quote_market_fish_copper(tavern_stock, slug)
+                } else {
+                    doc.nodes
+                        .get(&a.node_id)
+                        .and_then(|cur_nd| {
+                            super::live_commodities::quote_specialty_buyback_copper(
+                                doc, delta, cur_nd, None, i,
+                            )
+                        })
+                        .unwrap_or(base_p)
+                };
                 (slug, dyn_p)
             })
     });
@@ -994,30 +948,24 @@ pub fn evaluate_personalized_desire(
         if a.mind.stm.last_forage_window <= cur_forage_win {
             let seller_town_cell = super::rural_migrate::nearest_core_town_cell_id(
                 doc,
-                doc.nodes.get(&a.home_node).map_or(4616, |n| n.cell_id),
+                doc.nodes
+                    .get(&a.node_id)
+                    .or_else(|| doc.nodes.get(&a.home_node))
+                    .map_or(4616, |n| n.cell_id),
             );
+            let is_food_cargo = super::desire_helpers::is_raw_food_market_slug(item_slug);
+            let cur_slug = super::desire_helpers::node_settlement_slug(&a.node_id);
             let sell_dst_opt: Option<(String, bool)> = if forage_shortage_adj > 0
                 && let Some(sn) = shop_work_nid
                 && a.mind.ltm.known_nodes.contains(sn)
             {
                 Some((sn.to_string(), true))
-            } else if let Some((_bid, shop_nid)) = find_real_foraged_buyer(
-                doc,
-                delta,
-                &a.actor_id,
-                seller_town_cell,
-                item_slug,
-                item_price,
-                tav_opt,
-                keeper_opt,
-                |nid| a.mind.ltm.known_nodes.contains(nid) && venue_has_seat(nid),
-            ) {
-                Some((shop_nid, false))
             } else if let Some(ref ry) = rural_yard_opt
                 && a.mind.ltm.known_nodes.contains(ry.as_str())
                 && find_real_foraged_buyer(
                     doc,
                     delta,
+                    Some(idx),
                     &a.actor_id,
                     seller_town_cell,
                     item_slug,
@@ -1029,18 +977,46 @@ pub fn evaluate_personalized_desire(
                 .is_some()
             {
                 Some((ry.clone(), false))
+            } else if let Some((_bid, shop_nid)) = find_real_foraged_buyer(
+                doc,
+                delta,
+                Some(idx),
+                &a.actor_id,
+                seller_town_cell,
+                item_slug,
+                item_price,
+                tav_opt,
+                keeper_opt,
+                |nid| {
+                    let same_settlement = cur_slug.is_some()
+                        && super::desire_helpers::node_settlement_slug(nid) == cur_slug;
+                    if is_food_cargo {
+                        same_settlement || a.mind.ltm.known_nodes.contains(nid)
+                    } else {
+                        a.mind.ltm.known_nodes.contains(nid) && venue_has_seat(nid)
+                    }
+                },
+            ) {
+                Some((shop_nid, false))
             } else {
                 None
             };
             if let Some((sell_nid, is_self_restock)) = sell_dst_opt {
+                let urgency_bonus = if is_food_cargo {
+                    if tavern_stock < 120 { 22 } else { 12 }
+                } else {
+                    0
+                };
                 candidates.push((
-                    74 + (forage_shortage_adj / 2) + jitter(10),
+                    74 + urgency_bonus + (forage_shortage_adj / 2) + jitter(10),
                     DesireDecision {
                         kind: "sell_foraged",
                         target_node: sell_nid,
                         focus_actor: None,
                         reason_zh: if is_self_restock {
                             "趕回鋪內將採得物料補入貨倉重開爐火或藥臼".to_string()
+                        } else if is_food_cargo {
+                            "揹著剛上岸的鮮魚麥穀直赴酒館糧行過秤出售".to_string()
                         } else {
                             "揹著採得的山海物料直赴收購鋪面變賣貼補家用".to_string()
                         },
@@ -1050,8 +1026,9 @@ pub fn evaluate_personalized_desire(
         }
     } else if a.mind.stm.last_forage_window < cur_forage_win
         && super::transit_and_cargo::count_backpack_bulk_units(&a.backpack) < 2
-        && (a.copper < 10
+        && (a.copper < 14
             || larder_count < 3
+            || tavern_stock < 120
             || forage_shortage_adj > 0
             || top_val == ValueAxis::CuriosityVenture
             || strat_kind == Some(GoalStrategyKind::ForageSupplement)
@@ -1060,8 +1037,9 @@ pub fn evaluate_personalized_desire(
         && fatigue < 72
         && let Some(wild_nid) = find_known_wild_forage_node(doc, a)
     {
-        let sc = 44
-            + if a.copper < 6 { 22 } else { 0 }
+        let sc = 46
+            + if a.copper < 8 || larder_count == 0 { 22 } else { 0 }
+            + if tavern_stock < 90 { 18 } else { 0 }
             + if strat_kind == Some(GoalStrategyKind::ForageSupplement) {
                 28
             } else {
@@ -1121,9 +1099,14 @@ pub fn evaluate_personalized_desire(
         .social
         .values()
         .any(|s| s.warmth >= 25 && !s.target_region_zh.is_empty());
+    let unwind_min_copper = if a.controller_id.is_some() {
+        8 + OFFLINE_PLAYER_COPPER_RESERVE
+    } else {
+        8
+    };
     if !is_deep_night
         && tav_opt.is_some()
-        && a.copper >= 8
+        && a.copper >= unwind_min_copper
         && (fatigue >= 30
             || emotional_load >= 24
             || strat_kind == Some(GoalStrategyKind::SeekCrossTownNews)
@@ -1159,6 +1142,10 @@ pub fn evaluate_personalized_desire(
         }
     }
 
+    for (sc, d) in &mut candidates {
+        *sc += offline_policy_bias(a, d.kind);
+    }
+
     if must_leave_current_venue {
         if let Some((_, d)) = candidates
             .iter()
@@ -1171,7 +1158,7 @@ pub fn evaluate_personalized_desire(
         let leave_target = if bed_node != a.node_id {
             bed_node
         } else {
-            a.work_node.clone()
+            local_work_node.clone()
         };
         return DesireDecision {
             kind: "home_meal_rest",
@@ -1187,7 +1174,7 @@ pub fn evaluate_personalized_desire(
         .map(|(_, d)| d)
         .unwrap_or(DesireDecision {
             kind: "walk_work",
-            target_node: a.work_node.clone(),
+            target_node: local_work_node,
             focus_actor: None,
             reason_zh: "前往當值處幹活".to_string(),
         })

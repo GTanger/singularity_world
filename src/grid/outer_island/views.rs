@@ -11,6 +11,20 @@ use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
 
 const PRIMARY_SCENE_NPC_SLOTS: usize = 6;
 
+fn normalize_exit_dir_zh(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "north" | "n" => "北".to_string(),
+        "south" | "s" => "南".to_string(),
+        "east" | "e" => "東".to_string(),
+        "west" | "w" => "西".to_string(),
+        "in" | "enter" => "進".to_string(),
+        "out" | "exit" => "出".to_string(),
+        "up" => "上".to_string(),
+        "down" => "下".to_string(),
+        _ => raw.to_string(),
+    }
+}
+
 pub fn build_view_json(
     doc: &WorldStaticDoc,
     delta: &IslandWorldDelta,
@@ -133,7 +147,7 @@ pub fn build_view_json(
             let dst_cell_opt = dst_opt.and_then(|d| doc.cells.get(&d.cell_id.to_string()));
             let to_5m_xy = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &ex.to);
             json!({
-                "dir": ex.dir,
+                "dir": normalize_exit_dir_zh(&ex.dir),
                 "to": ex.to,
                 "to_name": safe_to_name,
                 "kind": ex.kind,
@@ -157,7 +171,7 @@ pub fn build_view_json(
         let h_dst = doc.nodes.get(&hid.target);
         let h_to_5m_xy = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &hid.target);
         exits_out.push(json!({
-            "dir": hid.dir,
+            "dir": normalize_exit_dir_zh(&hid.dir),
             "to": hid.target,
             "to_name": hid.to_name,
             "kind": "secret",
@@ -923,9 +937,9 @@ pub fn build_filtered_map_json(
                     .iter()
                     .map(|ex| {
                         if visited_nodes.contains(&ex.to) {
-                            json!({ "dir": ex.dir, "to": ex.to })
+                            json!({ "dir": normalize_exit_dir_zh(&ex.dir), "to": ex.to })
                         } else {
-                            json!({ "dir": ex.dir, "to": Value::Null })
+                            json!({ "dir": normalize_exit_dir_zh(&ex.dir), "to": Value::Null })
                         }
                     })
                     .collect();

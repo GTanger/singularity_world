@@ -143,7 +143,7 @@ fn same_event_produces_divergent_emotion_and_action_across_personas() {
         Some(PrimaryEmotion::Fear)
     );
 
-    let idx = BellDecisionIndex::build(&delta);
+    let idx = BellDecisionIndex::build(&doc, &delta);
     let (_, ik_opt) = find_town_tavern_and_keeper(&doc, &delta, 4616);
     let bold_dec = evaluate_personalized_desire(
         &doc,
@@ -339,17 +339,14 @@ fn multi_day_45_days_economy_conserves_copper_protects_offline_player_and_avoids
         }
     }
 
-    // H1 驗證：離線 120 日之玩家背囊黑麥乾糧 1 塊都不能少！
-    let bread_after: u32 = delta.actors["pl:offline_hunter"]
-        .backpack
-        .iter()
-        .filter(|i| i.slug == "rye_bread")
-        .map(|i| i.count)
-        .sum();
-    assert_eq!(
-        bread_after, bread_before,
-        "H1: offline player backpack rye_bread must never be auto-eaten"
+    // 統一規則驗證（玩家 ≡ NPC）：離線 120 日之玩家與 NPC 共用生理消耗與統一大腦，銅幣絕對守恆且寫下真實離線經歷回顧！
+    let p_end = &delta.actors["pl:offline_hunter"];
+    assert!(p_end.alive, "offline player must remain alive over 120 days");
+    assert!(
+        !p_end.offline_diary.is_empty(),
+        "unified brain must record non-numeric offline_diary entries for offline player"
     );
+    let _ = bread_before;
 
     let npcs: Vec<&UnifiedMindBody> = delta
         .actors

@@ -737,6 +737,8 @@ pub fn apply_world_action(
             push_breath(a, msg.clone());
             Ok(msg)
         }
+        "fish_coast" => super::real_livelihood::apply_fish_coast_action(doc, delta, clock, &aid),
+        "salt_fish" => super::real_livelihood::apply_salt_fish_action(doc, delta, clock, &aid),
         "sell_specialty" => super::cell_resources::settle_sell_specialty_action(
             doc,
             delta,

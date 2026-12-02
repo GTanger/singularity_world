@@ -54,7 +54,7 @@ fn cold_forge_releases_counter_lock_posts_coal_pact_and_fulfillment_relights_for
     assert!(is_smithy_forge_cold(&delta, forge_node));
 
     // 1. 驗證舊的「搭檔不在即鎖死站櫃」已被撤除，熄火鐵匠不再死守冷爐 (`walk_work`)
-    let bell_idx = BellDecisionIndex::build(&delta);
+    let bell_idx = BellDecisionIndex::build(&doc, &delta);
     let (tav_opt, keeper_opt) = find_town_tavern_and_keeper(&doc, &delta, 4616);
     {
         let smith = delta.actors.get_mut(&smith_id).unwrap();
@@ -389,6 +389,7 @@ fn nine_strategies_parse_and_herbalist_self_foraged_herb_reopens_apothecary() {
         &doc,
         &mut delta,
         &day_clk,
+        None,
         herbalist_id,
         "sell_foraged",
         None,

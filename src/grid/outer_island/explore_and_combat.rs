@@ -380,6 +380,7 @@ pub(crate) fn settle_skirmish_victory(
                     vessel_meta: None,
                     gear_meta: None,
                     manual_meta: None,
+                    spoil_after_day: None,
                 },
             );
             (a.display_name.clone(), a.bound_weapon.name.clone())

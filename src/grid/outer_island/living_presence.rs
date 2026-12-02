@@ -1019,12 +1019,10 @@ pub fn apply_physical_crowd_bump(
         })
         .unwrap_or_default();
     let crowd_n = others.len();
-    // 擁擠門檻：真人急行或負重穿行 >= 2 人即可能擦撞；一般步履須 >= 4 人；背景 NPC 須 >= 6 人避免和平城鎮無故群毆
-    let triggers = if is_player {
-        (rushed_step && crowd_n >= 2) || (carry_weight >= 8 && crowd_n >= 3) || crowd_n >= 4
-    } else {
-        rushed_step && crowd_n >= 6
-    };
+    // 全島統一（玩家 ≡ NPC）擁擠擦撞門檻：急行 >= 2 人、負重 >= 3 人、或同點過於擁擠 >= 5 人即觸發真實推擠
+    let _ = is_player;
+    let triggers =
+        (rushed_step && crowd_n >= 2) || (carry_weight >= 8 && crowd_n >= 3) || crowd_n >= 5;
     if !triggers {
         return None;
     }
@@ -1087,7 +1085,7 @@ pub fn apply_physical_crowd_bump(
         prior_warmth - 4
     };
 
-    if rushed_step && prior_bumps >= 2 && is_player && !target_is_npc_staff && new_target_warmth <= -18 {
+    if rushed_step && prior_bumps >= 2 && !target_is_npc_staff && new_target_warmth <= -18 {
         if let Some(m) = delta.actors.get_mut(mover_id) {
             m.active_skirmish = Some(super::types::SkirmishState {
                 foe_slug: target_id.clone(),

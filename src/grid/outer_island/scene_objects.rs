@@ -857,6 +857,62 @@ pub fn build_scene_presence_sockets(
         );
     }
 
+    if !clock.is_night && super::real_livelihood::is_coastal_fish_node(doc, node) {
+        objects.push(json!({
+            "object_id": "obj:coastal_fishery",
+            "name": "近岸潮坪與漁網棧",
+            "cue": "退潮時可見近岸魚群與潮間海貝・捕獲生鮮可賣往酒館糧行或送鹹魚巷醃漬",
+            "desc": "鹹濕海風掠過礁坪與棧柱，水下不時閃過成群銀亮海魚，岸邊放著可借用的手拋網與魚簍。",
+            "direct_action": Value::Null,
+            "options": [{
+                "id": "fish_coast",
+                "param": "",
+                "label": "趁潮下網捕魚採貝",
+                "sub": "消耗體力與地塊漁訊實獲鮮魚或海貝",
+            }],
+        }));
+        push_audit(
+            "fish_coast",
+            "",
+            "趁潮下網捕魚採貝",
+            "臨海漁撈實物產出",
+            "object",
+            "obj:coastal_fishery",
+        );
+    }
+
+    if super::real_livelihood::is_fish_curing_node(node)
+        && viewer.backpack.iter().any(|i| {
+            matches!(
+                i.slug.as_str(),
+                super::real_livelihood::FRESH_FISH_SLUG | super::real_livelihood::SHELLFISH_SLUG
+            ) && i.count > 0
+                && i.bound_owner.is_none()
+        })
+    {
+        objects.push(json!({
+            "object_id": "obj:fish_curing_rack",
+            "name": "鹽灶剖魚台與風乾架",
+            "cue": "將隔日易腐的鮮魚抹鹽醃漬成耐放鹹魚桶",
+            "desc": "粗鹽木桶與長排杉木曬架沿巷擺開，剛上岸的鮮魚在這裡剖洗抹鹽即可長期保存或轉賣遠銷。",
+            "direct_action": Value::Null,
+            "options": [{
+                "id": "salt_fish",
+                "param": "",
+                "label": "剖鹽醃漬鮮魚成鹹魚桶",
+                "sub": "將易腐鮮魚加工為耐放乾貨",
+            }],
+        }));
+        push_audit(
+            "salt_fish",
+            "",
+            "剖鹽醃漬鮮魚成鹹魚桶",
+            "鮮魚鹽漬加工",
+            "object",
+            "obj:fish_curing_rack",
+        );
+    }
+
     if node.id == "oi:white_gull_harbor:dock" && !clock.is_night {
         objects.push(json!({
             "object_id": "obj:cross_strait_ferry",
