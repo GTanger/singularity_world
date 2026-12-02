@@ -410,11 +410,15 @@ fn r3_tick_loop_npc_pit_altar_pry_and_escort_watch_hold_at_goal() {
                 .harvested_altars_until_day
                 .contains_key("oi:dng_pit:altar")
             && !doc.nodes[&delta.actors[&delver_npc].node_id].dungeon,
-        "R3-H1/R3-M1/R2-H3: autonomous NPC must slay spider, enter altar to pry rune_stone, and exit cleanly without empty-altar loop: pried={ever_npc_pried_rune}, slain={:?}, harvested={:?}, delver_node={}, route={:?}",
+        "R3-H1/R3-M1/R2-H3: autonomous NPC must slay spider, enter altar to pry rune_stone, and exit cleanly without empty-altar loop: pried={ever_npc_pried_rune}, slain={:?}, harvested={:?}, delver_node={}, route={:?}, fat={}, hun={}, rumors={:?}, int={:?}",
         delta.first_spider_slain,
         delta.harvested_altars_until_day,
         delta.actors[&delver_npc].node_id,
-        delta.actors[&delver_npc].route_plan
+        delta.actors[&delver_npc].route_plan,
+        delta.actors[&delver_npc].fatigue,
+        delta.actors[&delver_npc].mind.stm.affect.hunger,
+        delta.actors[&delver_npc].known_rumors,
+        delta.actors[&delver_npc].mind.stm.intentions.back(),
     );
     assert_eq!(
         delta.actors[&issuer_npc].node_id, "oi:west_strait_ferry:plaza",

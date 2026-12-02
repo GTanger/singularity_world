@@ -444,21 +444,6 @@ pub fn step_staggered_minute_routines(
                 } else {
                     None
                 }
-            } else if clock.is_night {
-                let sleep_home = a
-                    .owned_house_node
-                    .clone()
-                    .unwrap_or_else(|| a.home_node.clone());
-                if !has_real_indoor_bed(doc, a, &sleep_home) && a.node_id != sleep_home {
-                    Some((
-                        "go_home_sleep",
-                        sleep_home,
-                        "收工沿街返家歇息".to_string(),
-                        false,
-                    ))
-                } else {
-                    None
-                }
             } else {
                 let sleep_home = a
                     .owned_house_node
@@ -485,7 +470,11 @@ pub fn step_staggered_minute_routines(
                     clock.bell_index,
                     abs_bell,
                 );
-                (a.node_id != target_node).then_some((kind, target_node, reason_zh, false))
+                if kind == "go_home_sleep" && has_real_indoor_bed(doc, a, sleep_home) {
+                    None
+                } else {
+                    (a.node_id != target_node).then_some((kind, target_node, reason_zh, false))
+                }
             }
         };
 

@@ -613,9 +613,27 @@ fn sixty_day_autonomous_island_emerges_living_player_behaviors_without_breaking_
         .count();
 
     assert!(forged_or_traded_vessels >= 1 && practiced_actors >= 3 && pacts_created >= 1);
+    let starving_samples: Vec<String> = delta
+        .actors
+        .values()
+        .filter(|a| a.controller_id.is_none() && a.mind.stm.affect.hunger >= 92)
+        .take(10)
+        .map(|a| {
+            let last = a
+                .mind
+                .stm
+                .intentions
+                .back()
+                .map_or("none", |i| i.kind.as_str());
+            format!(
+                "{}@{}(cu={},h={},f={},int={})",
+                a.actor_id, a.node_id, a.copper, a.mind.stm.affect.hunger, a.fatigue, last
+            )
+        })
+        .collect();
     assert!(
         starving <= 15,
-        "town livelihood supply chain must not collapse (starving={starving})"
+        "town livelihood supply chain must not collapse (starving={starving}, samples={starving_samples:?})"
     );
 }
 
@@ -971,7 +989,7 @@ fn legacy_supply_anomalies_reconciliation_and_no_recurrence() {
 }
 
 #[test]
-fn all_five_towns_sustain_daytime_dusk_and_lantern_bustle_then_sleep_at_night() {
+fn all_five_towns_run_strict_need_driven_behavior_without_fake_strolls_then_sleep() {
     let (doc, mut delta) = seeded_world();
     let towns = [
         "white_gull_harbor",
@@ -993,39 +1011,42 @@ fn all_five_towns_sustain_daytime_dusk_and_lantern_bustle_then_sleep_at_night() 
             .count()
     };
 
-    // 推進白晝（bell 4..=8）→ 黃昏晚市（bell 9）→ 暮色二鐘燈火銜接（bell 10）
+    // 推進白晝（bell 4..=8）→ 黃昏（bell 9）→ 初夜（bell 10）：嚴格零假散步（harbor_market_stroll = 0），
+    // 且全鎮任何 tavern_unwind 都必須指向真實室內餐飲場地或鄉村集場，絕不把人踢去馬路發呆！
     let mut dusk_counts = std::collections::BTreeMap::new();
-    let mut lantern_counts = std::collections::BTreeMap::new();
     for bell in 4..=10_u8 {
         let clk = test_clock_for(3, bell);
         let ms = (clk.real_unix as u64) * 1000;
         tick_outer_island_world(&doc, &mut delta, &clk, ms);
         tick_outer_island_world(&doc, &mut delta, &clk, ms + 60_000);
+        for a in delta.actors.values() {
+            if a.controller_id.is_some() || !a.alive {
+                continue;
+            }
+            if let Some(last) = a.mind.stm.intentions.back() {
+                assert_ne!(
+                    last.kind, "harbor_market_stroll",
+                    "fake crowd stroll script must never exist: actor={} target={}",
+                    a.actor_id, last.target_node
+                );
+                if last.kind == "tavern_unwind" {
+                    assert!(
+                        super::commercial_venues::is_indoor_dining_venue(&last.target_node)
+                            || last.target_node.ends_with(":yard"),
+                        "tavern_unwind must only target real dining venue, never street fallback: {}",
+                        last.target_node
+                    );
+                }
+            }
+        }
         if bell == 9 {
             for t in towns {
                 dusk_counts.insert(t, outdoor_count(&delta, t));
             }
         }
-        if bell == 10 {
-            for t in towns {
-                lantern_counts.insert(t, outdoor_count(&delta, t));
-            }
-        }
-    }
-    for t in towns {
-        let dc = dusk_counts[t];
-        let lc = lantern_counts[t];
-        assert!(
-            dc >= 10,
-            "{t} must have lively sunset dusk outdoor crowd at bell 9, got {dc}"
-        );
-        assert!(
-            lc >= 3,
-            "{t} must retain dusk-lantern walkers at bell 10 instead of instant ghost town, got {lc}"
-        );
     }
 
-    // 深夜（bell 11 與隔日 bell 0..=1）仍須收斂回屋安睡，且銅幣嚴格守恆
+    // 深夜（bell 11 與隔日 bell 0..=1）自然依疲勞與夜色收斂回屋安睡，且銅幣嚴格守恆
     for (day, bell) in [(3, 11_u8), (4, 0_u8), (4, 1_u8)] {
         let clk = test_clock_for(day, bell);
         let ms = (clk.real_unix as u64) * 1000;
@@ -1035,10 +1056,101 @@ fn all_five_towns_sustain_daytime_dusk_and_lantern_bustle_then_sleep_at_night() 
     for t in towns {
         let night_out = outdoor_count(&delta, t);
         assert!(
-            night_out < dusk_counts[t],
-            "{t} deep-night outdoor crowd ({night_out}) must drop well below dusk ({})",
+            night_out <= dusk_counts[t],
+            "{t} deep-night outdoor count ({night_out}) must not exceed dusk ({})",
             dusk_counts[t]
         );
     }
     assert_eq!(delta.conservation_diff(&doc), 0);
+}
+
+#[test]
+fn sell_foraged_routes_to_real_buyer_and_skips_when_no_buyer_can_buy() {
+    let (doc, mut delta) = seeded_world();
+    let tav = "oi:white_gull_harbor:rusty_anchor_tavern";
+    let forge = "oi:white_gull_harbor:bal_forge";
+    let (_, keeper_opt) = super::household_economy::find_town_tavern_and_keeper(&doc, &delta, 4616);
+
+    // 選一名非店主的白鷗港居民，背上一塊粗鐵礦石
+    let seller_id = delta
+        .actors
+        .iter()
+        .find(|(aid, a)| {
+            aid.starts_with("res:white_gull_harbor:")
+                && a.controller_id.is_none()
+                && a.work_node != forge
+                && a.work_node != tav
+        })
+        .map(|(aid, _)| aid.clone())
+        .expect("seller actor");
+    {
+        let s = delta.actors.get_mut(&seller_id).unwrap();
+        s.backpack.clear();
+        s.backpack.push(super::types::CarryItem {
+            slug: "iron_ore".to_string(),
+            name: "粗鐵礦石".to_string(),
+            count: 1,
+            weight_units: 3,
+            ..Default::default()
+        });
+        s.copper = 20;
+        s.fatigue = 10;
+        s.mind.stm.affect.hunger = 10;
+        s.mind.ltm.known_nodes.insert(forge.to_string());
+        s.mind.ltm.known_nodes.insert(tav.to_string());
+        s.mind.stm.last_forage_window = 0;
+    }
+
+    // 1. 確保鐵匠鋪主有足夠銅幣收購，即使酒館客滿，賣鐵礦的居民應直赴鍛造鋪而非卡去酒館！
+    for a in delta.actors.values_mut() {
+        if a.work_node == forge {
+            a.copper = a.copper.max(80);
+        }
+    }
+    let idx = super::desire_sim::BellDecisionIndex::build(&delta);
+    let seller = &delta.actors[&seller_id];
+    let innate = super::persona::derive_innate_persona(seller.soul_seed.max(1));
+    let dec_with_buyer = super::desire_sim::evaluate_personalized_desire(
+        &doc,
+        &delta,
+        &idx,
+        seller,
+        &innate,
+        Some(tav),
+        keeper_opt.as_deref(),
+        5,
+        65,
+    );
+    assert_eq!(
+        dec_with_buyer.kind, "sell_foraged",
+        "seller with iron_ore and solvent smithy must choose sell_foraged"
+    );
+    assert_eq!(
+        dec_with_buyer.target_node, forge,
+        "iron_ore seller must route directly to real buyer (smithy), never blindly to tavern"
+    );
+
+    // 2. 抽乾本鎮所有鍛造鋪主與酒館掌櫃銅幣（低於收購留底），賣家絕不產生無效的 sell_foraged 堵門決策！
+    for a in delta.actors.values_mut() {
+        if a.work_node == forge || keeper_opt.as_deref() == Some(a.actor_id.as_str()) {
+            a.copper = 0;
+        }
+    }
+    let idx2 = super::desire_sim::BellDecisionIndex::build(&delta);
+    let seller2 = &delta.actors[&seller_id];
+    let dec_no_buyer = super::desire_sim::evaluate_personalized_desire(
+        &doc,
+        &delta,
+        &idx2,
+        seller2,
+        &innate,
+        Some(tav),
+        keeper_opt.as_deref(),
+        5,
+        65,
+    );
+    assert_ne!(
+        dec_no_buyer.kind, "sell_foraged",
+        "when no town buyer can afford or store the item, must not generate deadlocked sell_foraged"
+    );
 }

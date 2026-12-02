@@ -341,9 +341,11 @@ fn try_enter_goal_if_arrived(
                 .get(&enter_nid)
                 .map_or(0usize, |s| s.len());
             if is_auto_guest && cur_occ >= hard_cap {
+                let abs_bell = clock.game_days * 12 + i64::from(clock.bell_index);
                 if let Some(a) = delta.actors.get_mut(aid) {
                     a.route_plan.clear();
                     a.walk_waypoints.clear();
+                    a.venue_cooldown = Some((enter_nid.clone(), abs_bell + 1));
                     a.mark_mutated();
                 }
                 return Some(Ok("門內已座無虛席，暫於門外止步轉往他處。".to_string()));

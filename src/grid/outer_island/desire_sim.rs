@@ -7,7 +7,7 @@ pub use super::commercial_venues::{BellDecisionIndex, venue_seat_capacity};
 use super::commercial_venues::{
     buy_meal_reason_zh, is_grain_restock_venue, is_indoor_dining_venue,
     pick_open_dining_venue as pick_town_dining_venue, restock_reason_zh, town_grain_restock_venue,
-    turnover_reason_zh, unwind_reason_zh, venue_max_dwell_bells,
+    unwind_reason_zh, venue_max_dwell_bells,
 };
 use super::household_economy::count_box_home_rations_only;
 use super::persona::{InnatePersona, ResponseTendency, Situation16D, ValueAxis};
@@ -350,6 +350,93 @@ fn find_confidant_scoped(
         })
 }
 
+pub(super) const FORAGED_SELLABLE_SLUGS: &[(&str, i64)] = &[
+    ("iron_ore", 5),
+    ("black_coal", 4),
+    ("charcoal_sack", 4),
+    ("timber_log", 4),
+    ("driftwood", 4),
+    ("herb_bundle", 4),
+    ("quarantine_wormwood", 4),
+    ("wheat_grain", 3),
+];
+
+/// 單一真相買家媒合：供 `desire_sim`（出發決策）與 `desire_effects`（到店結算）共用。
+/// 僅回傳本鎮確實活著、店鋪營業中、有餘錢（`copper >= price + 12`）、鋪倉未滿（`< 36`）且門戶可進的真實買家。
+pub(super) fn find_real_foraged_buyer<F>(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    seller_id: &str,
+    seller_town_cell: u32,
+    slug: &str,
+    price: i64,
+    tav_opt: Option<&str>,
+    keeper_opt: Option<&str>,
+    mut can_enter_node: F,
+) -> Option<(String, String)>
+where
+    F: FnMut(&str) -> bool,
+{
+    let direct = delta.actors.iter().find_map(|(bid, ba)| {
+        if bid == seller_id
+            || !ba.alive
+            || ba.controller_id.is_some()
+            || bid.starts_with("pl:")
+            || ba.copper < price + 12
+            || super::rural_migrate::nearest_core_town_cell_id(
+                doc,
+                doc.nodes.get(&ba.home_node).map_or(0, |n| n.cell_id),
+            ) != seller_town_cell
+        {
+            return None;
+        }
+        let skind = doc
+            .nodes
+            .get(&ba.work_node)
+            .filter(|n| {
+                n.kind == "shop" && super::shop_leases::actor_operates_shop(delta, bid, &ba.work_node)
+            })
+            .map(super::shop_leases::infer_shop_kind);
+        let role_match = match slug {
+            "iron_ore" | "black_coal" | "charcoal_sack" => skind == Some("smithy"),
+            "driftwood" | "timber_log" => {
+                skind == Some("carpentry")
+                    || skind == Some("carriage")
+                    || (skind == Some("smithy")
+                        && super::live_commodities::count_smithy_fuel(delta, &ba.work_node) < 6)
+            }
+            "wheat_grain" => {
+                skind == Some("tavern") || is_grain_restock_venue(&ba.work_node)
+            }
+            _ => skind == Some("apothecary") || skind == Some("tavern"),
+        };
+        if !role_match || !can_enter_node(&ba.work_node) {
+            return None;
+        }
+        let cur_cnt: u32 = ba.inn_lockers.get(&ba.work_node).map_or(0, |v| {
+            v.iter().filter(|i| i.slug == slug).map(|i| i.count).sum()
+        });
+        (cur_cnt < 36).then(|| (bid.clone(), ba.work_node.clone()))
+    });
+    if direct.is_some() {
+        return direct;
+    }
+
+    let kid = keeper_opt?;
+    let ka = delta.actors.get(kid)?;
+    if kid == seller_id || !ka.alive || ka.copper < price + 12 {
+        return None;
+    }
+    let wkey = tav_opt.unwrap_or(ka.work_node.as_str()).to_string();
+    if !can_enter_node(&wkey) {
+        return None;
+    }
+    let cur_cnt: u32 = ka.inn_lockers.get(&wkey).map_or(0, |v| {
+        v.iter().filter(|i| i.slug == slug).map(|i| i.count).sum()
+    });
+    (cur_cnt < 36).then(|| (kid.to_string(), wkey))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "O(1) pre-indexed fast-system utility evaluation"
@@ -415,14 +502,52 @@ pub fn evaluate_personalized_desire(
         }
     };
 
-    let mut candidates: Vec<(i32, DesireDecision)> = Vec::with_capacity(10);
+    let is_dark_night = !(3..=9).contains(&bell_index);
+    let is_deep_night = matches!(bell_index, 11 | 0 | 1 | 2);
+    let is_night_venue_staff = a.role == "酒館掌櫃" || a.role == "酒館掌櫃學徒";
+    let is_venue_staff = is_night_venue_staff;
 
-    // 1. 本業當值 (`walk_work`)
-    let mut work_sc = if (4..=7).contains(&bell_index) {
-        54
+    let mut candidates: Vec<(i32, DesireDecision)> = Vec::with_capacity(11);
+
+    // 1. 本業當值 (`walk_work`)：純由真實生計壓力（缺錢、欠帳）、體力／飢餓與晝夜開市現實驅動，徹底移除固定鐘點打卡表
+    //    注意：口袋有錢卻家裡斷糧時，應先去買糧果腹而非盲目加班！只有真缺錢才由斷糧推高打工賺錢意願。
+    let livelihood_pressure = if a.copper < 15 {
+        18
+    } else if a.copper < 35 {
+        10
+    } else if a.copper < 60 {
+        2
     } else {
-        28
-    } + i32::from(innate.temperament.persistence) / 4
+        -6
+    } + if larder_count == 0 {
+        if a.copper < 8 { 14 } else { -18 }
+    } else if larder_count < 2 && a.copper < 12 {
+        8
+    } else {
+        0
+    } + if owed_creditor.is_some() { 14 } else { 0 };
+    let hunger_drag = if hunger >= 45 { -(hunger - 40) } else { 0 };
+    let body_readiness = if fatigue >= 72 {
+        -26
+    } else if fatigue >= 50 {
+        -10
+    } else {
+        10
+    } + hunger_drag;
+    let daylight_env = if !is_dark_night {
+        14
+    } else if is_night_venue_staff && !is_deep_night {
+        10
+    } else if is_deep_night {
+        -34
+    } else {
+        -24
+    };
+    let mut work_sc = 20
+        + livelihood_pressure
+        + body_readiness
+        + daylight_env
+        + i32::from(innate.temperament.persistence) / 4
         + if matches!(
             top_val,
             ValueAxis::CraftPride | ValueAxis::TangibleGain | ValueAxis::OrderHierarchy
@@ -445,7 +570,7 @@ pub fn evaluate_personalized_desire(
         + work_duty_adj
         + jitter(1);
     if a.role == "酒館掌櫃" || a.role == "車行掌櫃" {
-        work_sc += 22;
+        work_sc += 20;
     }
     candidates.push((
         work_sc,
@@ -457,19 +582,47 @@ pub fn evaluate_personalized_desire(
         },
     ));
 
-    // 2. 返家開伙用飯／歇息 (`home_meal_rest`)
-    if (hunger >= 48 && larder_count > 0) || fatigue >= 68 {
-        let sc = hunger
-            + fatigue / 2
-            + 12
-            + if bell_index == 3 {
-                18
-            } else if bell_index >= 9 {
-                10
+    // 1b. 回屋就寢安歇 (`go_home_sleep`)：由真實疲勞度與夜色寒涼環境驅動，不在地窟探險中強搶路線，也不由時鐘一刀切強制轟人上床
+    let in_dungeon_now = doc.nodes.get(&a.node_id).is_some_and(|n| n.dungeon);
+    if !in_dungeon_now && (fatigue >= 76 || is_dark_night) {
+        let night_pull = if is_deep_night {
+            94
+        } else if is_dark_night {
+            68
+        } else {
+            12
+        };
+        let sleep_sc = night_pull
+            + fatigue
+            - if is_night_venue_staff && !is_deep_night {
+                26
             } else {
                 0
             }
-            + hysteresis("home_meal_rest")
+            + hysteresis("go_home_sleep")
+            + jitter(14);
+        candidates.push((
+            sleep_sc,
+            DesireDecision {
+                kind: "go_home_sleep",
+                target_node: bed_node.clone(),
+                focus_actor: None,
+                reason_zh: if is_dark_night {
+                    "夜深倦意漸濃，返家回屋就寢歇息".to_string()
+                } else {
+                    "筋疲力盡，先回屋躺下補眠歇息".to_string()
+                },
+            },
+        ));
+    }
+
+    // 2. 返家開伙用飯／歇息 (`home_meal_rest`)：家中有存糧才由飢餓驅動返家開伙；家中斷糧時不可拿飢餓度硬壓過外出買飯或添糧！
+    if (hunger >= 48 && larder_count > 0) || (fatigue >= 68 && hunger < 62) {
+        let sc = if larder_count > 0 {
+            hunger + fatigue / 2 + 16
+        } else {
+            fatigue + 8
+        } + hysteresis("home_meal_rest")
             + jitter(2);
         candidates.push((
             sc,
@@ -477,32 +630,20 @@ pub fn evaluate_personalized_desire(
                 kind: "home_meal_rest",
                 target_node: bed_node.clone(),
                 focus_actor: None,
-                reason_zh: "返家開伙吃口家常熱飯歇口氣".to_string(),
+                reason_zh: if larder_count > 0 {
+                    "返家開伙吃口家常熱飯歇口氣".to_string()
+                } else {
+                    "勞累乏力，先回屋喘口氣歇息".to_string()
+                },
             },
         ));
     }
 
-    // 實體座位數 × 翻桌率 × 客群分層選店（徹底移除人工抽籤，全依真實座位空缺與用餐離席節奏運轉）
+    // 實體座位數 × 翻桌率 × 客群分層選店（徹底移除人工抽籤與假散步，全依真實座位空缺與內在需求運轉）
     let home_town_slug = super::world_weave_bio::settlement_slug_of(&a.household_id);
     let town_prefix = format!("oi:{home_town_slug}:");
     let plaza_opt = {
         let cand = format!("{town_prefix}plaza");
-        doc.nodes.contains_key(&cand).then_some(cand)
-    };
-    let dock_opt = {
-        let cand = format!("{town_prefix}dock");
-        doc.nodes.contains_key(&cand).then_some(cand)
-    };
-    let south_dock_opt = {
-        let cand = format!("{town_prefix}south_dock");
-        doc.nodes.contains_key(&cand).then_some(cand)
-    };
-    let tavern_st_opt = {
-        let cand = format!("{town_prefix}tavern_st");
-        doc.nodes.contains_key(&cand).then_some(cand)
-    };
-    let smithy_st_opt = {
-        let cand = format!("{town_prefix}smithy_st");
         doc.nodes.contains_key(&cand).then_some(cand)
     };
     let grain_hall_opt = town_grain_restock_venue(doc, home_town_slug);
@@ -519,9 +660,26 @@ pub fn evaluate_personalized_desire(
             .as_ref()
             .is_some_and(|(cn, until)| cn == nid && abs_bell < *until)
     };
+
+    // 2b. 翻桌離席約束（Turnover）：坐滿翻桌時長或店內超載時，僅解除對本店的佔位，讓其他真實需求自然接手下一站，絕不硬推馬路散步！
+    let must_leave_current_venue = if let Some(cur_cap) = venue_seat_capacity(&a.node_id)
+        && !is_venue_staff
+    {
+        let cur_occ = node_occ(&a.node_id);
+        let stayed_bells = if a.venue_entered_bell > 0 {
+            (abs_bell - a.venue_entered_bell).max(0)
+        } else {
+            2
+        };
+        let max_dwell = venue_max_dwell_bells(&a.node_id, hunger);
+        stayed_bells >= max_dwell || cur_occ > cur_cap
+    } else {
+        false
+    };
+
     let venue_has_seat = |nid: &str| -> bool {
         if a.node_id == nid {
-            return true;
+            return !must_leave_current_venue;
         }
         if is_venue_on_cooldown(nid) {
             return false;
@@ -541,60 +699,11 @@ pub fn evaluate_personalized_desire(
         || a.role.contains("鹽")
         || a.role.contains("箍桶")
         || a.role.contains("帆");
-    let is_upscale_patron = a.role.contains("帳房")
-        || a.role.contains("領航")
-        || a.role.contains("匠")
-        || a.copper >= 55;
-    let is_venue_staff = a.role == "酒館掌櫃" || a.role == "酒館掌櫃學徒";
-
-    // 2b. 翻桌離席規則（Turnover）：在任何有實體座位的消費室內坐滿翻桌時長、或該店超載時，自然結帳起身騰出座位！
-    if let Some(cur_cap) = venue_seat_capacity(&a.node_id)
-        && !is_venue_staff
-    {
-        let cur_occ = node_occ(&a.node_id);
-        let stayed_bells = if a.venue_entered_bell > 0 {
-            (abs_bell - a.venue_entered_bell).max(0)
-        } else {
-            2
-        };
-        let max_dwell = venue_max_dwell_bells(&a.node_id, hunger);
-        let must_turnover = stayed_bells >= max_dwell || cur_occ > cur_cap;
-        if must_turnover {
-            let next_dst_opt: Option<&str> = if is_port_trade_role && (3..=7).contains(&bell_index)
-            {
-                dock_opt
-                    .as_deref()
-                    .or(south_dock_opt.as_deref())
-                    .or(plaza_opt.as_deref())
-            } else {
-                match (a.soul_seed.wrapping_add(abs_bell.unsigned_abs())) % 4 {
-                    0 => plaza_opt.as_deref(),
-                    1 => dock_opt.as_deref().or(plaza_opt.as_deref()),
-                    2 => south_dock_opt
-                        .as_deref()
-                        .or(tavern_st_opt.as_deref())
-                        .or(plaza_opt.as_deref()),
-                    _ => tavern_st_opt
-                        .as_deref()
-                        .or(smithy_st_opt.as_deref())
-                        .or(plaza_opt.as_deref()),
-                }
-            };
-            if let Some(next_dst) = next_dst_opt
-                && a.mind.ltm.known_nodes.contains(next_dst)
-            {
-                candidates.push((
-                    138 + jitter(16),
-                    DesireDecision {
-                        kind: "harbor_market_stroll",
-                        target_node: next_dst.to_string(),
-                        focus_actor: None,
-                        reason_zh: turnover_reason_zh(&a.node_id).to_string(),
-                    },
-                ));
-            }
-        }
-    }
+    let is_upscale_patron = a.copper >= 12
+        && (a.role.contains("帳房")
+            || a.role.contains("領航")
+            || a.role.contains("匠")
+            || a.copper >= 55);
 
     // 依身份與荷包挑選第一間「不在翻桌冷卻中且仍有實體空位」的餐飲場所；全滿座則自然轉往市集廣場露天食攤
     let pick_open_dining_venue = |allow_plaza_fallback: bool| -> Option<&str> {
@@ -610,17 +719,19 @@ pub fn evaluate_personalized_desire(
         )
     };
 
-    // 3. 往酒館／碼頭酒寮／茶酒樓或本村集場買熱食 (`buy_meal`)：依客群自然選店、滿座自動轉店或改赴廣場食攤
+    // 3. 往酒館／碼頭酒寮／茶酒樓或本村集場買熱食 (`buy_meal`)：有錢或無欠帳可記帳、且非深夜打烊才赴店；窮到沒錢又背債則先去上工或採集賺錢！
     let rural_yard_opt = if a.household_id.starts_with("hh:burg_") {
         let cand = format!("{town_prefix}yard");
         doc.nodes.contains_key(&cand).then_some(cand)
     } else {
         None
     };
-    if tav_opt.is_some()
+    if !is_deep_night
+        && tav_opt.is_some()
         && tavern_stock >= 1
-        && hunger >= 54
+        && hunger >= if is_dark_night { 68 } else { 54 }
         && (larder_count == 0 || a.copper >= 18)
+        && (a.copper >= 2 || owed_creditor.is_none())
     {
         let meal_dst_opt = if let Some(ref ry) = rural_yard_opt {
             a.mind.ltm.known_nodes.contains(ry.as_str()).then_some(ry.as_str())
@@ -642,8 +753,9 @@ pub fn evaluate_personalized_desire(
         }
     }
 
-    // 4. 添購家常存糧 (`restock_larder`)：城鎮居民首選本鎮糧行／茶糧棧外帶快買（不佔酒館餐桌！）
-    if tav_opt.is_some()
+    // 4. 添購家常存糧 (`restock_larder`)：白晝營業時段，城鎮居民首選本鎮糧行／茶糧棧外帶快買（不佔酒館餐桌！）
+    if !is_dark_night
+        && tav_opt.is_some()
         && tavern_stock >= 1
         && larder_count < 3
         && (a.copper >= 2 || (larder_count == 0 && owed_creditor.is_none()))
@@ -684,85 +796,6 @@ pub fn evaluate_personalized_desire(
                     target_node: restock_dst.to_string(),
                     focus_actor: None,
                     reason_zh: restock_reason_zh(restock_dst, can_settle),
-                },
-            ));
-        }
-    }
-
-    // 4b. 白晝、黃昏與暮色燈火商街／市集人流錨點（bell 3..=10：讓五大城鎮廣場、酒館街與碼頭從晨市一路熱鬧至暮色晚市）
-    if (3..=10).contains(&bell_index)
-        && a.role != "酒館掌櫃"
-        && a.role != "車行掌櫃"
-        && (plaza_opt.is_some() || dock_opt.is_some())
-    {
-        let pick_slot = (a.soul_seed.wrapping_add(abs_bell.unsigned_abs())) % 6;
-        let hub_dst_opt: Option<(&str, &str)> = if bell_index >= 9 {
-            match pick_slot {
-                0..=2 => tavern_st_opt
-                    .as_deref()
-                    .or(plaza_opt.as_deref())
-                    .map(|p| (p, "趁暮色燈火沿酒館商街散步閒聊、聽商旅話家常")),
-                3..=4 => plaza_opt
-                    .as_deref()
-                    .map(|p| (p, "趁黃昏晚市在點起燈籠的市集廣場逛攤看熱鬧")),
-                _ => south_dock_opt
-                    .as_deref()
-                    .or(dock_opt.as_deref())
-                    .or(plaza_opt.as_deref())
-                    .map(|p| (p, "趁晚風漫步港坪看歸帆燈影、順道會晤鄰里")),
-            }
-        } else if is_port_trade_role {
-            match pick_slot {
-                0..=2 => dock_opt
-                    .as_deref()
-                    .map(|d| (d, "趁白晝潮水在港務棧橋理貨、照看船纜與卸貨")),
-                3..=4 => south_dock_opt
-                    .as_deref()
-                    .or(dock_opt.as_deref())
-                    .map(|d| (d, "赴南岸漁鹽埠點驗魚桶與補網晾帆")),
-                _ => plaza_opt
-                    .as_deref()
-                    .map(|p| (p, "提著剛卸下的海貨上廣場市集詢價交貨")),
-            }
-        } else {
-            match pick_slot {
-                0..=2 => plaza_opt
-                    .as_deref()
-                    .map(|p| (p, "趁白晝市集熱鬧在廣場攤棚採買日用、聽商旅議價")),
-                3 => tavern_st_opt
-                    .as_deref()
-                    .or(plaza_opt.as_deref())
-                    .map(|p| (p, "沿商街攤鋪閒逛問價、順道會晤鄰里熟人")),
-                4 => smithy_st_opt
-                    .as_deref()
-                    .or(plaza_opt.as_deref())
-                    .map(|p| (p, "往鍛鐵與工坊主街問詢器物活計與行市")),
-                _ => south_dock_opt
-                    .as_deref()
-                    .or(dock_opt.as_deref())
-                    .or(plaza_opt.as_deref())
-                    .map(|p| (p, "到港坪看靠岸帆船、順手買尾新鮮海魚")),
-            }
-        };
-        if let Some((hub_dst, hub_reason)) = hub_dst_opt
-            && a.mind.ltm.known_nodes.contains(hub_dst)
-        {
-            let hub_sc = if bell_index >= 9 {
-                62
-            } else if is_port_trade_role {
-                64
-            } else {
-                58
-            } + if (4..=6).contains(&bell_index) { 8 } else { 0 }
-                + hysteresis("harbor_market_stroll")
-                + jitter(15);
-            candidates.push((
-                hub_sc,
-                DesireDecision {
-                    kind: "harbor_market_stroll",
-                    target_node: hub_dst.to_string(),
-                    focus_actor: None,
-                    reason_zh: hub_reason.to_string(),
                 },
             ));
         }
@@ -878,127 +911,142 @@ pub fn evaluate_personalized_desire(
         ));
     }
 
-    // 8. 登門尋同鎮親厚師友傾訴商議或互助 (`visit_confidant`)
-    // 防連鎖磁鐵黑洞：若好友目前身處已滿座的室內酒館（>= TAVERN_SOFT_CAPACITY），改於戶外廣場／商街碰頭，不再拉全城湧爆單間酒館！
+    // 8. 登門尋同鎮親厚師友傾訴商議或互助 (`visit_confidant`)：純由情緒掛念、親族互助目標或社交需求驅動，不靠鐘點拉人
     let emotional_load = fear.max(anger).max(grief);
-    if (emotional_load >= 28
-        || bell_index >= 7
-        || strat_kind == Some(GoalStrategyKind::KinMutualAid)
-        || matches!(
-            tend,
-            ResponseTendency::SeekAlly | ResponseTendency::ShelterWeak
-        ))
+    if !is_deep_night
+        && (emotional_load >= 24
+            || strat_kind == Some(GoalStrategyKind::KinMutualAid)
+            || (!is_dark_night
+                && hunger < 55
+                && fatigue < 55
+                && matches!(
+                    tend,
+                    ResponseTendency::SeekAlly | ResponseTendency::ShelterWeak
+                )))
         && let Some((fid, fname, raw_fnid)) = find_confidant_scoped(
             doc,
             delta,
             a,
-            bell_index >= 5 || a.household_id.starts_with("hh:burg_"),
+            true,
         )
     {
-        // 找人屬於短暫站客例外：容許超過座位上限最多 6 名站客進門傳話，只有連站客都擠滿才改約廣場！
+        // 找人屬於短暫站客例外：容許超過座位上限最多 6 名站客進門傳話，連站客都滿才放棄進門
         let standing_cap = venue_seat_capacity(&raw_fnid).map_or(28usize, |c| c + 6);
         let target_is_crowded_indoor =
             doc.nodes.get(&raw_fnid).is_some_and(|n| n.indoor) && node_occ(&raw_fnid) >= standing_cap;
-        let fnid = if target_is_crowded_indoor {
-            plaza_opt
-                .clone()
-                .or_else(|| tavern_st_opt.clone())
-                .unwrap_or(raw_fnid)
-        } else {
-            raw_fnid
-        };
-        let sc = 42
-            + emotional_load / 2
-            + if bell_index >= 7 { 16 } else { 0 }
-            + if top_val == ValueAxis::KinshipLoyalty {
-                14
-            } else {
-                0
-            }
-            + if strat_kind == Some(GoalStrategyKind::KinMutualAid) {
-                26
-            } else {
-                0
-            }
-            + if target_is_crowded_indoor { -12 } else { 0 }
-            + hysteresis("visit_confidant")
-            + jitter(9);
-        candidates.push((
-            sc,
-            DesireDecision {
-                kind: "visit_confidant",
-                target_node: fnid,
-                focus_actor: Some(fid),
-                reason_zh: if target_is_crowded_indoor {
-                    format!("見室內座無虛席，改在市集廣場約熟識親厚的{}傾談近況", fname)
+        if !target_is_crowded_indoor {
+            let sc = 42
+                + emotional_load / 2
+                + if top_val == ValueAxis::KinshipLoyalty {
+                    14
                 } else {
-                    format!("登門尋熟識親厚的{}傾談近況商議對策", fname)
+                    0
+                }
+                + if strat_kind == Some(GoalStrategyKind::KinMutualAid) {
+                    26
+                } else {
+                    0
+                }
+                + hysteresis("visit_confidant")
+                + jitter(9);
+            candidates.push((
+                sc,
+                DesireDecision {
+                    kind: "visit_confidant",
+                    target_node: raw_fnid,
+                    focus_actor: Some(fid),
+                    reason_zh: format!("登門尋熟識親厚的{}傾談近況商議對策", fname),
                 },
-            },
-        ));
+            ));
+        }
     }
 
     // 9. 赴林緣或海灘採集特產變賣或補自家鋪倉 (`forage_wild` / `sell_foraged`)
     let cur_forage_win = (abs_bell.div_euclid(12)) * 4 + i64::from(bell_index / 3);
-    let has_foraged_goods = a.backpack.iter().any(|i| {
-        matches!(
-            i.slug.as_str(),
-            "driftwood"
-                | "herb_bundle"
-                | "iron_ore"
-                | "black_coal"
-                | "charcoal_sack"
-                | "timber_log"
-                | "quarantine_wormwood"
-                | "wheat_grain"
-        ) && i.count > 0
-            && i.bound_owner.is_none()
-            && i.stolen_from.is_none()
+    let sellable_item_opt = FORAGED_SELLABLE_SLUGS.iter().find_map(|&(slug, base_p)| {
+        a.backpack
+            .iter()
+            .find(|i| {
+                i.slug == slug
+                    && i.count > 0
+                    && i.bound_owner.is_none()
+                    && i.stolen_from.is_none()
+            })
+            .map(|i| {
+                let dyn_p = doc
+                    .nodes
+                    .get(&a.node_id)
+                    .and_then(|cur_nd| {
+                        super::live_commodities::quote_specialty_buyback_copper(
+                            doc, delta, cur_nd, None, i,
+                        )
+                    })
+                    .unwrap_or(base_p);
+                (slug, dyn_p)
+            })
     });
     let shop_work_nid = doc
         .nodes
         .get(&a.work_node)
         .is_some_and(|n| n.kind == "shop")
         .then_some(a.work_node.as_str());
-    if has_foraged_goods {
-        if a.mind.stm.last_forage_window <= cur_forage_win
-            && let Some(sell_nid) = if forage_shortage_adj > 0 {
-                shop_work_nid
+    if let Some((item_slug, item_price)) = sellable_item_opt {
+        if a.mind.stm.last_forage_window <= cur_forage_win {
+            let seller_town_cell = super::rural_migrate::nearest_core_town_cell_id(
+                doc,
+                doc.nodes.get(&a.home_node).map_or(4616, |n| n.cell_id),
+            );
+            let sell_dst_opt: Option<(String, bool)> = if forage_shortage_adj > 0
+                && let Some(sn) = shop_work_nid
+                && a.mind.ltm.known_nodes.contains(sn)
+            {
+                Some((sn.to_string(), true))
+            } else if let Some((_bid, shop_nid)) = find_real_foraged_buyer(
+                doc,
+                delta,
+                &a.actor_id,
+                seller_town_cell,
+                item_slug,
+                item_price,
+                tav_opt,
+                keeper_opt,
+                |nid| a.mind.ltm.known_nodes.contains(nid) && venue_has_seat(nid),
+            ) {
+                Some((shop_nid, false))
+            } else if let Some(ref ry) = rural_yard_opt
+                && a.mind.ltm.known_nodes.contains(ry.as_str())
+                && find_real_foraged_buyer(
+                    doc,
+                    delta,
+                    &a.actor_id,
+                    seller_town_cell,
+                    item_slug,
+                    item_price,
+                    tav_opt,
+                    keeper_opt,
+                    |_| true,
+                )
+                .is_some()
+            {
+                Some((ry.clone(), false))
             } else {
                 None
-            }
-            .or_else(|| {
-                rural_yard_opt
-                    .as_deref()
-                    .or(tav_opt)
-                    .filter(|tn| a.mind.ltm.known_nodes.contains(*tn))
-            })
-            .or_else(|| {
-                a.mind
-                    .ltm
-                    .known_nodes
-                    .iter()
-                    .find(|nid| {
-                        doc.nodes
-                            .get(*nid)
-                            .is_some_and(|n| n.kind == "plaza" || n.kind == "dock")
-                    })
-                    .map(String::as_str)
-            })
-        {
-            candidates.push((
-                74 + (forage_shortage_adj / 2) + jitter(10),
-                DesireDecision {
-                    kind: "sell_foraged",
-                    target_node: sell_nid.to_string(),
-                    focus_actor: None,
-                    reason_zh: if forage_shortage_adj > 0 && shop_work_nid == Some(sell_nid) {
-                        "趕回鋪內將採得物料補入貨倉重開爐火或藥臼".to_string()
-                    } else {
-                        "揹著剛採得的山海物料回鎮變賣貼補家用".to_string()
+            };
+            if let Some((sell_nid, is_self_restock)) = sell_dst_opt {
+                candidates.push((
+                    74 + (forage_shortage_adj / 2) + jitter(10),
+                    DesireDecision {
+                        kind: "sell_foraged",
+                        target_node: sell_nid,
+                        focus_actor: None,
+                        reason_zh: if is_self_restock {
+                            "趕回鋪內將採得物料補入貨倉重開爐火或藥臼".to_string()
+                        } else {
+                            "揹著採得的山海物料直赴收購鋪面變賣貼補家用".to_string()
+                        },
                     },
-                },
-            ));
+                ));
+            }
         }
     } else if a.mind.stm.last_forage_window < cur_forage_win
         && super::transit_and_cargo::count_backpack_bulk_units(&a.backpack) < 2
@@ -1008,7 +1056,8 @@ pub fn evaluate_personalized_desire(
             || top_val == ValueAxis::CuriosityVenture
             || strat_kind == Some(GoalStrategyKind::ForageSupplement)
             || tend == ResponseTendency::Circumvent)
-        && bell_index <= 8
+        && (!is_dark_night || forage_shortage_adj > 0)
+        && fatigue < 72
         && let Some(wild_nid) = find_known_wild_forage_node(doc, a)
     {
         let sc = 44
@@ -1038,16 +1087,17 @@ pub fn evaluate_personalized_desire(
         ));
     }
 
-    // 10. 性格分流排解：閉門磨器 (`craft_hone`) vs 傍晚赴酒館打聽音訊 (`tavern_unwind`)
-    if innate.temperament.approach_avoid < 0
-        || top_val == ValueAxis::CraftPride
-        || top_val == ValueAxis::Autonomy
-        || strat_kind == Some(GoalStrategyKind::HoneCraft)
-        || a.bound_weapon.wear_stage > 0
+    // 10. 性格分流排解：閉門磨器 (`craft_hone`) vs 赴有空位餐飲場所喝杯酒歇腳打聽風聲 (`tavern_unwind`)
+    if !is_deep_night
+        && (a.bound_weapon.wear_stage > 0
+            || strat_kind == Some(GoalStrategyKind::HoneCraft)
+            || (emotional_load >= 20
+                && (innate.temperament.approach_avoid < 0
+                    || top_val == ValueAxis::CraftPride
+                    || top_val == ValueAxis::Autonomy)))
     {
         let sc = 38
-            + if bell_index >= 7 { 18 } else { 0 }
-            + if a.bound_weapon.wear_stage > 0 { 20 } else { 0 }
+            + if a.bound_weapon.wear_stage > 0 { 22 } else { 0 }
             + if strat_kind == Some(GoalStrategyKind::HoneCraft) {
                 26
             } else {
@@ -1059,46 +1109,36 @@ pub fn evaluate_personalized_desire(
             sc,
             DesireDecision {
                 kind: "craft_hone",
-                target_node: bed_node,
+                target_node: bed_node.clone(),
                 focus_actor: None,
                 reason_zh: format!("回屋閉門細細擦拭打磨【{}】以定心神", a.bound_weapon.name),
             },
         ));
     }
-    if tav_opt.is_some()
+    let has_cross_town_kin = a
+        .mind
+        .ltm
+        .social
+        .values()
+        .any(|s| s.warmth >= 25 && !s.target_region_zh.is_empty());
+    if !is_deep_night
+        && tav_opt.is_some()
         && a.copper >= 8
-        && (fatigue >= 22
+        && (fatigue >= 30
             || emotional_load >= 24
-            || strat_kind == Some(GoalStrategyKind::SeekCrossTownNews))
-        && (bell_index >= 7
             || strat_kind == Some(GoalStrategyKind::SeekCrossTownNews)
-            || innate.temperament.approach_avoid > 16)
+            || (has_cross_town_kin && fatigue >= 18 && innate.temperament.approach_avoid > 12))
     {
+        // 只前往真實有空位的餐飲場所或鄉村集場；全鎮滿座則放棄此念頭，絕不踢去馬路罰站！
         let unwind_dst_opt = if let Some(ref ry) = rural_yard_opt {
             a.mind.ltm.known_nodes.contains(ry.as_str()).then_some(ry.as_str())
         } else {
-            pick_open_dining_venue(false).or_else(|| {
-                // 全數餐飲坐席滿座時自然改赴廣場／酒館街／傍晚港坪納涼
-                let fallback = match a.soul_seed % 3 {
-                    0 => plaza_opt.as_deref(),
-                    1 => tavern_st_opt.as_deref().or(plaza_opt.as_deref()),
-                    _ => south_dock_opt
-                        .as_deref()
-                        .or(dock_opt.as_deref())
-                        .or(plaza_opt.as_deref()),
-                };
-                fallback.filter(|p| a.mind.ltm.known_nodes.contains(*p))
-            })
+            pick_open_dining_venue(false)
         };
         if let Some(unwind_dst) = unwind_dst_opt {
-            let has_cross_town_kin = a
-                .mind
-                .ltm
-                .social
-                .values()
-                .any(|s| s.warmth >= 25 && !s.target_region_zh.is_empty());
-            let sc = 36
-                + if bell_index >= 7 { 14 } else { -10 }
+            let sc = 28
+                + fatigue / 2
+                + emotional_load / 2
                 + i32::from(innate.temperament.approach_avoid) / 3
                 + if has_cross_town_kin { 10 } else { 0 }
                 + if strat_kind == Some(GoalStrategyKind::SeekCrossTownNews) {
@@ -1117,6 +1157,28 @@ pub fn evaluate_personalized_desire(
                 },
             ));
         }
+    }
+
+    if must_leave_current_venue {
+        if let Some((_, d)) = candidates
+            .iter()
+            .filter(|(_, d)| d.target_node != a.node_id)
+            .max_by_key(|(sc, _)| *sc)
+            .cloned()
+        {
+            return d;
+        }
+        let leave_target = if bed_node != a.node_id {
+            bed_node
+        } else {
+            a.work_node.clone()
+        };
+        return DesireDecision {
+            kind: "home_meal_rest",
+            target_node: leave_target,
+            focus_actor: None,
+            reason_zh: "用罷歇夠起身結帳騰出座位，返回住處".to_string(),
+        };
     }
 
     candidates

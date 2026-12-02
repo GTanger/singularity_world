@@ -417,3 +417,56 @@ fn r106_3000_resident_outdoor_bubble_tick_and_ws_sample_stay_fast() {
         "outdoor bubble tick + ws sample with 3000 residents regressed: avg={avg_ms:.2}ms"
     );
 }
+
+#[test]
+fn idle_outdoor_npc_without_route_plan_never_fabricates_random_stroll_paths() {
+    let doc = load_static_world_doc();
+    let world = compiled_town_5m_world();
+    let clk = current_solar_clock();
+    let mut delta = IslandWorldDelta::default();
+    let plaza = "oi:white_gull_harbor:plaza";
+    let [px, py] = resolve_node_anchor_5m(world, &doc, plaza);
+
+    let viewer = UnifiedMindBody {
+        actor_id: "pl:stroll_audit_viewer".to_string(),
+        controller_id: Some("stroll_audit_viewer".to_string()),
+        display_name: "觀察旅人".to_string(),
+        alive: true,
+        setup_done: true,
+        node_id: plaza.to_string(),
+        world_5m_xy: Some([px as f32, py as f32]),
+        last_active_unix: clk.real_unix,
+        ..Default::default()
+    };
+    let idle_npc = UnifiedMindBody {
+        actor_id: "npc:idle_no_need".to_string(),
+        display_name: "無事居民".to_string(),
+        role: "木匠".to_string(),
+        alive: true,
+        setup_done: true,
+        node_id: plaza.to_string(),
+        home_node: "oi:white_gull_harbor:plaza".to_string(),
+        work_node: "oi:white_gull_harbor:dock".to_string(),
+        world_5m_xy: Some([(px + 1.5) as f32, py as f32]),
+        ..Default::default()
+    };
+    delta.upsert_actor(viewer);
+    delta.upsert_actor(idle_npc);
+
+    let mut t_ms = 1_760_000_500_000u64;
+    for _ in 0..15 {
+        t_ms += 400;
+        tick_active_5m_bubble(world, &doc, &mut delta, &clk, t_ms);
+        let npc = delta.actors.get("npc:idle_no_need").unwrap();
+        assert!(
+            npc.walk_5m_path.is_empty(),
+            "NPC with empty route_plan must never fabricate fake stroll paths, got {:?}",
+            npc.walk_5m_path
+        );
+        assert_eq!(
+            npc.world_5m_xy,
+            Some([(px + 1.5) as f32, py as f32]),
+            "idle outdoor NPC must not pace randomly without real need"
+        );
+    }
+}

@@ -600,9 +600,6 @@ pub fn tick_outer_island_world(
                 return None;
             }
             let innate = derive_innate_persona(a.soul_seed.max(1));
-            if clock.is_night && !is_dusk_lantern_awake(doc, a, clock, &innate) {
-                return None;
-            }
             let sleep_home = a
                 .owned_house_node
                 .as_deref()
@@ -659,7 +656,12 @@ pub fn tick_outer_island_world(
                         || (online_human && clock.is_night)
                     {
                         true
-                    } else if clock.is_night && a.mind.pending_slow_think_score == 0 {
+                    } else if clock.is_night
+                        && a.mind.pending_slow_think_score == 0
+                        && desired_opt
+                            .as_ref()
+                            .is_none_or(|d| d.kind == "go_home_sleep")
+                    {
                         let sleep_home_ref = a
                             .owned_house_node
                             .as_deref()
@@ -699,9 +701,19 @@ pub fn tick_outer_island_world(
                 mutated = true;
             }
 
-            if !clock.is_night && a.controller_id.is_none() {
-                a.mind.stm.affect.hunger = (a.mind.stm.affect.hunger.saturating_add(6)).min(95);
-                a.mind.stm.affect.fatigue = (a.mind.stm.affect.fatigue.saturating_add(5)).min(95);
+            let sleep_home = a
+                .owned_house_node
+                .clone()
+                .unwrap_or_else(|| a.home_node.clone());
+            let in_bed_now = super::live_tide::has_real_indoor_bed(doc, a, &sleep_home);
+            let sleeping_in_bed_now =
+                in_bed_now && desired_opt.as_ref().is_some_and(|d| d.kind == "go_home_sleep");
+
+            if !sleeping_in_bed_now && a.controller_id.is_none() {
+                let (h_step, f_step) = if clock.is_night { (0, 4) } else { (6, 5) };
+                a.mind.stm.affect.hunger = (a.mind.stm.affect.hunger.saturating_add(h_step)).min(95);
+                a.mind.stm.affect.fatigue =
+                    (a.mind.stm.affect.fatigue.saturating_add(f_step)).min(95);
                 a.mind.decay_concerns_and_sync_affect(&innate);
                 if let Some(ref rid) = co_rival_opt {
                     let _ = a.mind.appraise_event(
@@ -735,22 +747,16 @@ pub fn tick_outer_island_world(
                 mutated = true;
             }
 
-            let sleep_home = a
-                .owned_house_node
-                .clone()
-                .unwrap_or_else(|| a.home_node.clone());
             let home_cell = doc.nodes.get(&sleep_home).map_or(4616, |n| n.cell_id);
             let (tav_opt, ik_opt) = cell_tavern_cache
                 .get(&home_cell)
                 .cloned()
                 .unwrap_or((None, None));
 
-            let dusk_lantern_awake =
-                clock.is_night && is_dusk_lantern_awake(doc, a, clock, &innate);
-            let target_opt: Option<(&'static str, String, String)> =
-                if clock.is_night && !dusk_lantern_awake {
-                let in_bed = super::live_tide::has_real_indoor_bed(doc, a, &sleep_home);
-                if in_bed {
+            let target_opt: Option<(&'static str, String, String)> = if a.controller_id.is_some()
+                && clock.is_night
+            {
+                if in_bed_now {
                     let stagger_ok = (a.soul_seed % 2) == u64::from(clock.bell_index % 2)
                         || clock.bell_index >= 10;
                     if stagger_ok {
@@ -758,14 +764,31 @@ pub fn tick_outer_island_world(
                             &mut a.explored_windows,
                             clock.game_days,
                         );
-                        if a.controller_id.is_some() {
-                            a.fatigue = a.fatigue.saturating_sub(12);
-                            mutated = true;
-                        } else {
+                        a.fatigue = a.fatigue.saturating_sub(12);
+                        mutated = true;
+                    }
+                } else {
+                    a.fatigue = a.fatigue.saturating_sub(6);
+                    mutated = true;
+                    need_offline_shelter = true;
+                }
+                None
+            } else if let Some(dec) = desired_opt {
+                if dec.kind == "go_home_sleep" && in_bed_now {
+                    let stagger_ok = !clock.is_night
+                        || (a.soul_seed % 2) == u64::from(clock.bell_index % 2)
+                        || clock.bell_index >= 10;
+                    if stagger_ok {
+                        super::live_tide::prune_stale_day_window_keys(
+                            &mut a.explored_windows,
+                            clock.game_days,
+                        );
+                        if clock.is_night {
                             if !a.actor_id.starts_with("pl:") && a.mind.stm.affect.hunger >= 36 {
                                 night_eat_home = true;
                             }
                             a.fatigue = 0;
+                            a.mind.stm.affect.fatigue = 0;
                             let short = a.copper < 4 || larder_now == 0;
                             a.mind.run_sleep_consolidation(
                                 &innate,
@@ -778,20 +801,15 @@ pub fn tick_outer_island_world(
                                 a,
                                 clock.game_days,
                             );
-                            mutated = true;
+                        } else {
+                            a.fatigue = a.fatigue.saturating_sub(35);
+                            a.mind.stm.affect.fatigue =
+                                a.mind.stm.affect.fatigue.saturating_sub(35);
                         }
+                        mutated = true;
                     }
                     None
-                } else if a.controller_id.is_some() {
-                    a.fatigue = a.fatigue.saturating_sub(6);
-                    mutated = true;
-                    need_offline_shelter = true;
-                    None
-                } else {
-                    Some(("go_home_sleep", sleep_home, "收工回屋歇息".to_string()))
-                }
-            } else if let Some(dec) = desired_opt {
-                if dec.kind == "buy_meal" && a.node_id == dec.target_node {
+                } else if dec.kind == "buy_meal" && a.node_id == dec.target_node {
                     let venue_nid = a.node_id.clone();
                     let venue_price =
                         super::commercial_venues::npc_meal_price(&venue_nid, home_meal_price);
@@ -889,6 +907,10 @@ pub fn tick_outer_island_world(
                 if kind == "go_home_sleep"
                     && a.walk_goal_enter_node.as_deref() != Some(dst_nid.as_str())
                     && a.route_plan.back().map(String::as_str) != Some(dst_nid.as_str())
+                    && a.node_id != dst_nid
+                    && a.mind.ltm.known_nodes.contains(&dst_nid)
+                    && shortest_walk_path(doc, &a.node_id, &dst_nid, &a.mind.ltm.known_nodes)
+                        .is_some()
                 {
                     a.route_plan.clear();
                     a.walk_waypoints.clear();
@@ -1037,29 +1059,4 @@ pub fn tick_outer_island_world(
     super::live_lifecycle::tick_daily_lifecycle(doc, delta, clock);
     settle_due_contracts(doc, delta, clock);
     propagate_gossip_o1(doc, delta, clock);
-}
-
-/// 暮色二鐘（`bell_index == 10`，約 20:00–22:00）容許未疲倦且外向的五大核心城鎮居民多留一鐘在燈火商街／酒館茶樓活動；
-/// `bell 11, 0, 1, 2` 仍全員回屋安睡並完整執行睡眠整合，不影響健康與經濟守恆。
-fn is_dusk_lantern_awake(
-    doc: &WorldStaticDoc,
-    a: &UnifiedMindBody,
-    clock: &SolarClockSnapshot,
-    innate: &super::persona::InnatePersona,
-) -> bool {
-    if clock.bell_index != 10
-        || a.controller_id.is_some()
-        || a.actor_id.starts_with("pl:")
-        || a.household_id.starts_with("hh:burg_")
-        || a.fatigue >= 48
-        || a.mind.stm.affect.hunger >= 72
-        || innate.temperament.approach_avoid < 8
-    {
-        return false;
-    }
-    let sleep_home = a
-        .owned_house_node
-        .as_deref()
-        .unwrap_or(a.home_node.as_str());
-    !super::live_tide::has_real_indoor_bed(doc, a, sleep_home)
 }

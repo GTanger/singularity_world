@@ -202,111 +202,54 @@ pub fn execute_arrived_desire_effect(
 
             let item_opt = delta.actors.get(actor_id).and_then(|a| {
                 let cur_nd = doc.nodes.get(&a.node_id)?;
-                [
-                    ("iron_ore", 5_i64),
-                    ("black_coal", 4_i64),
-                    ("charcoal_sack", 4_i64),
-                    ("timber_log", 4_i64),
-                    ("driftwood", 4_i64),
-                    ("herb_bundle", 4_i64),
-                    ("quarantine_wormwood", 4_i64),
-                ]
-                .into_iter()
-                .find_map(|(s, base_p)| {
-                    a.backpack
-                        .iter()
-                        .find(|i| {
-                            i.slug == s
-                                && i.count > 0
-                                && i.bound_owner.is_none()
-                                && i.stolen_from.is_none()
-                        })
-                        .map(|i| {
-                            let dyn_p = super::live_commodities::quote_specialty_buyback_copper(
-                                doc, delta, cur_nd, None, i,
-                            )
-                            .unwrap_or(base_p);
-                            (
-                                s.to_string(),
-                                i.name.clone(),
-                                i.weight_units,
-                                dyn_p,
-                                a.display_name.clone(),
-                                a.copper,
-                                super::rural_migrate::nearest_core_town_cell_id(
-                                    doc,
-                                    doc.nodes.get(&a.home_node).map_or(4616, |n| n.cell_id),
-                                ),
-                            )
-                        })
-                })
+                super::desire_sim::FORAGED_SELLABLE_SLUGS
+                    .iter()
+                    .find_map(|&(s, base_p)| {
+                        a.backpack
+                            .iter()
+                            .find(|i| {
+                                i.slug == s
+                                    && i.count > 0
+                                    && i.bound_owner.is_none()
+                                    && i.stolen_from.is_none()
+                            })
+                            .map(|i| {
+                                let dyn_p =
+                                    super::live_commodities::quote_specialty_buyback_copper(
+                                        doc, delta, cur_nd, None, i,
+                                    )
+                                    .unwrap_or(base_p);
+                                (
+                                    s.to_string(),
+                                    i.name.clone(),
+                                    i.weight_units,
+                                    dyn_p,
+                                    a.display_name.clone(),
+                                    a.copper,
+                                    super::rural_migrate::nearest_core_town_cell_id(
+                                        doc,
+                                        doc.nodes.get(&a.home_node).map_or(4616, |n| n.cell_id),
+                                    ),
+                                )
+                            })
+                    })
             });
             let Some((slug, iname, w_units, price, dname, copper_before, cell_id)) = item_opt
             else {
                 return false;
             };
-            // R3-M4 修正：山海物料 100% 由本鎮真實工匠／藥師／掌櫃以銅幣收購並原物入鋪箱（上限 36），絕不憑空變口糧或被公庫吞沒！
-            let buyer_opt: Option<(String, String)> = delta
-                .actors
-                .iter()
-                .find_map(|(bid, ba)| {
-                    if bid == actor_id
-                        || !ba.alive
-                        || ba.controller_id.is_some()
-                        || bid.starts_with("pl:")
-                        || ba.copper < price + 12
-                        || super::rural_migrate::nearest_core_town_cell_id(
-                            doc,
-                            doc.nodes.get(&ba.home_node).map_or(0, |n| n.cell_id),
-                        ) != cell_id
-                    {
-                        return None;
-                    }
-                    let skind = doc
-                        .nodes
-                        .get(&ba.work_node)
-                        .filter(|n| {
-                            n.kind == "shop"
-                                && super::shop_leases::actor_operates_shop(
-                                    delta,
-                                    bid,
-                                    &ba.work_node,
-                                )
-                        })
-                        .map(super::shop_leases::infer_shop_kind);
-                    let role_match = match slug.as_str() {
-                        "iron_ore" | "black_coal" | "charcoal_sack" => skind == Some("smithy"),
-                        "driftwood" | "timber_log" => {
-                            skind == Some("carpentry")
-                                || skind == Some("carriage")
-                                || (skind == Some("smithy")
-                                    && super::live_commodities::count_smithy_fuel(
-                                        delta,
-                                        &ba.work_node,
-                                    ) < 6)
-                        }
-                        _ => skind == Some("apothecary") || skind == Some("tavern"),
-                    };
-                    if !role_match {
-                        return None;
-                    }
-                    let cur_cnt: u32 = ba.inn_lockers.get(&ba.work_node).map_or(0, |v| {
-                        v.iter().filter(|i| i.slug == slug).map(|i| i.count).sum()
-                    });
-                    (cur_cnt < 36).then(|| (bid.clone(), ba.work_node.clone()))
-                })
-                .or_else(|| {
-                    let kid = keeper_opt?;
-                    let ka = delta.actors.get(kid)?;
-                    if kid == actor_id || ka.copper < price + 12 {
-                        return None;
-                    }
-                    let wkey = tav_opt.unwrap_or(ka.work_node.as_str()).to_string();
-                    let cur_cnt: u32 = ka.inn_lockers.get(&wkey).map_or(0, |v| {
-                        v.iter().filter(|i| i.slug == slug).map(|i| i.count).sum()
-                    });
-                    (cur_cnt < 36).then(|| (kid.to_string(), wkey))
-                });
+            // R3-M4 + 單一買家真相：與 desire_sim 共用 find_real_foraged_buyer，100% 由真實工匠／藥師／掌櫃以銅幣收購原物入倉
+            let buyer_opt = super::desire_sim::find_real_foraged_buyer(
+                doc,
+                delta,
+                actor_id,
+                cell_id,
+                &slug,
+                price,
+                tav_opt,
+                keeper_opt,
+                |_| true,
+            );
             let cur_win = clock.game_days * 4 + i64::from(clock.bell_index / 3);
             let Some((buyer_id, buyer_box)) = buyer_opt else {
                 // R4-H1 修正：暫無收購匠鋪時退避 2 個時窗回本業上工，絕不站在市集每響空等！
@@ -513,11 +456,15 @@ pub fn execute_arrived_desire_effect(
             false
         }
         "tavern_unwind" => {
-            // R2-L2 + R2-M1 修正：杜絕 `delta.actors[actor_id]` 直接索引，且日常點一杯麥酒僅舒緩疲勞／打聽外鎮消息，絕不灌滿心事槽！
+            // R2-L2 + R2-M1 + 真實場地守衛：必須身處真實餐飲場地或鄉村集場才點酒結帳，絕不在馬路上付錢買空氣！
             let dname_opt = delta
                 .actors
                 .get(actor_id)
-                .filter(|a| a.copper >= 8)
+                .filter(|a| {
+                    a.copper >= 8
+                        && (super::commercial_venues::is_indoor_dining_venue(&a.node_id)
+                            || a.node_id.ends_with(":yard"))
+                })
                 .map(|a| a.display_name.clone());
             let paid = if let (Some(kid), Some(dname)) = (keeper_opt, dname_opt)
                 && kid != actor_id

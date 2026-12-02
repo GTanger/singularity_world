@@ -8,9 +8,7 @@ use serde::Serialize;
 
 use super::clock_and_lang::SolarClockSnapshot;
 use super::movement::settlement_slug_for_node;
-use super::town_5m_collision::{
-    TILE_M, can_stand_at_5m, find_nearest_walkable_5m_within, sample_5m_tile,
-};
+use super::town_5m_collision::{TILE_M, can_stand_at_5m, sample_5m_tile};
 pub use super::town_5m_doors::{
     DOOR_DOCK_RANGE_TILES, DoorSignalPayload, Town5mDoorRegistry, compiled_door_registry,
     complete_actor_door_entry, dock_actor_with_door, door_approach_xy,
@@ -472,56 +470,8 @@ pub fn is_actor_visible_to_viewer_5m(
     has_5m_sight_line(world, vx, vy, ox, oy)
 }
 
-fn pick_npc_stroll_target(
-    world: &CompiledTown5mWorld,
-    doc: &WorldStaticDoc,
-    a: &UnifiedMindBody,
-    cur_x: f64,
-    cur_y: f64,
-    now_ms: u64,
-) -> Option<[f64; 2]> {
-    let seed = actor_seed(&a.actor_id).wrapping_add(now_ms / 2_900);
-    let anchor = resolve_node_anchor_5m(world, doc, &a.node_id);
-
-    let pref_nodes = [a.work_node.as_str(), a.home_node.as_str()];
-    if seed % 3 == 0 {
-        let candidate_nid = pref_nodes[((seed / 3) as usize) % pref_nodes.len()];
-        if let Some(nd) = doc.nodes.get(candidate_nid) {
-            let street_nid = if nd.indoor {
-                nd.exits
-                    .iter()
-                    .find(|e| doc.nodes.get(&e.to).is_some_and(|s| !s.indoor && !s.dungeon))
-                    .map(|e| e.to.as_str())
-            } else if !nd.dungeon {
-                Some(nd.id.as_str())
-            } else {
-                None
-            };
-            if let Some(sid) = street_nid {
-                let target = resolve_node_anchor_5m(world, doc, sid);
-                let d = (target[0] - cur_x).hypot(target[1] - cur_y);
-                if (1.5..=14.0).contains(&d) && can_stand_at_5m(world, target[0], target[1]) {
-                    return Some(target);
-                }
-            }
-        }
-    }
-
-    for attempt in 0..8u64 {
-        let ang = (((seed.wrapping_mul(41).wrapping_add(attempt * 67)) % 360) as f64).to_radians();
-        let rad = 2.0 + ((seed.wrapping_add(attempt * 29) % 50) as f64) * 0.1;
-        let gx = anchor[0] + ang.cos() * rad;
-        let gy = anchor[1] + ang.sin() * rad;
-        if let Some([wx, wy]) = find_nearest_walkable_5m_within(world, gx, gy, 2)
-            && (wx - cur_x).hypot(wy - cur_y) >= 1.2
-        {
-            return Some([wx, wy]);
-        }
-    }
-    None
-}
-
 /// 活躍線上玩家氣泡 5m NPC 物理推進（5 Hz / 每 200ms 執行，零 PG 停頓、無活躍戶外玩家時 0 CPU）：
+/// - 徹底移除無目的假散步：僅對真正帶有 `route_plan` 或 `walk_5m_pending_door` 的 NPC 執行 5m 物理尋路與推門！
 /// - NPC 與玩家共用同一套 `plan_walk_5m_path`、`advance_along_walk_5m_path_with_bodies`（含人物實體碰撞）與 `complete_actor_door_entry`！
 pub fn tick_active_5m_bubble(
     world: &CompiledTown5mWorld,
@@ -675,7 +625,16 @@ pub fn tick_active_5m_bubble(
             if dist_stand <= DOOR_DOCK_RANGE_TILES
                 && has_5m_sight_line(world, cur[0], cur[1], stand_x, stand_y)
             {
-                let _ = complete_actor_door_entry(doc, delta, clock, &aid, door_nid);
+                let entered = complete_actor_door_entry(doc, delta, clock, &aid, door_nid).is_ok()
+                    && delta
+                        .actors
+                        .get(&aid)
+                        .is_some_and(|a| a.node_id == *door_nid);
+                if !entered && let Some(a) = delta.actors.get_mut(&aid) {
+                    a.walk_5m_pending_door = None;
+                    a.walk_5m_path.clear();
+                    a.walk_5m_pause_until_ms = now_ms + 3_000 + (actor_seed(&aid) % 3_000);
+                }
                 stepped_count += 1;
                 continue;
             }
@@ -705,13 +664,14 @@ pub fn tick_active_5m_bubble(
                     && !dst.dungeon
                 {
                     let anchor = resolve_node_anchor_5m(world, doc, next_nid);
-                    if (anchor[0] - cur[0]).hypot(anchor[1] - cur[1]) <= 36.0 {
+                    let dist = (anchor[0] - cur[0]).hypot(anchor[1] - cur[1]);
+                    if dist > 1.2 && dist <= 64.0 {
                         Some(anchor)
                     } else {
-                        pick_npc_stroll_target(world, doc, a, cur[0], cur[1], now_ms)
+                        None
                     }
                 } else {
-                    pick_npc_stroll_target(world, doc, a, cur[0], cur[1], now_ms)
+                    None
                 }
             };
             if let Some(a) = delta.actors.get_mut(&aid) {
