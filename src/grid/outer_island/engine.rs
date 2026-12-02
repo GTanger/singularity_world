@@ -72,22 +72,28 @@ fn preserve_transient_leases(live: &IslandWorldDelta, working: &mut IslandWorldD
         if (live_a.conversing_until_ms > 0
             || live_a.last_talk_unix_ms > 0
             || live_a.last_step_unix_ms > 0
-            || live_a.last_active_unix > 0)
+            || live_a.last_active_unix > 0
+            || live_a.walk_5m_last_tick_ms > 0
+            || live_a.indoor_1m.last_tick_ms > 0)
             && let Some(wa_ro) = working.actors.get(aid)
             && (live_a.conversing_until_ms > wa_ro.conversing_until_ms
                 || live_a.last_talk_unix_ms > wa_ro.last_talk_unix_ms
                 || live_a.last_step_unix_ms > wa_ro.last_step_unix_ms
-                || live_a.last_active_unix > wa_ro.last_active_unix)
+                || live_a.last_active_unix > wa_ro.last_active_unix
+                || live_a.walk_5m_last_tick_ms > wa_ro.walk_5m_last_tick_ms
+                || live_a.indoor_1m.last_tick_ms > wa_ro.indoor_1m.last_tick_ms)
             && let Some(wa) = working.actors.get_mut(aid)
         {
             wa.conversing_until_ms = wa.conversing_until_ms.max(live_a.conversing_until_ms);
             wa.last_talk_unix_ms = wa.last_talk_unix_ms.max(live_a.last_talk_unix_ms);
             if live_a.last_step_unix_ms > wa.last_step_unix_ms
                 || live_a.last_active_unix > wa.last_active_unix
+                || live_a.walk_5m_last_tick_ms > wa.walk_5m_last_tick_ms
+                || live_a.indoor_1m.last_tick_ms > wa.indoor_1m.last_tick_ms
             {
                 wa.last_step_unix_ms = wa.last_step_unix_ms.max(live_a.last_step_unix_ms);
                 wa.last_active_unix = wa.last_active_unix.max(live_a.last_active_unix);
-                if live_a.controller_id.is_some() {
+                if live_a.controller_id.is_some() && live_a.node_id == wa.node_id {
                     if live_a.route_plan.is_empty() {
                         wa.route_plan.clear();
                     }
@@ -536,37 +542,43 @@ impl IslandEngine {
         }
         let clock = current_solar_clock();
         let world5m = super::town_5m_world::compiled_town_5m_world();
-        let res = {
+        let needs_commit = mode == "door_dock"
+            || self
+                .delta
+                .read()
+                .ok()
+                .and_then(|g| g.actor_by_controller(pid).map(|a| {
+                    a.waiting_transit.is_some()
+                        || (mode == "step_5m" && a.walk_5m_pending_door.is_some())
+                }))
+                .unwrap_or(false);
+        let res = if needs_commit {
+            self.mutate_commit_before_publish(|doc, working| {
+                super::live_tide::wake_player_on_explicit_input(working, pid, clock.real_unix);
+                let aid = working
+                    .resolve_controller(pid)
+                    .ok_or_else(|| "請先向港務官核對通行身分。".to_string())?;
+                super::town_5m_doors::dispatch_actor_5m_intent(
+                    world5m, doc, working, &clock, &aid, mode, target_node, gx, gy, run, now_ms,
+                )
+            })
+        } else {
             let mut guard = self.delta.write().unwrap_or_else(|e| e.into_inner());
             super::live_tide::wake_player_on_explicit_input(&mut guard, pid, clock.real_unix);
             let Some(aid) = guard.resolve_controller(pid) else {
                 return (Err("請先向港務官核對通行身分。".to_string()), None);
             };
             super::town_5m_doors::dispatch_actor_5m_intent(
-                world5m,
-                &self.doc,
-                &mut guard,
-                &clock,
-                &aid,
-                mode,
-                target_node,
-                gx,
-                gy,
-                run,
-                now_ms,
+                world5m, &self.doc, &mut guard, &clock, &aid, mode, target_node, gx, gy, run, now_ms,
             )
         };
-
         let mut view_opt = None;
         if let Ok(ref state) = res
             && (state.waiting_cancelled || state.entered_door)
+            && let Ok(guard) = self.delta.read()
+            && let Some(viewer) = guard.actor_by_controller(pid)
         {
-            let _ = self.mutate_commit_opt(true, |_doc, _working| Ok(()));
-            if let Ok(guard) = self.delta.read()
-                && let Some(viewer) = guard.actor_by_controller(pid)
-            {
-                view_opt = Some(build_view_json(&self.doc, &guard, viewer, &clock));
-            }
+            view_opt = Some(build_view_json(&self.doc, &guard, viewer, &clock));
         }
         (res, view_opt)
     }

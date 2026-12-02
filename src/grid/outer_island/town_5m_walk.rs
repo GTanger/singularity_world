@@ -55,7 +55,7 @@ pub fn plan_walk_5m_path(
         }
     }
     let total_dist = (to_x - from_x).hypot(to_y - from_y);
-    if total_dist <= 1.25 {
+    if total_dist <= 1.25 || total_dist > 42.0 {
         return vec![[to_x, to_y]];
     }
     let ray_steps = (total_dist / 0.32).ceil().max(2.0) as usize;
@@ -67,7 +67,7 @@ pub fn plan_walk_5m_path(
             break;
         }
     }
-    if ray_clear || total_dist > 42.0 {
+    if ray_clear {
         return vec![[to_x, to_y]];
     }
 
@@ -637,6 +637,16 @@ pub struct Move5mIntentInput<'a> {
 }
 
 /// 統一處理伺服器端 5m 移動意圖（含人物實體碰撞；玩家與 NPC 共用底層 `step_5m_dir_with_bodies`）。
+fn compute_step_dt_s(last_tick_ms: u64, now_ms: u64, max_s: f64, first_s: f64) -> f64 {
+    if last_tick_ms == 0 {
+        first_s
+    } else if now_ms > last_tick_ms {
+        ((now_ms - last_tick_ms) as f64 / 1000.0).min(max_s)
+    } else {
+        0.0
+    }
+}
+
 pub fn handle_actor_move_5m_intent_with_bodies(
     world: &CompiledTown5mWorld,
     doc: &WorldStaticDoc,
@@ -715,8 +725,12 @@ pub fn handle_actor_move_5m_intent_with_bodies(
             .map(|[px, py]| [px as f32, py as f32])
             .collect();
         a.walk_5m_run = run;
-        let (moving, blocked) =
-            advance_along_walk_5m_path_with_bodies(world, a, 0.09, now_ms, None, bodies);
+        let init_dt = compute_step_dt_s(a.walk_5m_last_tick_ms, now_ms, 0.09, 0.09);
+        let (moving, blocked) = if init_dt > 1e-4 {
+            advance_along_walk_5m_path_with_bodies(world, a, init_dt, now_ms, None, bodies)
+        } else {
+            (!a.walk_5m_path.is_empty(), a.walk_5m_path.is_empty())
+        };
         let [fx, fy] = a.world_5m_xy.unwrap_or([cur[0] as f32, cur[1] as f32]);
         let (wait_cancel, wait_msg) = check_waiting_transit_leave(a, fx, fy);
         a.mark_mutated();
@@ -763,13 +777,12 @@ pub fn handle_actor_move_5m_intent_with_bodies(
                 msg: "已停步。".to_string(),
             });
         }
-        let dt_s = if a.walk_5m_last_tick_ms > 0 && now_ms > a.walk_5m_last_tick_ms {
-            ((now_ms - a.walk_5m_last_tick_ms) as f64 / 1000.0).clamp(0.03, 0.45)
+        let dt_s = compute_step_dt_s(a.walk_5m_last_tick_ms, now_ms, 0.45, 0.12);
+        let (moving, blocked) = if dt_s > 1e-4 {
+            advance_along_walk_5m_path_with_bodies(world, a, dt_s, now_ms, None, bodies)
         } else {
-            0.12
+            (!a.walk_5m_path.is_empty(), false)
         };
-        let (moving, blocked) =
-            advance_along_walk_5m_path_with_bodies(world, a, dt_s, now_ms, None, bodies);
         let [fx, fy] = a.world_5m_xy.unwrap_or([cur[0] as f32, cur[1] as f32]);
         let (wait_cancel, wait_msg) = check_waiting_transit_leave(a, fx, fy);
         a.mark_mutated();
@@ -811,20 +824,19 @@ pub fn handle_actor_move_5m_intent_with_bodies(
         a.walk_5m_path.clear();
         a.walk_5m_pending_door = None;
         a.walk_5m_run = run;
-        let dt_s = if a.walk_5m_last_tick_ms > 0 && now_ms > a.walk_5m_last_tick_ms {
-            ((now_ms - a.walk_5m_last_tick_ms) as f64 / 1000.0).clamp(0.03, 0.35)
-        } else {
-            0.10
-        };
+        let dt_s = compute_step_dt_s(a.walk_5m_last_tick_ms, now_ms, 0.35, 0.10);
         let base_speed = if run { RUN_SPEED_MPS } else { WALK_SPEED_MPS };
         let slope = terrain_slope_factor_5m(world, cur[0], cur[1]);
         let step_tiles = ((base_speed * slope) / TILE_M) * dt_s;
-        let ([nx, ny], ang, blocked) =
-            step_5m_dir_with_bodies(world, cur[0], cur[1], fdx, fdy, step_tiles, false, bodies);
+        let ([nx, ny], ang, blocked) = if step_tiles > 1e-5 {
+            step_5m_dir_with_bodies(world, cur[0], cur[1], fdx, fdy, step_tiles, false, bodies)
+        } else {
+            (cur, fdy.atan2(fdx), false)
+        };
         let moved = (nx - cur[0]).hypot(ny - cur[1]) > 1e-4;
         a.world_5m_xy = Some([nx as f32, ny as f32]);
         a.walk_5m_angle = ang as f32;
-        if now_ms > 0 {
+        if now_ms > 0 && now_ms > a.walk_5m_last_tick_ms {
             a.last_step_unix_ms = now_ms;
             a.walk_5m_last_tick_ms = now_ms;
         }

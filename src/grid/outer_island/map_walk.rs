@@ -655,7 +655,7 @@ pub fn handle_player_move_request(
         }
         if let Some([px, py]) = a.world_5m_xy {
             let dt_s = if a.last_step_unix_ms > 0 && now_ms > a.last_step_unix_ms {
-                (now_ms - a.last_step_unix_ms) as f32 / 1000.0
+                ((now_ms - a.last_step_unix_ms) as f32 / 1000.0).min(12.0)
             } else {
                 2.5
             };
@@ -700,10 +700,14 @@ pub fn handle_player_move_request(
     }
 
     if mode == "node" {
-        let prev_indoor = delta
+        let prev_node_id = delta
             .actors
             .get(&aid)
-            .and_then(|a| doc.nodes.get(&a.node_id))
+            .map(|a| a.node_id.clone())
+            .unwrap_or_default();
+        let prev_indoor = doc
+            .nodes
+            .get(&prev_node_id)
             .is_some_and(|n| n.indoor || n.dungeon);
         let entering_door_from_street = !prev_indoor
             && doc
@@ -717,6 +721,10 @@ pub fn handle_player_move_request(
         if let Some(dst_nd) = doc.nodes.get(target_node) {
             let (tx, ty) = node_target_xy(doc, sub, dst_nd);
             let dst_is_indoor = dst_nd.indoor || dst_nd.dungeon;
+            let actual_moved = delta
+                .actors
+                .get(&aid)
+                .is_some_and(|a| a.node_id != prev_node_id);
             if let Some(a) = delta.actors.get_mut(&aid) {
                 a.walk_waypoints.clear();
                 a.walk_goal_enter_node = None;
@@ -724,6 +732,15 @@ pub fn handle_player_move_request(
                 if dst_is_indoor || prev_indoor {
                     a.walk_5m_path.clear();
                     a.walk_5m_run = false;
+                    a.walk_5m_pending_door = None;
+                }
+                if actual_moved && (dst_is_indoor || prev_indoor) {
+                    a.indoor_1m.node_id = None;
+                    a.indoor_1m.xy = None;
+                    a.indoor_1m.path.clear();
+                    a.indoor_1m.pending_door = None;
+                    a.indoor_1m.run = false;
+                    a.indoor_1m.enter_side = None;
                 }
                 a.map_gx = tx as f32 + 0.5;
                 a.map_gy = ty as f32 + 0.5;
@@ -745,6 +762,15 @@ pub fn handle_player_move_request(
                     if within_step && (!dst_is_indoor || !prev_indoor) {
                         a.world_5m_xy = Some([w5x, w5y]);
                     }
+                } else if actual_moved && prev_indoor && !dst_is_indoor {
+                    let doorstep = super::indoor_1m_runtime::compute_outdoor_doorstep_xy(
+                        doc,
+                        &prev_node_id,
+                        target_node,
+                        None,
+                        a.world_5m_xy,
+                    );
+                    a.world_5m_xy = Some(doorstep);
                 } else if !dst_is_indoor && a.world_5m_xy.is_none() {
                     let anchor = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, target_node);
                     a.world_5m_xy = Some([anchor[0] as f32, anchor[1] as f32]);

@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r100';
+  var VER = '20261202r101';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -3791,10 +3791,16 @@
     shared.livePollTimer = setInterval(pull, 3200);
   }
 
-  function stopLiveLayerPollingIfIdle() {
-    if (shared.nonAtlasCount <= 0 && shared.livePollTimer) {
+  function stopLiveLayerPolling() {
+    if (shared.livePollTimer) {
       clearInterval(shared.livePollTimer);
       shared.livePollTimer = null;
+    }
+  }
+
+  function stopLiveLayerPollingIfIdle() {
+    if (shared.nonAtlasCount <= 0) {
+      stopLiveLayerPolling();
     }
   }
 
@@ -4226,7 +4232,7 @@
       var keepPendingDoor = (!sc.indoor && !sc.dungeon && !wasIndoorPrev && liveState.pendingEnterDoor)
         ? liveState.pendingEnterDoor
         : null;
-      liveState.prevNodeId = prevId;
+      liveState.prevNodeId = prevId || sc.node_id;
       liveState.nodeId = sc.node_id;
       liveState.wasIndoor = !!(sc.indoor || sc.dungeon);
       liveState.pendingMoveNode = null;
@@ -4292,10 +4298,17 @@
       liveState.targetY = null;
       liveState.walkPath = [];
       liveState.clickRun = false;
-    } else if (!liveState.transit && !sc.indoor && !sc.dungeon && !liveState.serverMoving && !liveState.wasdActive && !liveState.serverIntentInFlight && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
-      // Reconcile idle display anchor strictly to Rust server authority!
-      liveState.serverX = me.world_5m_xy[0];
-      liveState.serverY = me.world_5m_xy[1];
+    } else if (!liveState.transit && !sc.indoor && !sc.dungeon && !liveState.wasdActive && !liveState.serverIntentInFlight && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
+      // Reconcile display anchor strictly to Rust server authority (also recovers stale serverMoving after WS reconnect)!
+      if (liveState.serverMoving && Math.hypot(liveState.serverX - me.world_5m_xy[0], liveState.serverY - me.world_5m_xy[1]) > 0.25) {
+        liveState.serverMoving = false;
+        liveState.targetX = null;
+        liveState.targetY = null;
+      }
+      if (!liveState.serverMoving) {
+        liveState.serverX = me.world_5m_xy[0];
+        liveState.serverY = me.world_5m_xy[1];
+      }
     }
 
     var exits = Array.isArray(sc.exits) ? sc.exits : [];
@@ -4361,7 +4374,7 @@
     }
 
     // Server-authoritative visible 5m actors (already culled to <= 56m + building/wall LOS in Rust `town_5m_visibility.rs` — ZERO client NPC AI or fake hiding!)
-    var bigTeleport = !liveState.prevNodeId || Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 45;
+    var bigTeleport = !prevId || (nodeChanged && Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 45);
     if (bigTeleport) {
       liveState.npcMap.clear();
       liveState.scenePeople = [];
@@ -4439,8 +4452,8 @@
       streetId: sd.street_id || '',
       tx: Number(sd.tx) || 0,
       ty: Number(sd.ty) || 0,
-      side: Number(sd.side) || DOOR_S,
-      side2: (typeof sd.side2 === 'number' && sd.side2 > 0) ? sd.side2 : null,
+      side: (typeof sd.side === 'number' && Number.isFinite(sd.side) && sd.side >= 0 && sd.side <= 3) ? sd.side : DOOR_S,
+      side2: (typeof sd.side2 === 'number' && Number.isFinite(sd.side2) && sd.side2 >= 0 && sd.side2 <= 3) ? sd.side2 : null,
       bld: Number(sd.bld) || 0,
       standX: Number(sd.stand_x) || 0,
       standY: Number(sd.stand_y) || 0,
@@ -4779,17 +4792,26 @@
         liveState.targetY = null;
         liveState.clickRun = false;
         liveState.pendingEnterDoor = null;
+        var inPendingGrace = liveState.pendingIntentGraceUntil && nowMs < liveState.pendingIntentGraceUntil;
         if (ps.blocked) {
           liveState.pendingMoveNode = null;
           liveState.pendingInspectProp = null;
-        } else if (liveState.pendingMoveNode) {
+          liveState.pendingMoveTargetXY = null;
+        } else if (!inPendingGrace && liveState.pendingMoveNode) {
           var goN = liveState.pendingMoveNode;
+          var goXY = liveState.pendingMoveTargetXY;
           liveState.pendingMoveNode = null;
-          onMoveNode(goN, liveState.serverX, liveState.serverY);
-        } else if (liveState.pendingInspectProp) {
+          liveState.pendingMoveTargetXY = null;
+          if (!goXY || Math.hypot(liveState.serverX - goXY[0], liveState.serverY - goXY[1]) <= 3.2) {
+            onMoveNode(goN, liveState.serverX, liveState.serverY);
+          }
+        } else if (!inPendingGrace && liveState.pendingInspectProp) {
           var goP = liveState.pendingInspectProp;
           liveState.pendingInspectProp = null;
-          onInspectProp(goP);
+          var reachP = ((goP.collide_m || 0.6) + 3.4) / TILE_M;
+          if (Math.hypot(liveState.serverX - goP.tx, liveState.serverY - goP.ty) <= reachP) {
+            onInspectProp(goP);
+          }
         }
       }
     }
@@ -5072,6 +5094,14 @@
       }
     });
 
+    function onPtrCancel(e) {
+      pointers.delete(e.pointerId);
+      if (pointers.size === 0) {
+        dragging = false;
+        dragMoved = false;
+      }
+    }
+
     function onPtrEnd(e) {
       var rect = canvas.getBoundingClientRect();
       var sx = e.clientX - rect.left, sy = e.clientY - rect.top;
@@ -5181,8 +5211,10 @@
             var stopR = ((prop.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.55) / TILE_M;
             liveState.clickRun = isDouble;
             liveState.pendingMoveNode = null;
+            liveState.pendingMoveTargetXY = null;
             liveState.pendingEnterDoor = null;
             liveState.pendingInspectProp = prop;
+            liveState.pendingIntentGraceUntil = performance.now() + 650;
             setWalkGoal(prop.tx + vx * stopR, prop.ty + vy * stopR);
             cam.follow = true;
             updateBtns();
@@ -5198,6 +5230,8 @@
           liveState.clickRun = isDouble;
           setWalkGoal(dp.ex.tx, dp.ex.ty);
           liveState.pendingMoveNode = dp.ex.isFar ? null : dp.ex.to;
+          liveState.pendingMoveTargetXY = dp.ex.isFar ? null : [dp.ex.tx, dp.ex.ty];
+          liveState.pendingIntentGraceUntil = performance.now() + 650;
           liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
           cam.follow = true;
@@ -5228,7 +5262,7 @@
       updateBtns();
     }
     canvas.addEventListener('pointerup', onPtrEnd);
-    canvas.addEventListener('pointercancel', onPtrEnd);
+    canvas.addEventListener('pointercancel', onPtrCancel);
 
     canvas.addEventListener('wheel', function (e) {
       e.preventDefault();
@@ -5725,7 +5759,7 @@
             gl.addAdditiveGlow(ppGL[0], ppGL[1], Math.max(70, s * 1.55), 0.55);
             for (var ldi = 0; ldi < liveState.sceneDoors.length; ldi++) {
               var ld = liveState.sceneDoors[ldi];
-              var ldv = DOOR_VEC[ld.side];
+              var ldv = DOOR_VEC[ld.side] || DOOR_VEC[DOOR_S];
               var ldp = w2s(ld.tx + 0.5 + ldv[0] * 0.55, ld.ty + 0.5 + ldv[1] * 0.55);
               if (ldp[0] < -100 || ldp[0] > viewW + 100 || ldp[1] < -100 || ldp[1] > viewH + 100) continue;
               gl.addAdditiveGlow(ldp[0], ldp[1], Math.max(48, s * 0.95), 0.52);
@@ -5980,7 +6014,7 @@
       // Layer 1: Multi-Level Static Basemap Pyramid (Landmass + Nearshore + Hydrology + Mountains) + High-Res Town Bare-Ground Insets
       var bmState = { minAvailZ: -1, fullyLoaded: false };
       if (shared.basemap.ready) {
-        bmState = drawBasemapPyramid(ctx, cam, viewW, viewH);
+        bmState = drawBasemapPyramid(ctx, effCam, viewW, viewH);
       } else if (shared.macroImg) {
         var b0 = w2s(0, 0);
         var mapPx = shared.worldTiles * s;
@@ -6007,7 +6041,7 @@
         ctx.fillStyle = gB; ctx.fillRect(f0[0] - 2, f0[1] + fSpan - fBand, fSpan + 4, fBand + 2);
         ctx.restore();
       }
-      drawTownGroundInsets(ctx, cam, viewW, viewH);
+      drawTownGroundInsets(ctx, effCam, viewW, viewH);
 
       // Layer 3 (Macro/Regional, s < 3.5): Pure natural island — NO pre-baked static highway lines! Only cartographic town markers stacked ABOVE the transparent 5m grid!
       if (s < 3.5 && microAlpha < 0.999) {
@@ -6048,8 +6082,8 @@
         while (Math.ceil((btx1 - btx0 + 1) / stride) * Math.ceil((bty1 - bty0 + 1) / stride) > 95000) stride++;
         var mw = Math.max(1, Math.ceil((btx1 - btx0 + 1) / stride));
         var mh = Math.max(1, Math.ceil((bty1 - bty0 + 1) / stride));
-        var dx0 = (btx0 - cam.x) * s + viewW * 0.5;
-        var dy0 = (bty0 - cam.y) * s + viewH * 0.5;
+        var dx0 = (btx0 - effCam.x) * s + viewW * 0.5;
+        var dy0 = (bty0 - effCam.y) * s + viewH * 0.5;
         var dwM = mw * stride * s;
         var dhM = mh * stride * s;
 
@@ -6109,7 +6143,7 @@
             var p = getCachedPattern(lctx, img);
             if (p && p.setTransform && typeof DOMMatrix !== 'undefined') {
               var scP = (s * scaleMul) / (img.naturalWidth || 160);
-              p.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scP, scP));
+              p.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scP, scP));
             }
             return p;
           };
@@ -6142,13 +6176,13 @@
           var gPatM = getCachedPattern(ctx, shared.tiles.grass);
           if (gPatM && gPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scGM = (s * 1.95) / (shared.tiles.grass.naturalWidth || 160);
-            gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scGM, scGM));
+            gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scGM, scGM));
           }
           ctx.fillStyle = gPatM || '#b0ad57';
           ctx.fillRect(0, 0, viewW, viewH);
           if (gPatM && gPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scGM2 = (s * 2.71) / (shared.tiles.grass.naturalWidth || 160);
-            gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).rotate(37).scale(scGM2, scGM2));
+            gPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).rotate(37).scale(scGM2, scGM2));
             ctx.save();
             ctx.globalAlpha = 0.46;
             ctx.fillStyle = gPatM;
@@ -6192,10 +6226,10 @@
                 if (Math.max(rvS.ax, rvS.bx) < btx0 - 8 || Math.min(rvS.ax, rvS.bx) > btx1 + 8 ||
                     Math.max(rvS.ay, rvS.by) < bty0 - 8 || Math.min(rvS.ay, rvS.by) > bty1 + 8) continue;
                 riverDraws.push({
-                  x0: (rvS.ax - cam.x) * s + viewW * 0.5,
-                  y0: (rvS.ay - cam.y) * s + viewH * 0.5,
-                  x1: (rvS.bx - cam.x) * s + viewW * 0.5,
-                  y1: (rvS.by - cam.y) * s + viewH * 0.5,
+                  x0: (rvS.ax - effCam.x) * s + viewW * 0.5,
+                  y0: (rvS.ay - effCam.y) * s + viewH * 0.5,
+                  x1: (rvS.bx - effCam.x) * s + viewW * 0.5,
+                  y1: (rvS.by - effCam.y) * s + viewH * 0.5,
                   w: Math.max(4, (rvS.meta.width_tiles || 3) * 1.9 * s),
                 });
               }
@@ -6224,12 +6258,12 @@
           ctx.restore();
         }
         // Re-overlay feathered 1024x1024 pure-watercolor town bare-ground insets above procedural wilderness floor & strictly below town architecture
-        drawTownGroundInsets(ctx, cam, viewW, viewH);
+        drawTownGroundInsets(ctx, effCam, viewW, viewH);
         // Layer 3: Everything below this point stacks cleanly ABOVE the transparent 5m coordinate grid!
         ctx.save();
 
         // M4. Dynamic Real-Tread Wilderness Traces (ONLY where real residents, players, or land carriages actually walk/roll — ZERO pre-baked static wild roads!)
-        drawDynamicTreadTraces(ctx, cam, viewW, viewH, btx0, bty0, btx1, bty1);
+        drawDynamicTreadTraces(ctx, effCam, viewW, viewH, btx0, bty0, btx1, bty1);
 
         // M5. Crisp Architectural Town Layer (Smooth 8-Way Organic Dirt Lanes, Cobble Avenues, Curved Walls, Palisades, Piers, Bridges & Hand-Inked Roofs!)
         var tileDraw = stride * s;
@@ -6248,15 +6282,15 @@
           for (var qi = 0; qi < pts.length; qi += 2) {
             var qx = pts[qi], qy = pts[qi + 1];
             if (set.has((qx + stride) + ',' + qy) && set.has(qx + ',' + (qy + stride)) && set.has((qx + stride) + ',' + (qy + stride))) {
-              ctx.fillRect((qx + 0.5 - cam.x) * s + viewW * 0.5 - 0.4, (qy + 0.5 - cam.y) * s + viewH * 0.5 - 0.4, tileDraw + 0.8, tileDraw + 0.8);
+              ctx.fillRect((qx + 0.5 - effCam.x) * s + viewW * 0.5 - 0.4, (qy + 0.5 - effCam.y) * s + viewH * 0.5 - 0.4, tileDraw + 0.8, tileDraw + 0.8);
             }
           }
           // 2. Smooth 8-way continuous stroke segments (E, S, SE, SW) — ZERO beaded circles!
           ctx.beginPath();
           for (var li = 0; li < pts.length; li += 2) {
             var lx = pts[li], ly = pts[li + 1];
-            var lcx = (lx + 0.5 - cam.x) * s + viewW * 0.5;
-            var lcy = (ly + 0.5 - cam.y) * s + viewH * 0.5;
+            var lcx = (lx + 0.5 - effCam.x) * s + viewW * 0.5;
+            var lcy = (ly + 0.5 - effCam.y) * s + viewH * 0.5;
             var hasE = set.has((lx + stride) + ',' + ly);
             var hasS = set.has(lx + ',' + (ly + stride));
             var hasW = set.has((lx - stride) + ',' + ly);
@@ -6281,19 +6315,19 @@
           var cobBasePat = getCachedPattern(ctx, shared.tiles.cobble);
           if (cobBasePat && cobBasePat.setTransform && typeof DOMMatrix !== 'undefined') {
             var scCbBase = (s * 1.18) / (shared.tiles.cobble.naturalWidth || 160);
-            cobBasePat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCbBase, scCbBase));
+            cobBasePat.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scCbBase, scCbBase));
           }
           ctx.save();
           ctx.fillStyle = cobBasePat || '#e2d8c2';
           for (var cbi = 0; cbi < townCobble.length; cbi += 2) {
-            var cbx = (townCobble[cbi] - cam.x) * s + viewW * 0.5;
-            var cby = (townCobble[cbi + 1] - cam.y) * s + viewH * 0.5;
+            var cbx = (townCobble[cbi] - effCam.x) * s + viewW * 0.5;
+            var cby = (townCobble[cbi + 1] - effCam.y) * s + viewH * 0.5;
             ctx.fillRect(cbx - 0.4, cby - 0.4, tileDraw + 0.8, tileDraw + 0.8);
           }
           ctx.fillStyle = 'rgba(246, 240, 226, 0.46)';
           for (var cbi2 = 0; cbi2 < townCobble.length; cbi2 += 2) {
-            var cbx2 = (townCobble[cbi2] - cam.x) * s + viewW * 0.5;
-            var cby2 = (townCobble[cbi2 + 1] - cam.y) * s + viewH * 0.5;
+            var cbx2 = (townCobble[cbi2] - effCam.x) * s + viewW * 0.5;
+            var cby2 = (townCobble[cbi2 + 1] - effCam.y) * s + viewH * 0.5;
             ctx.fillRect(cbx2 - 0.4, cby2 - 0.4, tileDraw + 0.8, tileDraw + 0.8);
           }
           // Stone Quay Seawall Coping along water-facing edges in Canvas2D mid-zoom
@@ -6303,8 +6337,8 @@
           var mqHi = Math.max(0.9, tileDraw * 0.055);
           for (var cbi3 = 0; cbi3 < townCobble.length; cbi3 += 2) {
             var mqtx = townCobble[cbi3], mqty = townCobble[cbi3 + 1];
-            var mqsx = (mqtx - cam.x) * s + viewW * 0.5;
-            var mqsy = (mqty - cam.y) * s + viewH * 0.5;
+            var mqsx = (mqtx - effCam.x) * s + viewW * 0.5;
+            var mqsy = (mqty - effCam.y) * s + viewH * 0.5;
             var mwE = sampleTileFull(mqtx + stride, mqty).g <= G_SHALLOW;
             var mwW = sampleTileFull(mqtx - stride, mqty).g <= G_SHALLOW;
             var mwN = sampleTileFull(mqtx, mqty - stride).g <= G_SHALLOW;
@@ -6342,7 +6376,7 @@
           var dirtPatM = dirtSrcM ? getCachedPattern(ctx, dirtSrcM) : null;
           if (dirtPatM && dirtPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scDm = (s * 1.65) / (dirtSrcM.naturalWidth || dirtSrcM.width || 160);
-            dirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scDm, scDm));
+            dirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scDm, scDm));
           }
           strokeConnectedNetwork(townDirtPaths, 0.86, 'rgba(72, 58, 36, 0.36)', 0.90);
           strokeConnectedNetwork(townDirtPaths, 0.76, dirtPatM || 'rgba(136, 106, 70, 0.94)', 0.96);
@@ -6352,7 +6386,7 @@
           var fDirtPatM = fDirtSrcM ? getCachedPattern(ctx, fDirtSrcM) : null;
           if (fDirtPatM && fDirtPatM.setTransform && typeof DOMMatrix !== 'undefined') {
             var scFdm = (s * 1.65) / (fDirtSrcM.naturalWidth || fDirtSrcM.width || 160);
-            fDirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scFdm, scFdm));
+            fDirtPatM.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scFdm, scFdm));
           }
           strokeConnectedNetwork(townForestDirtPaths, 0.80, 'rgba(50, 42, 24, 0.42)', 0.90);
           strokeConnectedNetwork(townForestDirtPaths, 0.68, fDirtPatM || 'rgba(104, 81, 56, 0.96)', 0.96);
@@ -6362,7 +6396,7 @@
           var cobPat = getCachedPattern(ctx, darkCobMid);
           if (cobPat && cobPat.setTransform && typeof DOMMatrix !== 'undefined') {
             var scCb = (s * 1.2) / (darkCobMid.naturalWidth || darkCobMid.width || 160);
-            cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scCb, scCb));
+            cobPat.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scCb, scCb));
           }
           strokeConnectedNetwork(townRoads, 0.92, '#5a554c', 1.0);
           strokeConnectedNetwork(townRoads, 0.86, cobPat || '#8c867a', 1.0);
@@ -6396,8 +6430,8 @@
           ctx.lineWidth = Math.max(0.9, s * 0.09);
           for (var tbi = 0; tbi < townBridges.length; tbi += 2) {
             var btx = townBridges[tbi], bty = townBridges[tbi + 1];
-            var bxS = (btx - cam.x) * s + viewW * 0.5;
-            var byS = (bty - cam.y) * s + viewH * 0.5;
+            var bxS = (btx - effCam.x) * s + viewW * 0.5;
+            var byS = (bty - effCam.y) * s + viewH * 0.5;
             ctx.fillRect(bxS - 0.3, byS - 0.3, tileDraw + 0.6, tileDraw + 0.6);
             // Only stroke exposed outer bridge parapet edges (no black seam slicing across middle of multi-tile bridges!)
             ctx.beginPath();
@@ -6414,8 +6448,8 @@
         if (townPiers.length > 0) {
           ctx.save();
           for (var tpi = 0; tpi < townPiers.length; tpi += 2) {
-            var pxS = (townPiers[tpi] - cam.x) * s + viewW * 0.5;
-            var pyS = (townPiers[tpi + 1] - cam.y) * s + viewH * 0.5;
+            var pxS = (townPiers[tpi] - effCam.x) * s + viewW * 0.5;
+            var pyS = (townPiers[tpi + 1] - effCam.y) * s + viewH * 0.5;
             ctx.fillStyle = 'rgba(20, 38, 44, 0.28)';
             ctx.fillRect(pxS + s * 0.08, pyS + s * 0.12, tileDraw + 0.4, tileDraw + 0.4);
             ctx.fillStyle = '#ad875a';
@@ -6447,8 +6481,8 @@
             ctx.beginPath();
             for (var pi = 0; pi < pts.length; pi += 2) {
               var ptx = pts[pi], pty = pts[pi + 1];
-              var pcx = (ptx + 0.5 - cam.x) * s + viewW * 0.5 + offX;
-              var pcy = (pty + 0.5 - cam.y) * s + viewH * 0.5 + offY;
+              var pcx = (ptx + 0.5 - effCam.x) * s + viewW * 0.5 + offX;
+              var pcy = (pty + 0.5 - effCam.y) * s + viewH * 0.5 + offY;
               var hasE = set.has((ptx + stride) + ',' + pty);
               var hasS = set.has(ptx + ',' + (pty + stride));
               var hasW = set.has((ptx - stride) + ',' + pty);
@@ -6489,8 +6523,8 @@
           ctx.strokeStyle = '#36210f';
           ctx.lineWidth = Math.max(0.7, s * 0.07);
           for (var tf2 = 0; tf2 < townFences.length; tf2 += 2) {
-            var fcx2 = (townFences[tf2] + 0.5 - cam.x) * s + viewW * 0.5;
-            var fcy2 = (townFences[tf2 + 1] + 0.5 - cam.y) * s + viewH * 0.5;
+            var fcx2 = (townFences[tf2] + 0.5 - effCam.x) * s + viewW * 0.5;
+            var fcy2 = (townFences[tf2 + 1] + 0.5 - effCam.y) * s + viewH * 0.5;
             ctx.beginPath();
             ctx.arc(fcx2, fcy2, postR, 0, Math.PI * 2);
             ctx.fill();
@@ -6509,8 +6543,8 @@
             ctx.beginPath();
             for (var wi = 0; wi < townWalls.length; wi += 2) {
               var wtx = townWalls[wi], wty = townWalls[wi + 1];
-              var wcx = (wtx + 0.5 - cam.x) * s + viewW * 0.5 + offX;
-              var wcy = (wty + 0.5 - cam.y) * s + viewH * 0.5 + offY;
+              var wcx = (wtx + 0.5 - effCam.x) * s + viewW * 0.5 + offX;
+              var wcy = (wty + 0.5 - effCam.y) * s + viewH * 0.5 + offY;
               var hasE = wallSet.has((wtx + stride) + ',' + wty);
               var hasS = wallSet.has(wtx + ',' + (wty + stride));
               var hasW = wallSet.has((wtx - stride) + ',' + wty);
@@ -6557,8 +6591,8 @@
           var rRed = shared.tiles.roof_red, rSlate = shared.tiles.roof_slate;
           for (var rfi = 0; rfi < townRoofs.length; rfi += 3) {
             var rtx = townRoofs[rfi], rty = townRoofs[rfi + 1], rb = townRoofs[rfi + 2];
-            var rfx = (rtx - cam.x) * s + viewW * 0.5;
-            var rfy = (rty - cam.y) * s + viewH * 0.5;
+            var rfx = (rtx - effCam.x) * s + viewW * 0.5;
+            var rfy = (rty - effCam.y) * s + viewH * 0.5;
             if (!drawHandInkedBuilding(ctx, rtx, rty, rb, rfx, rfy, tileDraw)) {
               ctx.fillStyle = 'rgba(24, 18, 12, 0.30)';
               ctx.fillRect(rfx + s * 0.12, rfy + s * 0.14, tileDraw, tileDraw);
@@ -6572,7 +6606,7 @@
           }
           ctx.restore();
         }
-        drawHarborLandmarksAndShips(ctx, cam, viewW, viewH);
+        drawHarborLandmarksAndShips(ctx, effCam, viewW, viewH);
 
         // M6. Real Hand-Painted Multi-Tile Alpine Peaks & Watercolor Tree Sea Canopies ALL THE WAY DOWN TO s=3.5px! (ZERO dark-green Minecraft squares!)
         if (shared.peakSprites.length > 0) {
@@ -6586,8 +6620,8 @@
               if (s < 5.5 && mrk.tier < 3) continue;
               var mpkImg = shared.peakSprites[mrk.spIdx] || shared.peakSprites[0];
               if (!mpkImg) continue;
-              var mrx = (mrk.tx - cam.x) * s + viewW * 0.5;
-              var mry = (mrk.ty - cam.y) * s + viewH * 0.5;
+              var mrx = (mrk.tx - effCam.x) * s + viewW * 0.5;
+              var mry = (mrk.ty - effCam.y) * s + viewH * 0.5;
               var mrSz = (mrk.size_m / TILE_M) * s;
               if (mrx < -mrSz || mrx > viewW + mrSz || mry < -mrSz || mry > viewH + mrSz) continue;
               ctx.drawImage(mpkImg, mrx - mrSz * 0.5, mry - mrSz * 0.5, mrSz, mrSz);
@@ -6607,8 +6641,8 @@
             ctx.beginPath();
             for (var mti1 = 0; mti1 < midTrees.length; mti1 += treeStep) {
               var mtr1 = midTrees[mti1];
-              var mtx1 = (mtr1.tx - cam.x) * s + viewW * 0.5 + s * 0.14;
-              var mty1 = (mtr1.ty - cam.y) * s + viewH * 0.5 + s * 0.16;
+              var mtx1 = (mtr1.tx - effCam.x) * s + viewW * 0.5 + s * 0.14;
+              var mty1 = (mtr1.ty - effCam.y) * s + viewH * 0.5 + s * 0.16;
               var mtrR = (mtr1.crown_m * 0.42 * crownBoost / TILE_M) * s;
               if (mtx1 < -mtrR || mtx1 > viewW + mtrR || mty1 < -mtrR || mty1 > viewH + mtrR) continue;
               ctx.moveTo(mtx1 + mtrR, mty1);
@@ -6620,8 +6654,8 @@
               var mtr2 = midTrees[mti2];
               var mtImg = shared.treeSprites[mtr2.spIdx] || shared.treeSprites[0];
               if (!mtImg) continue;
-              var mtx2 = (mtr2.tx - cam.x) * s + viewW * 0.5;
-              var mty2 = (mtr2.ty - cam.y) * s + viewH * 0.5;
+              var mtx2 = (mtr2.tx - effCam.x) * s + viewW * 0.5;
+              var mty2 = (mtr2.ty - effCam.y) * s + viewH * 0.5;
               var mtSz = (mtr2.crown_m * crownBoost / TILE_M) * s;
               if (mtx2 < -mtSz || mtx2 > viewW + mtSz || mty2 < -mtSz || mty2 > viewH + mtSz) continue;
               ctx.drawImage(mtImg, mtx2 - mtSz * 0.5, mty2 - mtSz * 0.5, mtSz, mtSz);
@@ -6648,7 +6682,7 @@
           var insList = shared.townGroundInsets || [];
           for (var ici = 0; ici < insList.length; ici++) {
             var ic = insList[ici];
-            if (ic && ic.img && cam.x >= ic.x0 + 4 && cam.x <= ic.x0 + ic.w - 4 && cam.y >= ic.y0 + 4 && cam.y <= ic.y0 + ic.h - 4) {
+            if (ic && ic.img && effCam.x >= ic.x0 + 4 && effCam.x <= ic.x0 + ic.w - 4 && effCam.y >= ic.y0 + 4 && effCam.y <= ic.y0 + ic.h - 4) {
               coveredByInset = true;
               break;
             }
@@ -6672,8 +6706,8 @@
             for (var pbi = 0; pbi < visRocks.length; pbi++) {
               var prk = visRocks[pbi];
               if (!prk.isPeak) continue;
-              var pbx = (prk.tx - cam.x) * s + viewW * 0.5;
-              var pby = (prk.ty - cam.y) * s + viewH * 0.5;
+              var pbx = (prk.tx - effCam.x) * s + viewW * 0.5;
+              var pby = (prk.ty - effCam.y) * s + viewH * 0.5;
               var pbSz = (prk.size_m / TILE_M) * s;
               if (pbx < -pbSz * 0.65 || pbx > viewW + pbSz * 0.65 || pby < -pbSz * 0.65 || pby > viewH + pbSz * 0.65) continue;
               var rxBed = pbSz * 0.36, ryBed = pbSz * 0.22;
@@ -6687,7 +6721,7 @@
               var patA = getCachedPattern(ctx, strataImgA);
               if (patA && patA.setTransform && typeof DOMMatrix !== 'undefined') {
                 var scA = (s * 2.0) / (strataImgA.naturalWidth || 320);
-                patA.setTransform(new DOMMatrix().translate(viewW * 0.5 - cam.x * s, viewH * 0.5 - cam.y * s).scale(scA, scA));
+                patA.setTransform(new DOMMatrix().translate(viewW * 0.5 - effCam.x * s, viewH * 0.5 - effCam.y * s).scale(scA, scA));
               }
               ctx.fillStyle = patA || '#9c9382';
               ctx.fillRect(0, 0, viewW, viewH);
@@ -6703,8 +6737,8 @@
                 ? (shared.peakSprites[rk.spIdx] || shared.peakSprites[0])
                 : (shared.boulderSprites[rk.spIdx] || shared.boulderSprites[0]);
               if (!rkImg) continue;
-              var rxS = (rk.tx - cam.x) * s + viewW * 0.5;
-              var ryS = (rk.ty - cam.y) * s + viewH * 0.5;
+              var rxS = (rk.tx - effCam.x) * s + viewW * 0.5;
+              var ryS = (rk.ty - effCam.y) * s + viewH * 0.5;
               var rkSz = (rk.size_m / TILE_M) * s;
               if (rxS < -rkSz * 0.65 || rxS > viewW + rkSz * 0.65 || ryS < -rkSz * 0.65 || ryS > viewH + rkSz * 0.65) continue;
               var isHovRk = (!rk.isPeak && hoverPropId === rk.id);
@@ -6759,8 +6793,8 @@
             ctx.beginPath();
             for (var ts1 = 0; ts1 < visTrees.length; ts1++) {
               var tr1 = visTrees[ts1];
-              var tsx = (tr1.tx - cam.x) * s + viewW * 0.5 + s * 0.10;
-              var tsy = (tr1.ty - cam.y) * s + viewH * 0.5 + s * 0.12;
+              var tsx = (tr1.tx - effCam.x) * s + viewW * 0.5 + s * 0.10;
+              var tsy = (tr1.ty - effCam.y) * s + viewH * 0.5 + s * 0.12;
               var tsr = (tr1.crown_m * 0.42 / TILE_M) * s;
               ctx.moveTo(tsx + tsr, tsy);
               ctx.arc(tsx, tsy, tsr, 0, Math.PI * 2);
@@ -6773,8 +6807,8 @@
             ctx.beginPath();
             for (var tm1 = 0; tm1 < visTrees.length; tm1++) {
               var trM = visTrees[tm1];
-              var tmx = (trM.tx - cam.x) * s + viewW * 0.5;
-              var tmy = (trM.ty - cam.y) * s + viewH * 0.5;
+              var tmx = (trM.tx - effCam.x) * s + viewW * 0.5;
+              var tmy = (trM.ty - effCam.y) * s + viewH * 0.5;
               var tmr = (trM.crown_m * 0.41 / TILE_M) * s;
               ctx.moveTo(tmx + tmr, tmy);
               ctx.arc(tmx, tmy, tmr, 0, Math.PI * 2);
@@ -6791,8 +6825,8 @@
               for (var tt1 = 0; tt1 < visTrees.length; tt1++) {
                 var trT = visTrees[tt1];
                 if (!trT.collide_m || trT.collide_m <= 0) continue;
-                var ttxS = (trT.tx - cam.x) * s + viewW * 0.5;
-                var ttyS = (trT.ty - cam.y) * s + viewH * 0.5;
+                var ttxS = (trT.tx - effCam.x) * s + viewW * 0.5;
+                var ttyS = (trT.ty - effCam.y) * s + viewH * 0.5;
                 var trR = Math.max(2.5, (trT.collide_m / TILE_M) * s);
                 ctx.beginPath();
                 ctx.arc(ttxS, ttyS, trR, 0, Math.PI * 2);
@@ -6865,11 +6899,11 @@
           // Pass 4: Standalone 1-tile (5m×5m) Houses & Shops (ground-level flagstone step drawn strictly UNDER roof eaves!)
           var pendingNameplates2D = [];
           for (var hy = ty0; hy <= ty1; hy++) {
-            var hsy = (hy - cam.y) * s + viewH * 0.5;
+            var hsy = (hy - effCam.y) * s + viewH * 0.5;
             for (var hx = tx0; hx <= tx1; hx++) {
               var ht = sampleTileFull(hx, hy);
               if (ht.bld !== BLD_NONE) {
-                var hsx = (hx - cam.x) * s + viewW * 0.5;
+                var hsx = (hx - effCam.x) * s + viewW * 0.5;
                 var bGeom2 = computeBuildingGeom(hx, hy, ht.bld, hsx, hsy, s, ht.door);
                 var bound = null, permLabel = null, isAct = false, isHov2d = false;
                 if (ht.door !== DOOR_NONE && s >= 28) {
@@ -6932,7 +6966,7 @@
               }
             }
           }
-          drawHarborLandmarksAndShips(ctx, cam, viewW, viewH);
+          drawHarborLandmarksAndShips(ctx, effCam, viewW, viewH);
           resolveNameplateCollisions(ctx, pendingNameplates2D);
           for (var np2i = 0; np2i < pendingNameplates2D.length; np2i++) {
             var np2d = pendingNameplates2D[np2i];
@@ -6956,8 +6990,8 @@
             for (var ti2 = 0; ti2 < visTrees.length; ti2++) {
               var tr = visTrees[ti2];
               var spImg = sprites[tr.spIdx] || sprites[0];
-              var txS = (tr.tx - cam.x) * s + viewW * 0.5;
-              var tyS = (tr.ty - cam.y) * s + viewH * 0.5;
+              var txS = (tr.tx - effCam.x) * s + viewW * 0.5;
+              var tyS = (tr.ty - effCam.y) * s + viewH * 0.5;
               var scC = (tr.crown_m / TILE_M) * s;
               if (txS < -scC || txS > viewW + scC || tyS < -scC || tyS > viewH + scC) continue;
               var distPl = Math.hypot(liveState.x - tr.tx, liveState.y - tr.ty);
@@ -7140,7 +7174,7 @@
             ctx.fillStyle = pg;
             ctx.fillRect(pp[0] - lRad, pp[1] - lRad, lRad * 2, lRad * 2);
             liveState.sceneDoors.forEach(function (d) {
-              var dv = DOOR_VEC[d.side];
+              var dv = DOOR_VEC[d.side] || DOOR_VEC[DOOR_S];
               var dp = w2s(d.tx + 0.5 + dv[0] * 0.55, d.ty + 0.5 + dv[1] * 0.55);
               if (dp[0] < -100 || dp[0] > viewW + 100 || dp[1] < -100 || dp[1] > viewH + 100) return;
               var dr = Math.max(48, s * 0.95);
@@ -7164,7 +7198,7 @@
       // Live embodied carriages & harbor barges (rendered on game views; /world_atlas draws its own observatory vehicle overlay!)
       drawnVehicles = [];
       if (!isAtlas) {
-        drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
+        drawLiveVehicles(ctx, effCam, viewW, viewH, performance.now(), drawnVehicles);
       }
 
       // /world_atlas (Creator Observatory) snapshot residents — main game renders ONLY server-culled liveState.scenePeople!
@@ -7589,6 +7623,18 @@
         };
       },
       applyWsDelta: applyWsDelta,
+      findVisibleActorById: function (pid) {
+        return liveState.npcMap.get(String(pid)) || null;
+      },
+      clearGoalOnReject: function () {
+        liveState.serverMoving = false;
+        liveState.targetX = null;
+        liveState.targetY = null;
+        liveState.pendingMoveNode = null;
+        liveState.pendingMoveTargetXY = null;
+        liveState.pendingInspectProp = null;
+        liveState.pendingEnterDoor = null;
+      },
       setCamera: function (tx, ty, tilePx) {
         ensureLoaded().then(function () {
           if (destroyed) return;
@@ -7640,6 +7686,7 @@
       shared.wsConnected = !!ok;
       if (!ok) shared.wsAmbientReady = false;
     },
+    stopLiveLayerPolling: stopLiveLayerPolling,
     applyWsAmbient: function (treadTraces, vehicles) {
       shared.wsAmbientReady = true;
       if (Array.isArray(treadTraces)) setTreadTraces(treadTraces);

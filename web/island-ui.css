@@ -1829,7 +1829,7 @@ button, input, select {
     padding: 12px 14px 16px;
   }
   .oi-toast {
-    bottom: calc(62px + clamp(236px, 37dvh, 304px) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
   }
   .oi-origin-grid {
     grid-template-columns: 1fr;

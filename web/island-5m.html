@@ -168,9 +168,9 @@
   <p class="prop-desc" id="propDesc"></p>
 </div>
 
-<script src="/vendor/pixi.min.js?v=20261202r100"></script>
-<script src="/island-5m-webgl.js?v=20261202r100"></script>
-<script src="/island-5m-engine.js?v=20261202r100"></script>
+<script src="/vendor/pixi.min.js?v=20261202r101"></script>
+<script src="/island-5m-webgl.js?v=20261202r101"></script>
+<script src="/island-5m-engine.js?v=20261202r101"></script>
 <script>
 (function () {
   'use strict';
@@ -257,9 +257,10 @@
     fetch('/api/island/state', { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (st) {
-        if (st && st.view && st.view.scene) {
-          inst.updateView(st.view);
-          if (st.view.scene.name) locNameEl.textContent = st.view.scene.name;
+        var v = (st && st.view && st.view.scene) ? st.view : st;
+        if (v && v.scene) {
+          inst.updateView(v);
+          if (v.scene.name) locNameEl.textContent = v.scene.name;
         }
       })
       .catch(function () {});

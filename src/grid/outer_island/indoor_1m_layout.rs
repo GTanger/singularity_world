@@ -257,7 +257,7 @@ impl IndoorRoomLayout {
         if tx < 0 || ty < 0 || tx >= self.w || ty >= self.h {
             return false;
         }
-        if self.get_fl(tx, ty) == FL_VOID {
+        if self.get_fl(tx, ty) == FL_VOID || self.get_st(tx, ty) == ST_DOOR {
             return false;
         }
         !self.is_solid(tx, ty)
@@ -945,4 +945,120 @@ pub fn bind_indoor_objects(
         }
     }
     out
+}
+
+pub const INDOOR_PERSON_DIAM_M: f32 = 0.78;
+
+pub fn can_stand_at_1m(g: &IndoorRoomLayout, x: f32, y: f32) -> bool {
+    let r = INDOOR_PERSON_DIAM_M * 0.36;
+    for &(px, py) in &[
+        (x - r, y - r),
+        (x + r, y - r),
+        (x - r, y + r),
+        (x + r, y + r),
+    ] {
+        if !g.is_tile_walkable(px.floor() as i32, py.floor() as i32) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn door_center(d: &IndoorDoorSpec) -> [f32; 2] {
+    [
+        d.x as f32 + if d.w == 2 { 1.0 } else { 0.5 },
+        d.y as f32 + 0.5,
+    ]
+}
+
+/// 室內 1m 隔牆視線（LOS）檢查：實心石牆／木隔間牆／岩壁／關閉隔間門皆阻擋視線。
+pub fn has_indoor_sight_line(g: &IndoorRoomLayout, ax: f32, ay: f32, bx: f32, by: f32) -> bool {
+    has_indoor_sight_line_inner(g, ax, ay, bx, by, None)
+}
+
+pub fn has_indoor_sight_line_to_door(
+    g: &IndoorRoomLayout,
+    ax: f32,
+    ay: f32,
+    door: &IndoorDoorSpec,
+) -> bool {
+    let [dx, dy] = door_center(door);
+    has_indoor_sight_line_inner(g, ax, ay, dx, dy, Some((door.x, door.x + door.w, door.y)))
+}
+
+fn has_indoor_sight_line_inner(
+    g: &IndoorRoomLayout,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    door_span: Option<(i32, i32, i32)>,
+) -> bool {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let dist = dx.hypot(dy);
+    if dist <= 0.65 {
+        return true;
+    }
+    let steps = ((dist / 0.22).ceil() as usize).clamp(2, 96);
+    let a_tx = ax.floor() as i32;
+    let a_ty = ay.floor() as i32;
+    let b_tx = bx.floor() as i32;
+    let b_ty = by.floor() as i32;
+    let mut prev_tx = a_tx;
+    let mut prev_ty = a_ty;
+
+    for i in 1..steps {
+        let f = (i as f32) / (steps as f32);
+        let tx = (ax + dx * f).floor() as i32;
+        let ty = (ay + dy * f).floor() as i32;
+        if tx == prev_tx && ty == prev_ty {
+            continue;
+        }
+        if (tx == a_tx && ty == a_ty) || (tx == b_tx && ty == b_ty) {
+            continue;
+        }
+        if let Some((x0, x1, dy_door)) = door_span
+            && ty == dy_door
+            && tx >= x0
+            && tx < x1
+        {
+            continue;
+        }
+        prev_tx = tx;
+        prev_ty = ty;
+        let st = g.get_st(tx, ty);
+        if matches!(st, ST_WALL_STONE | ST_WALL_WOOD | ST_WALL_ROCK | ST_DOOR) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn door_approach_tile_1m(
+    g: &IndoorRoomLayout,
+    d: &IndoorDoorSpec,
+    cur_x: f32,
+    cur_y: f32,
+) -> [f32; 2] {
+    let [dcx, dcy] = door_center(d);
+    if g.is_tile_walkable(d.x, d.y) {
+        return [dcx, dcy];
+    }
+    let mut best: Option<(f32, [f32; 2])> = None;
+    for lx in d.x..(d.x + d.w.max(1)) {
+        for &(ox, oy) in &[(0, -1), (0, 1), (-1, 0), (1, 0)] {
+            let nx = lx + ox;
+            let ny = d.y + oy;
+            if g.is_tile_walkable(nx, ny) {
+                let px = nx as f32 + 0.5;
+                let py = ny as f32 + 0.5;
+                let dist = (px - cur_x).hypot(py - cur_y);
+                if best.is_none_or(|(bd, _)| dist < bd) {
+                    best = Some((dist, [px, py]));
+                }
+            }
+        }
+    }
+    best.map_or_else(|| g.find_nearest_walkable(dcx, dcy), |(_, p)| p)
 }

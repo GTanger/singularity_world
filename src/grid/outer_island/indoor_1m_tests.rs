@@ -208,3 +208,142 @@ fn indoor_astar_routes_around_furniture_and_door_1m_exits_to_doorstep() {
         tavern_door.stand_y
     );
 }
+
+fn make_indoor_test_actor(
+    aid: &str,
+    node_id: &str,
+    ctrl: Option<&str>,
+    seed: u64,
+    now_unix: i64,
+) -> UnifiedMindBody {
+    UnifiedMindBody {
+        actor_id: aid.to_string(),
+        controller_id: ctrl.map(ToString::to_string),
+        display_name: aid.to_string(),
+        role: "旅人".to_string(),
+        race: "人類".to_string(),
+        soul_seed: seed,
+        alive: true,
+        setup_done: true,
+        node_id: node_id.to_string(),
+        last_active_unix: now_unix,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn closed_partition_doors_block_walking_and_double_door_left_leaf_detects_active() {
+    let doc = load_static_world_doc();
+    let forge = doc
+        .nodes
+        .get("oi:white_gull_harbor:bal_forge")
+        .expect("wgh bal_forge node");
+    let g_forge = build_indoor_room_layout(&doc, forge, None, None);
+    assert!(
+        !g_forge.is_tile_walkable(10, 5),
+        "closed partition ST_DOOR at (10,5) must not be walkable"
+    );
+    let path_into_private = find_indoor_path_astar(&g_forge, 5.5, 5.5, 11.5, 5.5);
+    assert!(
+        path_into_private.is_empty(),
+        "A* must not walk through closed ST_DOOR into private bedroom"
+    );
+
+    let tavern = doc
+        .nodes
+        .get("oi:white_gull_harbor:rusty_anchor_tavern")
+        .expect("wgh tavern node");
+    let g_tavern = build_indoor_room_layout(&doc, tavern, None, None);
+    assert!(!g_tavern.is_tile_walkable(7, 12));
+    assert!(!g_tavern.is_tile_walkable(8, 12));
+    let active_left =
+        super::indoor_1m_runtime::detect_active_indoor_door(&g_tavern, 7.3, 11.5);
+    assert!(
+        active_left.is_some(),
+        "standing in front of double-door left leaf (7.3, 11.5) must detect active door"
+    );
+}
+
+#[test]
+fn indoor_and_views_never_leak_peer_player_account_id_and_keep_players_under_crowd() {
+    let doc = load_static_world_doc();
+    let clk = current_solar_clock();
+    let tavern_id = "oi:white_gull_harbor:rusty_anchor_tavern";
+    let mut delta = IslandWorldDelta::default();
+    let p1 = make_indoor_test_actor("pl:secret_alice", tavern_id, Some("secret_alice"), 101, clk.real_unix);
+    let p2 = make_indoor_test_actor("pl:secret_bob", tavern_id, Some("secret_bob"), 102, clk.real_unix);
+    delta.upsert_actor(p1);
+    delta.upsert_actor(p2);
+    for i in 0..25_u64 {
+        let npc = make_indoor_test_actor(
+            &format!("npc:crowd_{i:02}"),
+            tavern_id,
+            None,
+            200 + i,
+            clk.real_unix,
+        );
+        delta.upsert_actor(npc);
+    }
+
+    let node = doc.nodes.get(tavern_id).expect("tavern node");
+    let viewer = delta.actors.get("pl:secret_alice").unwrap();
+    let g = build_indoor_room_layout(&doc, node, Some(viewer), None);
+    let visible = super::indoor_1m_runtime::build_visible_1m_actors(&g, &delta, viewer);
+    let bob_pub = delta.actors.get("pl:secret_bob").unwrap().public_actor_token();
+    let bob_entry = visible
+        .iter()
+        .find(|v| v.id == bob_pub)
+        .expect("peer real player must remain visible even when 25 NPCs are in the room");
+    assert_eq!(
+        bob_entry.actor_id, bob_pub,
+        "indoor visible_actors must mask peer player actor_id"
+    );
+    assert!(
+        !bob_entry.actor_id.contains("secret_bob"),
+        "peer player login id leaked in indoor visible_actors"
+    );
+
+    let view = super::views::build_view_json(&doc, &delta, viewer, &clk);
+    let npcs_json = view["scene"]["npcs"].to_string();
+    assert!(
+        !npcs_json.contains("secret_bob"),
+        "peer player login id leaked in scene.npcs: {npcs_json}"
+    );
+}
+
+#[test]
+fn same_ms_vel_1m_cannot_speed_hack() {
+    let doc = load_static_world_doc();
+    let clk = current_solar_clock();
+    let tavern_id = "oi:white_gull_harbor:rusty_anchor_tavern";
+    let mut delta = IslandWorldDelta::default();
+    let mut player =
+        make_indoor_test_actor("pl:speed_tester", tavern_id, Some("speed_tester"), 303, clk.real_unix);
+    player.indoor_1m.node_id = Some(tavern_id.to_string());
+    player.indoor_1m.xy = Some([7.5, 10.5]);
+    player.indoor_1m.last_tick_ms = 1_700_000_000_000;
+    delta.upsert_actor(player);
+
+    let st = dispatch_actor_1m_intent(
+        &doc,
+        &mut delta,
+        &clk,
+        "pl:speed_tester",
+        Move1mIntentInput {
+            mode: "vel_1m",
+            target_node: "",
+            door_dir: "",
+            gx: Some(1.0),
+            gy: Some(0.0),
+            run: true,
+            now_ms: 1_700_000_000_000,
+        },
+    )
+    .expect("vel_1m");
+    assert!(
+        (st.x - 7.5).abs() < 1e-4 && (st.y - 10.5).abs() < 1e-4,
+        "same-ms vel_1m must advance 0 distance, got ({}, {})",
+        st.x,
+        st.y
+    );
+}

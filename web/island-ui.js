@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r100';
+    var ver = window.__OI_ASSET_VER || '20261202r101';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -584,7 +584,7 @@
       if (typeof msg.boot_epoch === 'number') appState.bootEpoch = msg.boot_epoch;
       if (typeof msg.persist_seq === 'number') appState.persistSeq = Math.max(appState.persistSeq || 0, msg.persist_seq);
       if (msg.view && msg.view.ok) {
-        applyServerView(msg.view, false);
+        applyServerView(msg.view, Boolean(msg.background));
       }
       if (msg.msg && /推門走入|取消候車|攔住|阻|對峙|無法/.test(msg.msg)) {
         showToast(msg.msg);
@@ -592,6 +592,14 @@
       return;
     }
     if (msg.type === 'delta') {
+      if (appState.view && msg.pos_5m && Number.isFinite(msg.pos_5m.x) && Number.isFinite(msg.pos_5m.y)) {
+        if (appState.view.player) {
+          appState.view.player.world_5m_xy = [msg.pos_5m.x, msg.pos_5m.y];
+        }
+        if (appState.view.scene) {
+          appState.view.scene.active_door = msg.active_door || null;
+        }
+      }
       if (outdoorMap5m && typeof outdoorMap5m.applyWsDelta === 'function') {
         outdoorMap5m.applyWsDelta(msg);
       }
@@ -601,6 +609,18 @@
       return;
     }
     if (msg.type === 'indoor_delta') {
+      if (appState.view && appState.view.scene && appState.view.scene.indoor_1m && msg.pos_1m) {
+        var inPl = appState.view.scene.indoor_1m.player || {};
+        if (Number.isFinite(msg.pos_1m.x) && Number.isFinite(msg.pos_1m.y)) {
+          inPl.x = msg.pos_1m.x;
+          inPl.y = msg.pos_1m.y;
+          if (typeof msg.pos_1m.angle === 'number') inPl.angle = msg.pos_1m.angle;
+          inPl.moving = !!msg.pos_1m.moving;
+          inPl.goal = msg.pos_1m.goal || null;
+          appState.view.scene.indoor_1m.player = inPl;
+        }
+        appState.view.scene.indoor_1m.active_door = msg.active_door || null;
+      }
       if (indoorMap1m && typeof indoorMap1m.applyWsIndoorDelta === 'function') {
         indoorMap1m.applyWsIndoorDelta(msg);
       }
@@ -616,6 +636,10 @@
       return;
     }
     if (msg.type === 'notice' && msg.msg) {
+      if (msg.ok === false) {
+        if (outdoorMap5m && typeof outdoorMap5m.clearGoalOnReject === 'function') outdoorMap5m.clearGoalOnReject();
+        if (indoorMap1m && typeof indoorMap1m.clearGoalOnReject === 'function') indoorMap1m.clearGoalOnReject();
+      }
       showToast(msg.msg);
     }
   }
@@ -757,7 +781,16 @@
   function showAuthScreen(errMsg) {
     hideBootVeil();
     stopIslandSocket();
+    if (window.Island5mEngine && typeof window.Island5mEngine.stopLiveLayerPolling === 'function') {
+      window.Island5mEngine.stopLiveLayerPolling();
+    }
+    if (outdoorMap5m && typeof outdoorMap5m.setFrozen === 'function') outdoorMap5m.setFrozen(true);
+    if (indoorMap1m && typeof indoorMap1m.setFrozen === 'function') indoorMap1m.setFrozen(true);
     appState.authInFlight = false;
+    appState.talkHistory = {};
+    appState.happeningArchive = [];
+    appState.talkNpc = null;
+    closeSheet();
     var authEl = byId('oi-auth-screen');
     var originEl = byId('oi-origin-screen');
     var shellEl = byId('oi-shell');
@@ -1864,8 +1897,8 @@
     requestAnimationFrame(syncDrawerViewportInset);
   }
 
-  function openInfoSheet(kind) {
-    if (appState.activeSheet === kind) {
+  function openInfoSheet(kind, forceOpen) {
+    if (!forceOpen && appState.activeSheet === kind) {
       closeSheet();
       return;
     }
@@ -2442,7 +2475,7 @@
     apiJson('/api/island/scroll' + qs, 'GET').then(function (res) {
       if (!res || !res.ok) return;
       appState.scrollData = res;
-      openInfoSheet('scroll');
+      openInfoSheet('scroll', true);
     });
   }
 
@@ -2549,9 +2582,15 @@
     var sc = (v && v.scene) || {};
     var people = (Array.isArray(sc.npcs) ? sc.npcs : []).concat(Array.isArray(sc.crowd_overflow) ? sc.crowd_overflow : []);
     var found = people.find(function (p) { return String(p.id || p.resident_id) === String(pid); });
+    if (!found && indoorMap1m && typeof indoorMap1m.findVisibleActorById === 'function') {
+      found = indoorMap1m.findVisibleActorById(pid);
+    }
+    if (!found && outdoorMap5m && typeof outdoorMap5m.findVisibleActorById === 'function') {
+      found = outdoorMap5m.findVisibleActorById(pid);
+    }
     if (found) {
       var roleText = (found.race ? (found.race + '・') : '') + (found.role || '');
-      openTalkSheet(found.id || found.resident_id, found.name || found.label || '旅人', roleText, !!found.is_player);
+      openTalkSheet(found.id || found.resident_id || String(pid), found.name || found.label || '旅人', roleText, !!found.is_player);
     }
   }
 

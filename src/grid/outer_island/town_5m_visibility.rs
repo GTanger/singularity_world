@@ -57,7 +57,7 @@ pub fn has_5m_sight_line(world: &CompiledTown5mWorld, ax: f64, ay: f64, bx: f64,
     if dist > NPC_SIGHT_OUTER_TILES {
         return false;
     }
-    if dist <= 1.25 {
+    if dist <= 0.45 {
         return true;
     }
     let steps = ((dist / 0.35).ceil() as usize).clamp(2, 36);
@@ -304,8 +304,10 @@ pub fn build_visible_5m_actors(
         if o_node.indoor || o_node.dungeon {
             continue;
         }
-        if let Some(ref vs) = v_slug
-            && settlement_slug_for_node(doc, o_node).as_deref() != Some(vs.as_str())
+        if let (Some(vs), Some(os)) = (
+            v_slug.as_deref(),
+            settlement_slug_for_node(doc, o_node).as_deref(),
+        ) && os != vs
         {
             continue;
         }
@@ -325,7 +327,12 @@ pub fn build_visible_5m_actors(
         let pub_token = other.public_actor_token();
         let seed = actor_seed(&other.actor_id);
         let color = pick_resident_tunic_color(&other.role, &other.race, seed).to_string();
-        let moving = !other.walk_5m_path.is_empty();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let moving = !other.walk_5m_path.is_empty()
+            || (other.walk_5m_last_tick_ms > 0
+                && now_ms.saturating_sub(other.walk_5m_last_tick_ms) <= 350);
         ranked.push((
             dist_tiles,
             VisibleActor5mPayload {
@@ -674,6 +681,8 @@ pub fn tick_active_5m_bubble(
 #[derive(Debug, Clone)]
 pub struct Player5mWsSample {
     pub persist_seq: u64,
+    pub actor_rev: u64,
+    pub last_settled_bell: i64,
     pub node_id: String,
     pub setup_done: bool,
     pub indoor: bool,
@@ -719,6 +728,8 @@ pub fn sample_player_5m_ws_frame(
     };
     Some(Player5mWsSample {
         persist_seq: delta.persist_seq,
+        actor_rev: viewer.rev,
+        last_settled_bell: delta.last_settled_bell,
         node_id: viewer.node_id.clone(),
         setup_done: viewer.setup_done,
         indoor,

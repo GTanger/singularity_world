@@ -10,7 +10,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect fill='%23efe8d8' rx='6' width='32' height='32'/><circle cx='16' cy='16' r='13' fill='%23f8f3e7' stroke='%23261d14' stroke-width='1.5'/><text x='16' y='22' font-size='17' font-weight='700' fill='%23261d14' text-anchor='middle' font-family='serif'>奇</text></svg>">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="island-ui.css?v=20261202r100">
+  <link rel="stylesheet" href="island-ui.css?v=20261202r101">
 </head>
 <body>
   <!-- 輕量提示條 -->
@@ -164,13 +164,13 @@
   </div>
 
   <!-- 先極速載入輕量核心 UI 與登入核對（~33 KB），PixiJS 與大地圖引擎由 island-ui.js 於登入後按序載入，免除未登入苦等 1.5 MB -->
-  <script>window.__OI_ASSET_VER = '20261202r100';</script>
-  <script src="island-ui.js?v=20261202r100"></script>
+  <script>window.__OI_ASSET_VER = '20261202r101';</script>
+  <script src="island-ui.js?v=20261202r101"></script>
   <script>
     if ('serviceWorker' in navigator) {
       // 僅在背景更新離線快取，嚴禁於 controllerchange 強制 location.reload() 打斷登入或導致登入頁連跳兩次
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('/sw.js?v=20261202r100', { updateViaCache: 'none' }).catch(function () {});
+        navigator.serviceWorker.register('/sw.js?v=20261202r101', { updateViaCache: 'none' }).catch(function () {});
       });
     }
     setTimeout(function () {

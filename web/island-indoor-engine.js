@@ -906,8 +906,12 @@
         cam.x = state.grid.w * 0.5;
         cam.y = state.grid.h * 0.5;
         cam.follow = true;
-      } else if (!state.serverMoving && !state.wasdActive && !state.serverIntentInFlight) {
-        if (Number.isFinite(pl.x) && Number.isFinite(pl.y)) {
+      } else if (!state.wasdActive && !state.serverIntentInFlight) {
+        if (!pl.moving) {
+          state.serverMoving = false;
+          state.serverGoal = null;
+        }
+        if (!state.serverMoving && Number.isFinite(pl.x) && Number.isFinite(pl.y)) {
           state.serverX = pl.x;
           state.serverY = pl.y;
         }
@@ -989,6 +993,7 @@
         dragStartX = sx; dragStartY = sy; dragCamX = cam.x; dragCamY = cam.y;
       } else if (pointers.size === 2) {
         dragging = false;
+        dragMoved = true;
         var pts = Array.from(pointers.values());
         pinchDist0 = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         pinchZoom0 = cam.tilePx;
@@ -1001,6 +1006,7 @@
       var sx = e.clientX - rect.left, sy = e.clientY - rect.top;
       if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: sx, y: sy });
       if (pointers.size === 2 && pinchDist0 > 10) {
+        dragMoved = true;
         var pts = Array.from(pointers.values());
         var dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         cam.follow = false;
@@ -1018,12 +1024,20 @@
       }
     });
 
+    function onPtrCancel(e) {
+      pointers.delete(e.pointerId);
+      if (pointers.size === 0) {
+        dragging = false;
+        dragMoved = false;
+      }
+    }
+
     function onPtrEnd(e) {
+      var wasSingleTap = pointers.size === 1 && dragging && !dragMoved;
       pointers.delete(e.pointerId);
       if (pointers.size > 0) return;
-      var wasDrag = dragMoved;
       dragging = false; dragMoved = false;
-      if (frozen || wasDrag || !state.grid) return;
+      if (frozen || !wasSingleTap || !state.grid) return;
 
       var rect = canvas.getBoundingClientRect();
       var sx = e.clientX - rect.left, sy = e.clientY - rect.top;
@@ -1092,7 +1106,7 @@
       sendIntentNow('intent_1m', wx, wy, isDouble, '', '');
     }
     canvas.addEventListener('pointerup', onPtrEnd);
-    canvas.addEventListener('pointercancel', onPtrEnd);
+    canvas.addEventListener('pointercancel', onPtrCancel);
 
     canvas.addEventListener('wheel', function (e) {
       if (frozen) return;
@@ -1254,10 +1268,11 @@
     var lastT = performance.now();
     function loop(now) {
       if (destroyed) return;
-      var dt = Math.min(0.05, (now - lastT) / 1000);
-      lastT = now;
+      try {
+        var dt = Math.min(0.05, (now - lastT) / 1000);
+        lastT = now;
 
-      if (!frozen && state.grid && viewW > 10 && viewH > 10) {
+        if (!frozen && state.grid && viewW > 10 && viewH > 10) {
         // 1. 純遙控器方向發送（零前端碰撞／尋路！）
         var kx = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
         var ky = (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0);
@@ -1332,8 +1347,14 @@
         }
 
         render(now);
+        }
+      } catch (err) {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[Indoor1mEngine] frame error recovered:', err);
+        }
+      } finally {
+        if (!destroyed) rafId = requestAnimationFrame(loop);
       }
-      rafId = requestAnimationFrame(loop);
     }
 
     resize();
@@ -1342,6 +1363,15 @@
 
     return {
       updateView: syncFromView,
+      findVisibleActorById: function (pid) {
+        return state.npcMap.get(String(pid)) || null;
+      },
+      clearGoalOnReject: function () {
+        state.serverMoving = false;
+        state.serverGoal = null;
+        state.pendingTalkId = null;
+        state.pendingObjectId = null;
+      },
       applyWsIndoorDelta: function (frame) {
         if (!frame || !frame.pos_1m) return;
         applyServerPos1m({

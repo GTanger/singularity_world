@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 use super::clock_and_lang::{SolarClockSnapshot, current_solar_clock};
 use super::engine::IslandEngine;
 use super::indoor_1m_layout::{
-    IndoorDoorSpec, IndoorObjectPlacement, IndoorPropSpec, IndoorRoomLayout, ST_DOOR,
-    ST_WALL_ROCK, ST_WALL_STONE, ST_WALL_WOOD, bind_indoor_objects, build_indoor_room_layout,
+    IndoorDoorSpec, IndoorObjectPlacement, IndoorPropSpec, IndoorRoomLayout, bind_indoor_objects,
+    build_indoor_room_layout, door_approach_tile_1m, door_center, has_indoor_sight_line_to_door,
 };
+pub use super::indoor_1m_layout::{INDOOR_PERSON_DIAM_M, can_stand_at_1m, has_indoor_sight_line};
 use super::movement::apply_move_step;
 use super::town_5m_collision::{can_stand_at_5m, find_nearest_walkable_5m_within};
 use super::town_5m_doors::compiled_door_registry;
@@ -22,7 +23,6 @@ use super::town_5m_walk::resolve_node_anchor_5m;
 use super::town_5m_world::{DOOR_E, DOOR_N, DOOR_S, DOOR_W, compiled_town_5m_world};
 use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
 
-pub const INDOOR_PERSON_DIAM_M: f32 = 0.78;
 pub const INDOOR_WALK_MPS: f32 = 1.4;
 pub const INDOOR_RUN_MPS: f32 = 3.8;
 pub const MIN_INDOOR_ACTOR_SEP_M: f32 = 0.68;
@@ -89,21 +89,6 @@ pub struct Player1mWsSample {
     pub visible_actors: Vec<VisibleActor5mPayload>,
 }
 
-pub fn can_stand_at_1m(g: &IndoorRoomLayout, x: f32, y: f32) -> bool {
-    let r = INDOOR_PERSON_DIAM_M * 0.36;
-    for &(px, py) in &[
-        (x - r, y - r),
-        (x + r, y - r),
-        (x - r, y + r),
-        (x + r, y + r),
-    ] {
-        if !g.is_tile_walkable(px.floor() as i32, py.floor() as i32) {
-            return false;
-        }
-    }
-    true
-}
-
 fn is_blocked_by_indoor_bodies(
     cur_x: f32,
     cur_y: f32,
@@ -124,40 +109,10 @@ fn is_blocked_by_indoor_bodies(
     false
 }
 
-/// 室內 1m 隔牆視線（LOS）檢查：實心石牆／木隔間牆／岩壁／關閉隔間門皆阻擋視線。
-pub fn has_indoor_sight_line(g: &IndoorRoomLayout, ax: f32, ay: f32, bx: f32, by: f32) -> bool {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let dist = dx.hypot(dy);
-    if dist <= 0.65 {
-        return true;
-    }
-    let steps = ((dist / 0.22).ceil() as usize).clamp(2, 96);
-    let a_tx = ax.floor() as i32;
-    let a_ty = ay.floor() as i32;
-    let b_tx = bx.floor() as i32;
-    let b_ty = by.floor() as i32;
-    let mut prev_tx = a_tx;
-    let mut prev_ty = a_ty;
-
-    for i in 1..steps {
-        let f = (i as f32) / (steps as f32);
-        let tx = (ax + dx * f).floor() as i32;
-        let ty = (ay + dy * f).floor() as i32;
-        if tx == prev_tx && ty == prev_ty {
-            continue;
-        }
-        if (tx == a_tx && ty == a_ty) || (tx == b_tx && ty == b_ty) {
-            continue;
-        }
-        prev_tx = tx;
-        prev_ty = ty;
-        let st = g.get_st(tx, ty);
-        if matches!(st, ST_WALL_STONE | ST_WALL_WOOD | ST_WALL_ROCK | ST_DOOR) {
-            return false;
-        }
-    }
-    true
+fn now_unix_ms_1m() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// 1m×1m 室內 8 向 A* 尋路（對角防切牆角，零前端尋路依賴）。
@@ -263,19 +218,12 @@ pub fn find_indoor_path_astar(
     rev
 }
 
-fn door_center(d: &IndoorDoorSpec) -> [f32; 2] {
-    [
-        d.x as f32 + if d.w == 2 { 1.0 } else { 0.5 },
-        d.y as f32 + 0.5,
-    ]
-}
-
 pub fn detect_active_indoor_door(g: &IndoorRoomLayout, x: f32, y: f32) -> Option<IndoorDoorSpec> {
     let mut best: Option<(f32, &IndoorDoorSpec)> = None;
     for d in &g.doors {
         let [dx, dy] = door_center(d);
         let dist = (x - dx).hypot(y - dy);
-        if dist < INDOOR_DOOR_DOCK_RANGE_M && has_indoor_sight_line(g, x, y, dx, dy) {
+        if dist < INDOOR_DOOR_DOCK_RANGE_M && has_indoor_sight_line_to_door(g, x, y, d) {
             if best.is_none_or(|(bd, _)| dist < bd) {
                 best = Some((dist, d));
             }
@@ -337,23 +285,43 @@ fn pick_indoor_tunic_color(role: &str, race: &str, seed: usize) -> String {
     PAL[seed % PAL.len()].to_string()
 }
 
-/// 計算同室內所有人物的穩定 1m 座標（優先沿用 `indoor_1m.xy`，其餘依穩定排序分配於 `npc_spots`）。
+/// 計算同室內所有人物的穩定 1m 座標（真人優先保留、過濾未創角並以確定性近鄰環掃防重疊）。
 pub fn resolve_indoor_room_positions(
     g: &IndoorRoomLayout,
     delta: &IslandWorldDelta,
     viewer_aid: &str,
 ) -> Vec<(String, [f32; 2])> {
-    let mut room_actors: Vec<&UnifiedMindBody> = delta
-        .actors
-        .values()
-        .filter(|a| {
-            a.alive
-                && a.active_transit.is_none()
-                && a.node_id == g.node_id
-                && a.actor_id != viewer_aid
-        })
-        .collect();
-    room_actors.sort_by(|a, b| a.actor_id.cmp(&b.actor_id));
+    let mut room_actors: Vec<&UnifiedMindBody> =
+        if let Some(occ) = delta.node_occupants.get(&g.node_id) {
+            occ.iter()
+                .filter_map(|aid| delta.actors.get(aid))
+                .filter(|a| {
+                    a.alive
+                        && a.setup_done
+                        && a.active_transit.is_none()
+                        && a.node_id == g.node_id
+                        && a.actor_id != viewer_aid
+                })
+                .collect()
+        } else {
+            delta
+                .actors
+                .values()
+                .filter(|a| {
+                    a.alive
+                        && a.setup_done
+                        && a.active_transit.is_none()
+                        && a.node_id == g.node_id
+                        && a.actor_id != viewer_aid
+                })
+                .collect()
+        };
+    room_actors.sort_by(|a, b| {
+        b.controller_id
+            .is_some()
+            .cmp(&a.controller_id.is_some())
+            .then_with(|| a.actor_id.cmp(&b.actor_id))
+    });
     let mut used: HashSet<(i32, i32)> = HashSet::new();
     let mut out = Vec::new();
     let mut slot_idx = 0_usize;
@@ -370,20 +338,25 @@ pub fn resolve_indoor_room_positions(
                 .get(slot_idx % g.npc_spots.len().max(1))
                 .copied()
                 .unwrap_or([g.w as f32 * 0.5, g.h as f32 * 0.5]);
-            let ox = if slot_idx >= g.npc_spots.len() {
-                ((slot_idx % 3) as f32 - 1.0) * 1.1
-            } else {
-                0.0
-            };
-            let oy = if slot_idx >= g.npc_spots.len() {
-                ((slot_idx / 3) as f32) * 0.9
-            } else {
-                0.0
-            };
-            let mut p = g.find_nearest_walkable(base[0] + ox, base[1] + oy);
-            let k = (p[0].floor() as i32, p[1].floor() as i32);
-            if used.contains(&k) {
-                p = g.find_nearest_walkable(p[0] + 1.0, p[1]);
+            let mut p = g.find_nearest_walkable(base[0], base[1]);
+            let bx = p[0].floor() as i32;
+            let by = p[1].floor() as i32;
+            if used.contains(&(bx, by)) {
+                'ring: for rad in 1..=4_i32 {
+                    for dy in -rad..=rad {
+                        for dx in -rad..=rad {
+                            if dx.abs() != rad && dy.abs() != rad {
+                                continue;
+                            }
+                            let nx = bx + dx;
+                            let ny = by + dy;
+                            if g.is_tile_walkable(nx, ny) && !used.contains(&(nx, ny)) {
+                                p = [nx as f32 + 0.5, ny as f32 + 0.5];
+                                break 'ring;
+                            }
+                        }
+                    }
+                }
             }
             slot_idx += 1;
             p
@@ -395,6 +368,28 @@ pub fn resolve_indoor_room_positions(
         }
     }
     out
+}
+
+/// 一次建構室內圖並回傳同室內所有隔牆 LOS 可見對象 ID（戶外節點回傳 `None`）。
+pub fn collect_visible_1m_actor_ids(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    viewer: &UnifiedMindBody,
+) -> Option<HashSet<String>> {
+    let node = doc.nodes.get(&viewer.node_id)?;
+    if !node.indoor && !node.dungeon {
+        return None;
+    }
+    let g = build_indoor_room_layout(doc, node, Some(viewer), viewer.indoor_1m.enter_side.as_deref());
+    let [vx, vy] = ensure_actor_indoor_xy_ro(&g, viewer);
+    let mut set = HashSet::new();
+    set.insert(viewer.actor_id.clone());
+    for (aid, [tx, ty]) in resolve_indoor_room_positions(&g, delta, &viewer.actor_id) {
+        if has_indoor_sight_line(&g, vx, vy, tx, ty) {
+            set.insert(aid);
+        }
+    }
+    Some(set)
 }
 
 /// 判斷同室內目標是否落於觀察者隔牆視線（LOS）內；隔牆／關閉隔間門直接回傳 `false`。
@@ -466,9 +461,14 @@ pub fn build_visible_1m_actors(
             .map(|c| c.to_string())
             .unwrap_or_else(|| "人".to_string());
         let dist_m = (tx - vx).hypot(ty - vy);
+        let pub_token = a.public_actor_token();
+        let now_ms = now_unix_ms_1m();
+        let is_moving = !a.indoor_1m.path.is_empty()
+            || (a.indoor_1m.last_tick_ms > 0
+                && now_ms.saturating_sub(a.indoor_1m.last_tick_ms) <= 350);
         out.push(VisibleActor5mPayload {
-            id: a.public_actor_token(),
-            actor_id: aid.clone(),
+            id: pub_token.clone(),
+            actor_id: if is_player { pub_token } else { aid.clone() },
             name: display_name,
             glyph,
             role: a.role.clone(),
@@ -478,7 +478,7 @@ pub fn build_visible_1m_actors(
             x: tx,
             y: ty,
             angle: a.indoor_1m.angle,
-            moving: !a.indoor_1m.path.is_empty(),
+            moving: is_moving,
             is_player,
             dist_m: (dist_m * 10.0).round() / 10.0,
             sight_alpha: 1.0,
@@ -640,9 +640,20 @@ fn complete_indoor_door_transition(
     from_node_id: &str,
     target_node_id: &str,
     exit_door_dir: Option<&str>,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let prev_5m = delta.actors.get(aid).and_then(|a| a.world_5m_xy);
     let msg = apply_move_step(doc, delta, clock, aid, target_node_id, 0)?;
+    let moved_node = delta
+        .actors
+        .get(aid)
+        .is_some_and(|a| a.node_id != from_node_id);
+    if !moved_node {
+        if let Some(a) = delta.actors.get_mut(aid) {
+            a.indoor_1m.path.clear();
+            a.indoor_1m.pending_door = None;
+        }
+        return Ok((msg, false));
+    }
     let dst_is_indoor = doc
         .nodes
         .get(target_node_id)
@@ -670,7 +681,7 @@ fn complete_indoor_door_transition(
         }
         a.mark_mutated();
     }
-    Ok(msg)
+    Ok((msg, true))
 }
 
 fn select_indoor_door<'a>(
@@ -765,9 +776,9 @@ pub fn dispatch_actor_1m_intent(
         };
         let [dcx, dcy] = door_center(&door);
         let dist = (cur_x - dcx).hypot(cur_y - dcy);
-        if dist <= INDOOR_DOOR_DOCK_RANGE_M && has_indoor_sight_line(&layout, cur_x, cur_y, dcx, dcy)
+        if dist <= INDOOR_DOOR_DOCK_RANGE_M && has_indoor_sight_line_to_door(&layout, cur_x, cur_y, &door)
         {
-            let msg = complete_indoor_door_transition(
+            let (msg, transitioned) = complete_indoor_door_transition(
                 doc,
                 delta,
                 clock,
@@ -782,16 +793,17 @@ pub fn dispatch_actor_1m_intent(
                 angle: 0.0,
                 moving: false,
                 run: false,
-                blocked: false,
+                blocked: !transitioned,
                 goal: None,
                 path_len: 0,
-                transitioned: true,
-                active_door: None,
+                transitioned,
+                active_door: if transitioned { None } else { detect_active_indoor_door(&layout, cur_x, cur_y) },
                 visible_actors: None,
                 msg,
             });
         }
-        let path = find_indoor_path_astar(&layout, cur_x, cur_y, dcx, dcy);
+        let [apx, apy] = door_approach_tile_1m(&layout, &door, cur_x, cur_y);
+        let path = find_indoor_path_astar(&layout, cur_x, cur_y, apx, apy);
         let a = delta
             .actors
             .get_mut(aid)
@@ -835,9 +847,16 @@ pub fn dispatch_actor_1m_intent(
             .get_mut(aid)
             .ok_or_else(|| "找不到角色資料。".to_string())?;
         a.last_active_unix = clock.real_unix;
+        if now_ms > a.last_step_unix_ms {
+            a.last_step_unix_ms = now_ms;
+        }
         let [mut x, mut y] = ensure_actor_indoor_xy_mut(&layout, a);
-        let dt = if a.indoor_1m.last_tick_ms > 0 && now_ms > a.indoor_1m.last_tick_ms {
-            ((now_ms - a.indoor_1m.last_tick_ms) as f32 / 1000.0).clamp(0.04, 0.25)
+        let dt = if a.indoor_1m.last_tick_ms > 0 {
+            if now_ms > a.indoor_1m.last_tick_ms {
+                ((now_ms - a.indoor_1m.last_tick_ms) as f32 / 1000.0).min(0.25)
+            } else {
+                0.0
+            }
         } else {
             0.125
         };
@@ -961,7 +980,7 @@ pub fn dispatch_actor_1m_intent(
                 let dist = (x - dcx).hypot(y - dcy);
                 if (dist <= INDOOR_DOOR_DOCK_RANGE_M || a.indoor_1m.path.is_empty())
                     && dist <= 1.65
-                    && has_indoor_sight_line(&layout, x, y, dcx, dcy)
+                    && has_indoor_sight_line_to_door(&layout, x, y, door)
                 {
                     reached = Some((door.to.clone(), Some(door.dir.clone())));
                 } else if a.indoor_1m.path.is_empty() {
@@ -994,18 +1013,18 @@ pub fn dispatch_actor_1m_intent(
             &dst,
             ddir.as_deref(),
         ) {
-            Ok(enter_msg) => {
+            Ok((enter_msg, transitioned)) => {
                 return Ok(Walk1mStatePayload {
                     x: cur_x,
                     y: cur_y,
                     angle,
                     moving: false,
                     run: false,
-                    blocked: false,
+                    blocked: !transitioned,
                     goal: None,
                     path_len: 0,
-                    transitioned: true,
-                    active_door: None,
+                    transitioned,
+                    active_door: if transitioned { None } else { detect_active_indoor_door(&layout, cur_x, cur_y) },
                     visible_actors: None,
                     msg: enter_msg,
                 });
@@ -1056,58 +1075,35 @@ impl IslandEngine {
         let clock = current_solar_clock();
         let _ = super::live_tide::touch_client_lease(pid, clock.real_unix, false);
 
-        let fast_res = {
+        let needs_commit = input.mode == "door_1m"
+            || self
+                .delta
+                .read()
+                .ok()
+                .and_then(|g| g.actor_by_controller(pid).map(|a| a.indoor_1m.pending_door.is_some()))
+                .unwrap_or(false);
+        let res = if needs_commit {
+            self.mutate_commit_before_publish(|doc, working| {
+                let aid = working
+                    .resolve_controller(pid)
+                    .ok_or_else(|| "請先向港務官核對通行身分。".to_string())?;
+                dispatch_actor_1m_intent(doc, working, &clock, &aid, input)
+            })
+        } else {
             let Ok(mut guard) = self.delta.write() else {
                 return (Err("屋內腳步暫時受阻，請稍候再試。".to_string()), None);
             };
             let Some(aid) = guard.resolve_controller(pid) else {
                 return (Err("請先向港務官核對通行身分。".to_string()), None);
             };
-            let prev_node = guard
-                .actors
-                .get(&aid)
-                .map(|a| a.node_id.clone())
-                .unwrap_or_default();
-            let prev_5m = guard.actors.get(&aid).and_then(|a| a.world_5m_xy);
-            let res = dispatch_actor_1m_intent(&self.doc, &mut guard, &clock, &aid, input);
-            match res {
-                Ok(st) if st.transitioned => {
-                    // 過門需落盤 PG：先記錄結果與新節點／落腳點，交由下方 Commit-Before-Publish 正式提交
-                    let new_node = guard
-                        .actors
-                        .get(&aid)
-                        .map(|a| a.node_id.clone())
-                        .unwrap_or(prev_node.clone());
-                    let new_5m = guard.actors.get(&aid).and_then(|a| a.world_5m_xy);
-                    Ok((st, Some((aid, prev_node, new_node, prev_5m, new_5m))))
-                }
-                Ok(st) => Ok((st, None)),
-                Err(e) => Err(e),
-            }
+            dispatch_actor_1m_intent(&self.doc, &mut guard, &clock, &aid, input)
         };
-
-        match fast_res {
-            Ok((st, Some((aid, _prev_node, new_node, _prev_5m, new_5m)))) => {
-                // 走正式 Commit-Before-Publish 寫入 PostgreSQL 確保重啟零回滾
-                let _ = self.mutate_commit_before_publish(|_doc, working| {
-                    if let Some(a) = working.actors.get_mut(&aid) {
-                        a.node_id = new_node.clone();
-                        a.world_5m_xy = new_5m;
-                        a.walk_5m_path.clear();
-                        a.walk_5m_pending_door = None;
-                        a.indoor_1m.node_id = None;
-                        a.indoor_1m.xy = None;
-                        a.indoor_1m.path.clear();
-                        a.indoor_1m.pending_door = None;
-                        a.indoor_1m.enter_side = None;
-                        a.mark_mutated();
-                    }
-                    Ok(())
-                });
+        match res {
+            Ok(st) if st.transitioned => {
                 let view = self.build_player_view(pid, pid);
                 (Ok(st), Some(view))
             }
-            Ok((st, None)) => (Ok(st), None),
+            Ok(st) => (Ok(st), None),
             Err(e) => (Err(e), None),
         }
     }

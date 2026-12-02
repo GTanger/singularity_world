@@ -33,6 +33,8 @@ use super::rim_auth::resolve_viewer_pid;
 const DELTA_TICK_MS: u64 = 125;
 const WS_PING_INTERVAL_SECS: u64 = 20;
 const WS_DEAD_TIMEOUT_SECS: u64 = 55;
+const WS_WRITE_TIMEOUT_SECS: u64 = 8;
+const BG_SNAPSHOT_MIN_MS: u64 = 12_000;
 const HELD_VEL_STALE_MS: u64 = 700;
 const AMBIENT_PUSH_MS: u64 = 3_200;
 const LEASE_TOUCH_MS: u64 = 10_000;
@@ -118,6 +120,9 @@ struct IslandWsSession {
     pid: String,
     seq: u64,
     last_persist_seq: u64,
+    last_actor_rev: u64,
+    last_settled_bell: i64,
+    last_bg_snapshot_ms: u64,
     last_node_id: String,
     last_indoor: bool,
     last_in_transit: bool,
@@ -137,6 +142,9 @@ impl IslandWsSession {
             pid,
             seq: 0,
             last_persist_seq: 0,
+            last_actor_rev: 0,
+            last_settled_bell: 0,
+            last_bg_snapshot_ms: 0,
             last_node_id: String::new(),
             last_indoor: false,
             last_in_transit: false,
@@ -180,6 +188,7 @@ fn build_snapshot_frame(
     sess: &mut IslandWsSession,
     precomputed_view: Option<Value>,
     msg: Option<String>,
+    background: bool,
 ) -> Value {
     let clock = current_solar_clock();
     let now_ms = now_unix_ms();
@@ -189,6 +198,9 @@ fn build_snapshot_frame(
     });
     if let Some(sample) = sample_for_pid(&sess.pid) {
         sess.last_persist_seq = sample.persist_seq;
+        sess.last_actor_rev = sample.actor_rev;
+        sess.last_settled_bell = sample.last_settled_bell;
+        sess.last_bg_snapshot_ms = now_ms;
         sess.last_node_id = sample.node_id;
         sess.last_indoor = sample.indoor;
         sess.last_in_transit = sample.in_transit;
@@ -233,6 +245,7 @@ fn build_snapshot_frame(
         "persist_seq": sess.last_persist_seq,
         "server_unix": clock.real_unix,
         "server_unix_ms": now_ms,
+        "background": background,
         "view": view,
     });
     if let Some(m) = msg
@@ -247,6 +260,7 @@ fn build_snapshot_frame(
 fn player_frame_changed(
     prev: Option<&LastSentPlayerFrame>,
     sample: &Player5mWsSample,
+    eff_moving: bool,
     blocked: bool,
 ) -> bool {
     let Some(p) = prev else {
@@ -261,7 +275,7 @@ fn player_frame_changed(
     (p.x - sample.x).abs() > 0.006
         || (p.y - sample.y).abs() > 0.006
         || (p.angle - sample.angle).abs() > 0.03
-        || p.moving != sample.moving
+        || p.moving != eff_moving
         || p.blocked != blocked
         || goal_changed
         || p.active_door_node.as_deref() != door_node
@@ -274,8 +288,9 @@ fn build_delta_if_needed(
     force_emit: bool,
     msg: Option<String>,
 ) -> Option<Value> {
+    let eff_moving = sample.moving || (sess.held_vel.is_some() && !blocked);
     let actors_delta = sess.tracker.diff(&sample.visible_actors);
-    let p_changed = player_frame_changed(sess.last_player.as_ref(), sample, blocked);
+    let p_changed = player_frame_changed(sess.last_player.as_ref(), sample, eff_moving, blocked);
     let has_msg = msg.as_deref().is_some_and(|m| !m.is_empty());
     if !force_emit && !p_changed && actors_delta.is_empty() && !has_msg {
         return None;
@@ -284,7 +299,7 @@ fn build_delta_if_needed(
         x: sample.x,
         y: sample.y,
         angle: sample.angle,
-        moving: sample.moving,
+        moving: eff_moving,
         blocked,
         goal: sample.goal,
         active_door_node: sample.active_door.as_ref().map(|d| d.node_id.clone()),
@@ -301,7 +316,7 @@ fn build_delta_if_needed(
             "x": sample.x,
             "y": sample.y,
             "angle": sample.angle,
-            "moving": sample.moving,
+            "moving": eff_moving,
             "blocked": blocked,
             "goal": sample.goal,
         },
@@ -387,6 +402,7 @@ fn build_indoor_delta_if_needed(
     force_emit: bool,
     msg: Option<String>,
 ) -> Option<Value> {
+    let eff_moving = sample.moving || (sess.held_vel_1m.is_some() && !blocked);
     let actors_delta = sess.indoor_tracker.diff(&sample.visible_actors);
     let door_key = sample
         .active_door
@@ -403,7 +419,7 @@ fn build_indoor_delta_if_needed(
             (p.x - sample.x).abs() > 0.01
                 || (p.y - sample.y).abs() > 0.01
                 || (p.angle - sample.angle).abs() > 0.03
-                || p.moving != sample.moving
+                || p.moving != eff_moving
                 || p.blocked != blocked
                 || goal_changed
                 || p.active_door_node != door_key
@@ -417,7 +433,7 @@ fn build_indoor_delta_if_needed(
         x: sample.x,
         y: sample.y,
         angle: sample.angle,
-        moving: sample.moving,
+        moving: eff_moving,
         blocked,
         goal: sample.goal,
         active_door_node: door_key,
@@ -434,7 +450,7 @@ fn build_indoor_delta_if_needed(
             "x": sample.x,
             "y": sample.y,
             "angle": sample.angle,
-            "moving": sample.moving,
+            "moving": eff_moving,
             "blocked": blocked,
             "goal": sample.goal,
         },
@@ -462,7 +478,7 @@ async fn apply_indoor_intent_and_emit(
         Ok(ps) => {
             if ps.transitioned || view_opt.is_some() {
                 sess.held_vel_1m = None;
-                let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg));
+                let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
                 return send_json(socket, &frame).await;
             }
             if let Some(sample) = sample_indoor_for_pid(&sess.pid)
@@ -481,9 +497,16 @@ async fn apply_indoor_intent_and_emit(
     }
 }
 
+async fn send_ws_msg(ws: &mut WebSocket, msg: Message) -> bool {
+    matches!(
+        tokio::time::timeout(Duration::from_secs(WS_WRITE_TIMEOUT_SECS), ws.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn send_json(ws: &mut WebSocket, val: &Value) -> bool {
     match serde_json::to_string(val) {
-        Ok(text) => ws.send(Message::Text(text.into())).await.is_ok(),
+        Ok(text) => send_ws_msg(ws, Message::Text(text.into())).await,
         Err(_) => false,
     }
 }
@@ -509,7 +532,7 @@ async fn handle_island_socket(mut socket: WebSocket, pid: String) {
     })
     .await
     .ok();
-    let snap_frame = build_snapshot_frame(&mut sess, init_snap, None);
+    let snap_frame = build_snapshot_frame(&mut sess, init_snap, None, false);
     if !send_json(&mut socket, &snap_frame).await {
         return;
     }
@@ -568,7 +591,7 @@ async fn handle_island_socket(mut socket: WebSocket, pid: String) {
                         }
                     }
                     Message::Ping(payload) => {
-                        if socket.send(Message::Pong(payload)).await.is_err() {
+                        if !send_ws_msg(&mut socket, Message::Pong(payload)).await {
                             break;
                         }
                     }
@@ -586,10 +609,10 @@ async fn handle_island_socket(mut socket: WebSocket, pid: String) {
 
             _ = ping_tick.tick() => {
                 if last_client_activity.elapsed() > Duration::from_secs(WS_DEAD_TIMEOUT_SECS) {
-                    let _ = socket.send(Message::Close(None)).await;
+                    let _ = send_ws_msg(&mut socket, Message::Close(None)).await;
                     break;
                 }
-                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                if !send_ws_msg(&mut socket, Message::Ping(Vec::new().into())).await {
                     break;
                 }
             }
@@ -621,7 +644,7 @@ async fn handle_client_cmd(
             })
             .await
             .ok();
-            let frame = build_snapshot_frame(sess, view, None);
+            let frame = build_snapshot_frame(sess, view, None, false);
             send_json(socket, &frame).await
         }
         ClientWsCmd::Intent5m { gx, gy, run } => {
@@ -816,7 +839,7 @@ async fn apply_intent_and_emit(
         Ok(ps) => {
             if ps.entered_door || ps.waiting_cancelled || view_opt.is_some() {
                 sess.held_vel = None;
-                let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg));
+                let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
                 return send_json(socket, &frame).await;
             }
             if let Some(sample) = sample_for_pid(&sess.pid)
@@ -862,10 +885,12 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
     // 伺服器主動推進玩家連續移動（5m 戶外與 1m 室內雙向統一，完全取代前端 100ms HTTP 輪詢）
     let mut blocked_flag = false;
     let mut indoor_blocked_flag = false;
+    let mut stepped_any = false;
     if pre.setup_done && !pre.indoor && !pre.in_transit {
         sess.held_vel_1m = None;
         if let Some(hv) = sess.held_vel {
-            if let Some((Ok(ps), view_opt)) = run_intent_on_engine(
+            stepped_any = true;
+            match run_intent_on_engine(
                 sess.pid.clone(),
                 WsIntentArgs {
                     mode: "vel_5m",
@@ -878,15 +903,24 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
             )
             .await
             {
-                blocked_flag = ps.blocked;
-                if ps.entered_door || ps.waiting_cancelled || view_opt.is_some() {
-                    sess.held_vel = None;
-                    let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg));
-                    return send_json(socket, &frame).await;
+                Some((Ok(ps), view_opt)) => {
+                    blocked_flag = ps.blocked;
+                    if ps.entered_door || ps.waiting_cancelled || view_opt.is_some() {
+                        sess.held_vel = None;
+                        let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
+                        return send_json(socket, &frame).await;
+                    }
                 }
+                Some((Err(err), _)) => {
+                    sess.held_vel = None;
+                    let err_frame = json!({ "type": "notice", "ok": false, "msg": err });
+                    return send_json(socket, &err_frame).await;
+                }
+                None => {}
             }
-        } else if pre.moving
-            && let Some((Ok(ps), view_opt)) = run_intent_on_engine(
+        } else if pre.moving {
+            stepped_any = true;
+            match run_intent_on_engine(
                 sess.pid.clone(),
                 WsIntentArgs {
                     mode: "step_5m",
@@ -898,17 +932,26 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
                 },
             )
             .await
-        {
-            blocked_flag = ps.blocked;
-            if ps.entered_door || ps.waiting_cancelled || view_opt.is_some() {
-                let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg));
-                return send_json(socket, &frame).await;
+            {
+                Some((Ok(ps), view_opt)) => {
+                    blocked_flag = ps.blocked;
+                    if ps.entered_door || ps.waiting_cancelled || view_opt.is_some() {
+                        let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
+                        return send_json(socket, &frame).await;
+                    }
+                }
+                Some((Err(err), _)) => {
+                    let err_frame = json!({ "type": "notice", "ok": false, "msg": err });
+                    return send_json(socket, &err_frame).await;
+                }
+                None => {}
             }
         }
     } else if pre.setup_done && pre.indoor {
         sess.held_vel = None;
         if let Some(hv) = sess.held_vel_1m {
-            if let Some((Ok(ps), view_opt)) = run_indoor_intent_on_engine(
+            stepped_any = true;
+            match run_indoor_intent_on_engine(
                 sess.pid.clone(),
                 WsIndoorIntentArgs {
                     mode: "vel_1m",
@@ -922,16 +965,26 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
             )
             .await
             {
-                indoor_blocked_flag = ps.blocked;
-                if ps.transitioned || view_opt.is_some() {
-                    sess.held_vel_1m = None;
-                    let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg));
-                    return send_json(socket, &frame).await;
+                Some((Ok(ps), view_opt)) => {
+                    indoor_blocked_flag = ps.blocked;
+                    if ps.transitioned || view_opt.is_some() {
+                        sess.held_vel_1m = None;
+                        let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
+                        return send_json(socket, &frame).await;
+                    }
                 }
+                Some((Err(err), _)) => {
+                    sess.held_vel_1m = None;
+                    let err_frame = json!({ "type": "notice", "ok": false, "msg": err });
+                    return send_json(socket, &err_frame).await;
+                }
+                None => {}
             }
         } else if let Some(in_pre) = sample_indoor_for_pid(&sess.pid)
             && in_pre.moving
-            && let Some((Ok(ps), view_opt)) = run_indoor_intent_on_engine(
+        {
+            stepped_any = true;
+            match run_indoor_intent_on_engine(
                 sess.pid.clone(),
                 WsIndoorIntentArgs {
                     mode: "step_1m",
@@ -944,11 +997,19 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
                 },
             )
             .await
-        {
-            indoor_blocked_flag = ps.blocked;
-            if ps.transitioned || view_opt.is_some() {
-                let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg));
-                return send_json(socket, &frame).await;
+            {
+                Some((Ok(ps), view_opt)) => {
+                    indoor_blocked_flag = ps.blocked;
+                    if ps.transitioned || view_opt.is_some() {
+                        let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
+                        return send_json(socket, &frame).await;
+                    }
+                }
+                Some((Err(err), _)) => {
+                    let err_frame = json!({ "type": "notice", "ok": false, "msg": err });
+                    return send_json(socket, &err_frame).await;
+                }
+                None => {}
             }
         }
     } else {
@@ -956,23 +1017,33 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
         sess.held_vel_1m = None;
     }
 
-    let Some(post) = sample_for_pid(&sess.pid) else {
-        return true;
+    let post = if stepped_any {
+        match sample_for_pid(&sess.pid) {
+            Some(p) => p,
+            None => return true,
+        }
+    } else {
+        pre
     };
 
-    // 世界持久序號推進、節點切換、室內外切換或上下車 -> 主動推送完整 snapshot
-    let needs_snapshot = post.persist_seq > sess.last_persist_seq
-        || post.node_id != sess.last_node_id
+    // 玩家自身結構變化（節點／室內外／上下車／角色修訂／時辰推進）立即送完整 snapshot；
+    // 全服例行 persist_seq 改為低頻背景同步（帶 background: true 防洗刷開啟中抽屜）
+    let structural_change = post.node_id != sess.last_node_id
         || post.indoor != sess.last_indoor
-        || post.in_transit != sess.last_in_transit;
-    if needs_snapshot {
+        || post.in_transit != sess.last_in_transit
+        || post.actor_rev != sess.last_actor_rev
+        || post.last_settled_bell != sess.last_settled_bell;
+    let bg_sync_due = post.persist_seq > sess.last_persist_seq
+        && now_ms.saturating_sub(sess.last_bg_snapshot_ms) >= BG_SNAPSHOT_MIN_MS;
+    if structural_change || bg_sync_due {
+        let is_bg = !structural_change;
         let view = tokio::task::spawn_blocking({
             let p = sess.pid.clone();
             move || global_island().build_player_view(&p, &p)
         })
         .await
         .ok();
-        let frame = build_snapshot_frame(sess, view, None);
+        let frame = build_snapshot_frame(sess, view, None, is_bg);
         if !send_json(socket, &frame).await {
             return false;
         }

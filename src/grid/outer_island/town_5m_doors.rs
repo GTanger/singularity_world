@@ -594,14 +594,26 @@ pub fn maybe_complete_pending_door_after_step(
     if (dist_stand <= DOOR_DOCK_RANGE_TILES || (!state.moving && dist_tile <= 1.65))
         && has_5m_sight_line(world, fx, fy, stand_x, stand_y)
     {
-        if let Ok(enter_msg) = complete_actor_door_entry(doc, delta, clock, aid, &target_door) {
-            state.moving = false;
-            state.path_len = 0;
-            state.goal = None;
-            state.entered_door = true;
-            state.active_door = None;
-            state.visible_actors = Some(Vec::new());
-            state.msg = enter_msg;
+        match complete_actor_door_entry(doc, delta, clock, aid, &target_door) {
+            Ok(enter_msg) => {
+                state.moving = false;
+                state.path_len = 0;
+                state.goal = None;
+                state.entered_door = true;
+                state.active_door = None;
+                state.visible_actors = Some(Vec::new());
+                state.msg = enter_msg;
+            }
+            Err(err_msg) => {
+                if let Some(a) = delta.actors.get_mut(aid) {
+                    a.walk_5m_pending_door = None;
+                }
+                state.moving = false;
+                state.path_len = 0;
+                state.goal = None;
+                state.blocked = true;
+                state.msg = err_msg;
+            }
         }
     } else if !state.moving
         && let Some(a) = delta.actors.get_mut(aid)

@@ -25,16 +25,15 @@ pub fn build_view_json(
 
     let now_ms = u64::try_from(clock.real_unix.max(0)).unwrap_or(0) * 1000;
     let world5m = super::town_5m_world::compiled_town_5m_world();
+    let visible_1m_ids =
+        super::indoor_1m_runtime::collect_visible_1m_actor_ids(doc, delta, viewer);
     let all_npcs: Vec<Value> = ordered_actors_at_node(delta, viewer, node, now_ms)
         .into_iter()
         .filter(|other| {
             super::town_5m_visibility::is_actor_visible_to_viewer_5m(world5m, doc, viewer, other)
-                && super::indoor_1m_runtime::is_actor_visible_to_viewer_1m(
-                    doc,
-                    delta,
-                    viewer,
-                    &other.actor_id,
-                )
+                && visible_1m_ids
+                    .as_ref()
+                    .is_none_or(|set| set.contains(&other.actor_id))
         })
         .map(|other| {
             let known = viewer.is_acquainted_with(&other.actor_id)
@@ -59,9 +58,15 @@ pub fn build_view_json(
                 doc, delta, viewer, other, node, clock,
             );
 
+            let pub_token = other.public_actor_token();
+            let safe_actor_id = if other.controller_id.is_some() {
+                pub_token.as_str()
+            } else {
+                other.actor_id.as_str()
+            };
             json!({
-                "id": other.public_actor_token(),
-                "actor_id": other.actor_id,
+                "id": pub_token,
+                "actor_id": safe_actor_id,
                 "name": shown_name,
                 "race": other.race,
                 "role": other.role,
