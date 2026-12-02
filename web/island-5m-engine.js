@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r92';
+  var VER = '20261202r93';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -4806,10 +4806,25 @@
       }
       var isBarge = r.mode === 'barge';
       var isRidingThis = !!(liveState.transit && liveState.transit.vehicle_id && ve.id === liveState.transit.vehicle_id);
+      // Mortal sight boundary in main game: only show vehicles you are riding OR within 110m (22 tiles) at local zoom (ZERO island-wide God-Eye!)
+      var vehAlpha = 1.0;
+      if (!isRidingThis) {
+        if (s < 14) return;
+        var vDist = Math.hypot(tp[0] - liveState.x, tp[1] - liveState.y);
+        if (vDist > 22) return;
+        if (vDist > 14) {
+          var vt = (vDist - 14) / 8;
+          vehAlpha = 1 - (vt * vt * (3 - 2 * vt));
+        }
+        var zVeh = Math.min(1, (s - 14) / 8);
+        vehAlpha *= zVeh;
+        if (vehAlpha <= 0.02) return;
+      }
       var ang = ve.heading || 0;
       var hitR = Math.max(15, Math.min(34, s * 0.42));
 
       ctx.save();
+      if (vehAlpha < 0.995) ctx.globalAlpha *= vehAlpha;
       ctx.translate(sx, sy);
       if (isRidingThis) {
         var pulseR = (s < 4.5 ? 16 : Math.max(22, Math.min(72, s * 0.65))) + Math.sin(now * 0.006) * 3;
@@ -5792,6 +5807,8 @@
     var bigTeleport = !liveState.prevNodeId || Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 45;
     if (bigTeleport) {
       liveState.npcMap.clear();
+      liveState.townCrowdMap.clear();
+      liveState.townCrowd = [];
     }
     var incomingIds = new Set();
     var firstPopulate = (liveState.npcMap.size === 0);
@@ -6347,6 +6364,7 @@
         walkPhase: 0,
         isMoving: false,
         alpha: 1.0,
+        sightAlpha: computePlayerSightAlpha(sp[0], sp[1]),
         missingSince: 0,
         speed: 0.88 + (idSeed % 5) * 0.10,
         pauseUntil: nowT + 1400 + ((idSeed * 53) % 3600),
@@ -6366,9 +6384,41 @@
     return liveState.townCrowd.length;
   }
 
-  // Smooth per-frame NPC street walking + proximity sight-radius fade-in / fade-out!
+  // Smooth per-frame NPC street walking + mortal proximity sight-radius & building/wall line-of-sight occlusion!
   var NPC_SIGHT_INNER_TILES = 6.5;  // <= 32.5m: full crisp presence
-  var NPC_SIGHT_OUTER_TILES = 11.2; // 32.5m..56m: smooth fade-out into fog/distance
+  var NPC_SIGHT_OUTER_TILES = 11.2; // 32.5m..56m: smooth fade-out into fog/distance; > 56m strictly invisible in main game!
+
+  function hasPlayerSightLine(wx, wy) {
+    var dx = wx - liveState.x;
+    var dy = wy - liveState.y;
+    var dist = Math.hypot(dx, dy);
+    if (dist <= 1.25) return true;
+    var steps = Math.min(22, Math.ceil(dist / 0.55));
+    var pTx = Math.floor(liveState.x), pTy = Math.floor(liveState.y);
+    var wTx = Math.floor(wx), wTy = Math.floor(wy);
+    var prevTx = pTx, prevTy = pTy;
+    for (var i = 1; i < steps; i++) {
+      var f = i / steps;
+      var tx = Math.floor(liveState.x + dx * f);
+      var ty = Math.floor(liveState.y + dy * f);
+      if (tx === prevTx && ty === prevTy) continue;
+      if ((tx === pTx && ty === pTy) || (tx === wTx && ty === wTy)) continue;
+      prevTx = tx; prevTy = ty;
+      var t = sampleTileFull(tx, ty);
+      if (t && (t.bld !== BLD_NONE || (t.ov & OV_WALL))) return false;
+    }
+    return true;
+  }
+
+  function computePlayerSightAlpha(wx, wy) {
+    if (!shared.ready) return 0;
+    var pDist = Math.hypot(wx - liveState.x, wy - liveState.y);
+    if (pDist > NPC_SIGHT_OUTER_TILES) return 0;
+    if (!hasPlayerSightLine(wx, wy)) return 0;
+    if (pDist <= NPC_SIGHT_INNER_TILES) return 1.0;
+    var t = (pDist - NPC_SIGHT_INNER_TILES) / (NPC_SIGHT_OUTER_TILES - NPC_SIGHT_INNER_TILES);
+    return 1 - (t * t * (3 - 2 * t));
+  }
 
   function stepScenePeople(dt, now) {
     if (liveState.townCrowd && liveState.townCrowd.length > 0) {
@@ -6380,6 +6430,9 @@
         } else if (tc.alpha < 1.0) {
           tc.alpha = Math.min(1.0, (tc.alpha || 0) + dt * 1.4);
         }
+        var tcSightTarget = computePlayerSightAlpha(tc.x, tc.y);
+        if (typeof tc.sightAlpha !== 'number') tc.sightAlpha = tcSightTarget;
+        tc.sightAlpha += (tcSightTarget - tc.sightAlpha) * Math.min(1, dt * 8.5);
         if (now < (tc.pauseUntil || 0)) {
           tc.isMoving = false;
           tc.walkPhase = 0;
@@ -6440,14 +6493,8 @@
         npc.walkPhase = 0;
       }
 
-      // 3. Proximity sight-radius fade-in / fade-out around the player!
-      var pDist = Math.hypot(npc.x - liveState.x, npc.y - liveState.y);
-      var distAlpha = 1.0;
-      if (pDist > NPC_SIGHT_INNER_TILES) {
-        var t = Math.min(1, Math.max(0, (pDist - NPC_SIGHT_INNER_TILES) / (NPC_SIGHT_OUTER_TILES - NPC_SIGHT_INNER_TILES)));
-        distAlpha = 1 - (t * t * (3 - 2 * t));
-      }
-      var targetAlpha = npc.presenceAlpha * distAlpha;
+      // 3. Proximity sight-radius (<= 56m) + building/wall line-of-sight fade around the player!
+      var targetAlpha = npc.presenceAlpha * computePlayerSightAlpha(npc.x, npc.y);
       npc.alpha += (targetAlpha - npc.alpha) * Math.min(1, dt * 8.5);
     });
     if (toDelete) {
@@ -7526,14 +7573,22 @@
           var np2 = pendingNameplates[npi2];
           drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive, np2.align, np2.clampX);
         }
-        if (s >= 7 && liveState.townCrowd && liveState.townCrowd.length > 0) {
+        var gameCrowdZoomAlpha = isAtlas ? 1.0 : Math.min(1, Math.max(0, (s - 18) / 8));
+        if (liveState.townCrowd && liveState.townCrowd.length > 0 && (isAtlas ? (s >= 7) : (gameCrowdZoomAlpha > 0.015))) {
           for (var tci = 0; tci < liveState.townCrowd.length; tci++) {
             var tc = liveState.townCrowd[tci];
+            var tcAlpha = (tc.alpha === undefined ? 0.94 : tc.alpha * 0.94);
+            if (!isAtlas) {
+              if (Math.hypot(tc.x - liveState.x, tc.y - liveState.y) > NPC_SIGHT_OUTER_TILES) continue;
+              var tcSight = (typeof tc.sightAlpha === 'number') ? tc.sightAlpha : computePlayerSightAlpha(tc.x, tc.y);
+              tcAlpha *= tcSight * gameCrowdZoomAlpha;
+              if (tcAlpha <= 0.015) continue;
+            }
             var tcp = w2s(tc.x, tc.y);
             if (tcp[0] < -20 || tcp[0] > viewW + 20 || tcp[1] < -20 || tcp[1] > viewH + 20) continue;
             if (s >= 14) {
-              drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.isMoving ? (tc.walkPhase || 0) : 0, (tc.alpha === undefined ? 0.94 : tc.alpha * 0.94), tc.color);
-            } else {
+              drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.isMoving ? (tc.walkPhase || 0) : 0, tcAlpha, tc.color);
+            } else if (isAtlas) {
               var mRad = Math.max(2.0, s * 0.22);
               ctx.save();
               ctx.fillStyle = 'rgba(20, 14, 9, 0.34)';
@@ -7548,12 +7603,14 @@
         if (s >= 16) {
           drawWorkshopAtmosphere(ctx, w2s, viewW, viewH, s, performance.now());
         }
-        if (s >= 14 && !isAtlas) {
+        if (!isAtlas && gameCrowdZoomAlpha > 0.015) {
           liveState.scenePeople.forEach(function (npc) {
-            if (npc.alpha <= 0.015) return;
+            if (Math.hypot(npc.x - liveState.x, npc.y - liveState.y) > NPC_SIGHT_OUTER_TILES) return;
+            var effNpcA = (npc.alpha || 0) * gameCrowdZoomAlpha;
+            if (effNpcA <= 0.015) return;
             var np = w2s(npc.x, npc.y);
             if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.walkPhase || 0, npc.alpha);
+            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, effNpcA);
           });
         }
         if (s >= 44 && !isAtlas && !liveState.transit) {
@@ -8704,9 +8761,10 @@
           if (!isAtlas) {
             liveState.scenePeople.forEach(function (npc) {
               if (npc.alpha <= 0.015) return;
+              if (Math.hypot(npc.x - liveState.x, npc.y - liveState.y) > NPC_SIGHT_OUTER_TILES) return;
               var np = w2s(npc.x, npc.y);
               if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.walkPhase || 0, npc.alpha);
+              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, npc.alpha);
             });
             drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase, 1);
           }
@@ -8928,15 +8986,23 @@
         drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
       }
 
-      // Live real outdoor residents across town streets/plazas/docks (mid-zoom dots at s=7..13, full pawns at s>=14!)
-      if (s >= 7 && liveState.townCrowd && liveState.townCrowd.length > 0) {
+      // Live real outdoor residents: /world_atlas (isAtlas) sees entire island; main game (!isAtlas) strictly enforces 56m sight radius + wall/building occlusion + anti-ant-colony zoom fade!
+      var gameCrowdZoomAlpha2 = isAtlas ? 1.0 : Math.min(1, Math.max(0, (s - 18) / 8));
+      if (liveState.townCrowd && liveState.townCrowd.length > 0 && (isAtlas ? (s >= 7) : (gameCrowdZoomAlpha2 > 0.015))) {
         for (var tci2 = 0; tci2 < liveState.townCrowd.length; tci2++) {
           var tc2 = liveState.townCrowd[tci2];
+          var tc2Alpha = (tc2.alpha === undefined ? 0.96 : tc2.alpha * 0.96);
+          if (!isAtlas) {
+            if (Math.hypot(tc2.x - liveState.x, tc2.y - liveState.y) > NPC_SIGHT_OUTER_TILES) continue;
+            var tc2Sight = (typeof tc2.sightAlpha === 'number') ? tc2.sightAlpha : computePlayerSightAlpha(tc2.x, tc2.y);
+            tc2Alpha *= tc2Sight * gameCrowdZoomAlpha2;
+            if (tc2Alpha <= 0.015) continue;
+          }
           var tcp2 = w2s(tc2.x, tc2.y);
           if (tcp2[0] < -20 || tcp2[0] > viewW + 20 || tcp2[1] < -20 || tcp2[1] > viewH + 20) continue;
           if (s >= 14) {
-            drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.isMoving ? (tc2.walkPhase || 0) : 0, (tc2.alpha === undefined ? 0.96 : tc2.alpha * 0.96), tc2.color);
-          } else {
+            drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.isMoving ? (tc2.walkPhase || 0) : 0, tc2Alpha, tc2.color);
+          } else if (isAtlas) {
             var mRad2 = Math.max(2.0, s * 0.22);
             ctx.save();
             ctx.fillStyle = 'rgba(20, 14, 9, 0.34)';

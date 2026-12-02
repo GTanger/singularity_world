@@ -963,3 +963,65 @@ fn population_v6_night_return_home_and_all_houses_reachable() {
         occupied_v6_houses.len()
     );
 }
+
+#[test]
+fn player_view_only_exposes_adjacent_outdoor_crowd_never_whole_town() {
+    let doc = load_static_world_doc();
+    let clock = solar_clock_for_settled_bell(6681 * 12 + 3, 1_796_300_900);
+    let mut delta = IslandWorldDelta::default();
+    seed_genesis_actors_once(&doc, &mut delta, clock.is_night);
+
+    // 建立測試玩家站於白鷗港臨河酒館街，並將一批活人分置於相鄰街道與隔河遠處廣場／北門
+    let tavern_st = "oi:white_gull_harbor:tavern_st";
+    let node = &doc.nodes[tavern_st];
+    let adjacent_set: std::collections::HashSet<&str> = node
+        .exits
+        .iter()
+        .filter_map(|ex| {
+            let nd = doc.nodes.get(&ex.to)?;
+            if !nd.indoor && !nd.dungeon && ex.to != tavern_st {
+                Some(ex.to.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!adjacent_set.is_empty(), "tavern_st must have adjacent outdoor exits");
+
+    let distant_nodes = [
+        "oi:white_gull_harbor:plaza",
+        "oi:white_gull_harbor:north_gate",
+        "oi:white_gull_harbor:south_gate",
+    ];
+    let mut viewer = delta.actors.values().next().cloned().expect("at least one actor");
+    viewer.actor_id = "pl:sight_test".to_string();
+    viewer.controller_id = Some("sight_test_ctrl".to_string());
+    viewer.node_id = tavern_st.to_string();
+    viewer.setup_done = true;
+
+    // 確認遠處廣場與北門有活人在場，但玩家視圖封包絕不可洩漏他們
+    let npcs_to_place: Vec<String> = delta
+        .actors
+        .keys()
+        .take(9)
+        .cloned()
+        .collect();
+    for (i, aid) in npcs_to_place.iter().enumerate() {
+        let target_nid = distant_nodes[i % distant_nodes.len()];
+        let target_cell = doc.nodes[target_nid].cell_id;
+        delta.relocate_actor(aid, target_nid, target_cell, false);
+    }
+
+    let view = super::views::build_view_json(&doc, &delta, &viewer, &clock);
+    let crowd = view["scene"]["town_outdoor_npcs"]
+        .as_array()
+        .expect("town_outdoor_npcs must be an array");
+    assert!(crowd.len() <= 24, "adjacent outdoor crowd must be capped <= 24, got {}", crowd.len());
+    for entry in crowd {
+        let nid = entry["node_id"].as_str().unwrap_or("");
+        assert!(
+            adjacent_set.contains(nid),
+            "player view leaked non-adjacent town_outdoor_npc at {nid} (allowed: {adjacent_set:?})"
+        );
+    }
+}

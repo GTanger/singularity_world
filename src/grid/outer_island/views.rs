@@ -500,27 +500,33 @@ pub fn build_view_json(
             Vec::new()
         };
 
-    // 同城鎮戶外真實活人清單（依距離玩家近→遠、熟人與行走中優先排序，拔除舊 96 人字母表截斷，上限 260 人，100% 綁定真實 actor_id）
+    // 鄰近一跳戶外街道之目視邊界活人清單（僅限與當前節點直接相連之戶外街巷／橋面／碼頭，絕不洩漏隔河或跨區全城人口；上限 24 人，前端仍會疊加 56m 視距與建築遮蔽線）
     let town_outdoor_npcs: Vec<Value> = if !node.indoor && !node.dungeon
         && let Some(tslug) = super::movement::settlement_slug_for_node(doc, node)
     {
         let prefix = format!("oi:{tslug}:");
         let vx = node.pos[0];
         let vy = node.pos[1];
-        let mut ranked: Vec<(f64, u8, Value)> = Vec::new();
-        for (nid, occ_set) in delta.node_occupants.range(prefix.clone()..) {
-            if !nid.starts_with(&prefix) {
-                break;
-            }
-            if nid == &node.id {
+        let mut adjacent_outdoor: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for ex in &node.exits {
+            if ex.to == node.id || !ex.to.starts_with(&prefix) {
                 continue;
             }
-            let Some(nd) = doc.nodes.get(nid) else {
+            if let Some(nd) = doc.nodes.get(&ex.to)
+                && !nd.indoor
+                && !nd.dungeon
+            {
+                adjacent_outdoor.insert(ex.to.as_str());
+            }
+        }
+        let mut ranked: Vec<(f64, u8, Value)> = Vec::new();
+        for nid_str in adjacent_outdoor {
+            let Some(occ_set) = delta.node_occupants.get(nid_str) else {
                 continue;
             };
-            if nd.indoor || nd.dungeon {
+            let Some(nd) = doc.nodes.get(nid_str) else {
                 continue;
-            }
+            };
             let dist2 = (nd.pos[0] - vx).powi(2) + (nd.pos[1] - vy).powi(2);
             for aid in occ_set {
                 if aid == &viewer.actor_id {
@@ -563,7 +569,7 @@ pub fn build_view_json(
                         "name": shown_name,
                         "race": a.race,
                         "role": a.role,
-                        "node_id": nid,
+                        "node_id": nid_str,
                         "home_node": a.owned_house_node.as_deref().unwrap_or(&a.home_node),
                         "work_node": a.work_node,
                         "next_node": a.route_plan.front(),
@@ -575,7 +581,7 @@ pub fn build_view_json(
             }
         }
         ranked.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
-        ranked.into_iter().take(260).map(|(_, _, v)| v).collect()
+        ranked.into_iter().take(24).map(|(_, _, v)| v).collect()
     } else {
         Vec::new()
     };
