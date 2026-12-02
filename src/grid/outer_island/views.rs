@@ -51,9 +51,13 @@ pub fn build_view_json(
 
             json!({
                 "id": other.public_actor_token(),
+                "actor_id": other.actor_id,
                 "name": shown_name,
                 "race": other.race,
                 "role": other.role,
+                "home_node": other.owned_house_node.as_deref().unwrap_or(&other.home_node),
+                "work_node": other.work_node,
+                "next_node": other.route_plan.front(),
                 "is_player": other.controller_id.is_some(),
                 "known": known,
                 "pinned": at_public_post || known || !deeds.is_empty(),
@@ -555,10 +559,14 @@ pub fn build_view_json(
                     prio,
                     json!({
                         "id": a.actor_id,
+                        "actor_id": a.actor_id,
                         "name": shown_name,
                         "race": a.race,
                         "role": a.role,
                         "node_id": nid,
+                        "home_node": a.owned_house_node.as_deref().unwrap_or(&a.home_node),
+                        "work_node": a.work_node,
+                        "next_node": a.route_plan.front(),
                         "pos": nd.pos,
                         "is_player": a.controller_id.is_some(),
                         "moving": moving,

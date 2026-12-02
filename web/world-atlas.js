@@ -1042,10 +1042,14 @@
             if (!tilePt) return;
             outdoorList.push({
               id: r.actor_id,
+              actor_id: r.actor_id,
               name: r.display_name || r.name || r.role || '旅',
               race: r.race || '',
               role: r.role || '',
               node_id: nid,
+              home_node: r.home_node || '',
+              work_node: r.work_node || '',
+              next_node: r.next_node || '',
               tx: tilePt[0],
               ty: tilePt[1],
             });

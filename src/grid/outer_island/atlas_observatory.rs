@@ -269,6 +269,7 @@ pub fn build_atlas_snapshot_json(doc: &WorldStaticDoc, delta: &IslandWorldDelta)
             "work_node": a.work_node,
             "work_name": work_name,
             "current_node_id": a.node_id,
+            "next_node": a.route_plan.front(),
             "current_indoor": doc.nodes.get(&a.node_id).is_some_and(|n| n.indoor || n.dungeon),
             "current_place_zh": cur_place_zh,
             "cell_id": cur_cell_id,

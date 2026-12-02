@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r90';
+  var VER = '20261202r91';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -5786,36 +5786,18 @@
       });
     }
 
-    // Persistent NPC state keyed by immutable ID (ZERO teleport on 2s polls; smooth street walking + proximity fade-in / fade-out!)
+    // Persistent NPC state keyed by immutable actor_id (ZERO teleport on 2s polls; real road-BFS street walking, ZERO jitter & ZERO snap-back!)
     var people = Array.isArray(sc.npcs) ? sc.npcs : (Array.isArray(sc.people) ? sc.people : []);
     var nowNpc = performance.now();
-    var bigTeleport = !liveState.prevNodeId || Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 25;
+    var bigTeleport = !liveState.prevNodeId || Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 45;
     if (bigTeleport) {
       liveState.npcMap.clear();
     }
     var incomingIds = new Set();
-    var atx2 = Math.floor(anchor[0]), aty2 = Math.floor(anchor[1]);
     var firstPopulate = (liveState.npcMap.size === 0);
 
-    function pickNpcWalkableSpot(centerX, centerY, minR, maxR, seedVal) {
-      for (var tries = 0; tries < 10; tries++) {
-        var ang = hash2(atx2 + tries * 13, aty2 + seedVal * 19, 419 + tries * 31) * Math.PI * 2;
-        var rad = minR + hash2(seedVal * 7 + tries, atx2 * 5 + aty2, 431 + tries) * Math.max(0.2, maxR - minR);
-        var cxP = centerX + Math.cos(ang) * rad;
-        var cyP = centerY + Math.sin(ang) * rad;
-        var posP = findNearestWalkable(cxP, cyP);
-        var ptT = sampleTileFull(Math.floor(posP[0]), Math.floor(posP[1]));
-        if (ptT.ov & OV_PIER) {
-          posP[0] = Math.floor(posP[0]) + Math.max(0.32, Math.min(0.68, posP[0] - Math.floor(posP[0])));
-          posP[1] = Math.floor(posP[1]) + Math.max(0.32, Math.min(0.68, posP[1] - Math.floor(posP[1])));
-        }
-        if (Math.hypot(posP[0] - centerX, posP[1] - centerY) <= maxR + 2.5) return posP;
-      }
-      return findNearestWalkable(centerX, centerY);
-    }
-
     people.slice(0, 14).forEach(function (p, idx) {
-      var pid = String(p.id || p.resident_id || ('npc_' + idx));
+      var pid = String(p.actor_id || p.id || p.resident_id || ('npc_' + idx));
       incomingIds.add(pid);
       var pname = String(p.name || p.label || '旅').trim();
       var glyphSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
@@ -5826,81 +5808,79 @@
 
       var existing = liveState.npcMap.get(pid);
       if (existing) {
-        // Keep exact current position — NEVER teleport an existing NPC when other NPCs enter or leave!
         existing.name = pname;
         existing.glyph = glyph;
         existing.isPlayerPeer = !!p.is_player;
+        existing.homeNode = p.home_node || existing.homeNode || '';
+        existing.workNode = p.work_node || existing.workNode || '';
+        existing.nextNode = p.next_node || '';
+        existing.nodeId = sc.node_id || existing.nodeId || '';
         existing.leaving = false;
+        existing.missingSince = 0;
         existing.anchorX = anchor[0];
         existing.anchorY = anchor[1];
         return;
       }
 
-      // Newly appearing NPC: arrive smoothly from the outer street edge / nearest exit and fade in!
-      var spawnPos, goalPos;
-      if (firstPopulate) {
-        spawnPos = pickNpcWalkableSpot(anchor[0], anchor[1], 1.1, 3.6, idSeed);
-        goalPos = pickNpcWalkableSpot(anchor[0], anchor[1], 1.2, 4.2, idSeed + 71);
+      // Seamless handoff from townCrowdMap if already walking nearby on the street (ZERO teleport!)
+      var fromCrowd = liveState.townCrowdMap.get(pid);
+      var spawnPos = null;
+      var initPath = [];
+      if (fromCrowd && Math.hypot(fromCrowd.x - anchor[0], fromCrowd.y - anchor[1]) <= 36) {
+        spawnPos = [fromCrowd.x, fromCrowd.y];
+        initPath = Array.isArray(fromCrowd.path) ? fromCrowd.path.slice() : [];
+        liveState.townCrowdMap.delete(pid);
       } else {
-        // Enter from an approaching street exit or ~4.2..6.8 tiles away so the NPC walks into view while fading in!
-        var entryBase = null;
-        if (liveState.sceneExits.length > 0) {
-          var exPick = liveState.sceneExits[idSeed % liveState.sceneExits.length];
-          var edx = exPick.tx - liveState.x, edy = exPick.ty - liveState.y;
-          var ed = Math.hypot(edx, edy);
-          if (ed > 0.5) {
-            var entryDist = Math.min(ed, 4.8 + (idSeed % 3) * 0.8);
-            entryBase = [liveState.x + (edx / ed) * entryDist, liveState.y + (edy / ed) * entryDist];
-          }
-        }
-        spawnPos = entryBase
-          ? findNearestWalkable(entryBase[0], entryBase[1])
-          : pickNpcWalkableSpot(liveState.x, liveState.y, 4.0, 6.5, idSeed);
-        goalPos = pickNpcWalkableSpot(anchor[0], anchor[1], 1.0, 3.4, idSeed + 113);
+        spawnPos = pickSpacedStreetPoint(sc.node_id || '', anchor, p.home_node || '', p.work_node || '', idSeed, !firstPopulate);
       }
-      var initAng = Math.atan2(goalPos[1] - spawnPos[1], goalPos[0] - spawnPos[0]);
+      var goalPt = pickNextStreetTarget(spawnPos[0], spawnPos[1], sc.node_id || '', anchor, p.home_node || '', p.work_node || '', p.next_node || '', idSeed, nowNpc);
+      if (initPath.length === 0 && goalPt) {
+        initPath = findStreetPath(spawnPos[0], spawnPos[1], goalPt[0], goalPt[1], idSeed, 220);
+      }
+      var initAng = initPath.length > 0 ? Math.atan2(initPath[0][1] - spawnPos[1], initPath[0][0] - spawnPos[0]) : 0;
       liveState.npcMap.set(pid, {
         id: pid,
+        nodeId: sc.node_id || '',
+        homeNode: p.home_node || '',
+        workNode: p.work_node || '',
+        nextNode: p.next_node || '',
         name: pname,
         glyph: glyph,
         x: spawnPos[0],
         y: spawnPos[1],
-        goalX: goalPos[0],
-        goalY: goalPos[1],
+        path: initPath,
         anchorX: anchor[0],
         anchorY: anchor[1],
         angle: initAng,
-        walkPhase: (idSeed % 10) * 0.6,
-        speed: 0.92 + (idSeed % 5) * 0.11, // natural 0.92..1.36 m/s walking pace
-        pauseUntil: firstPopulate ? (nowNpc + 900 + (idSeed % 5) * 700) : nowNpc,
-        presenceAlpha: 0.0,
-        alpha: 0.0,
+        walkPhase: 0,
+        isMoving: false,
+        speed: 0.96 + (idSeed % 5) * 0.10,
+        pauseUntil: firstPopulate ? (nowNpc + 1600 + (idSeed % 6) * 900) : (nowNpc + 200),
+        presenceAlpha: fromCrowd ? 1.0 : 0.0,
+        alpha: fromCrowd ? 1.0 : 0.0,
         leaving: false,
+        missingSince: 0,
         seed: idSeed,
         isPlayerPeer: !!p.is_player,
       });
     });
 
-    // Departed NPCs: NEVER pop out instantly — walk smoothly toward an exit while fading out!
+    // Departed NPCs: grace period before walking smoothly away along real road (NEVER instant pop or snap-back!)
     liveState.npcMap.forEach(function (npc) {
-      if (!incomingIds.has(npc.id) && !npc.leaving) {
-        npc.leaving = true;
-        npc.pauseUntil = 0;
-        var exitGoal = null;
-        if (liveState.sceneExits.length > 0) {
-          var bestEx = liveState.sceneExits[npc.seed % liveState.sceneExits.length];
-          var dxE = bestEx.tx - npc.x, dyE = bestEx.ty - npc.y;
-          var dE = Math.hypot(dxE, dyE);
-          if (dE > 0.4) {
-            exitGoal = [npc.x + (dxE / dE) * 6.0, npc.y + (dyE / dE) * 6.0];
+      if (!incomingIds.has(npc.id)) {
+        if (!npc.missingSince) npc.missingSince = nowNpc;
+        if (!npc.leaving && (nowNpc - npc.missingSince) > 4500) {
+          npc.leaving = true;
+          npc.pauseUntil = 0;
+          var exitPt = null;
+          if (liveState.sceneExits.length > 0) {
+            var bestEx = liveState.sceneExits[npc.seed % liveState.sceneExits.length];
+            exitPt = [bestEx.tx, bestEx.ty];
+          }
+          if (exitPt) {
+            npc.path = findStreetPath(npc.x, npc.y, exitPt[0], exitPt[1], npc.seed, 180);
           }
         }
-        if (!exitGoal) {
-          var awayAng = Math.atan2(npc.y - liveState.y, npc.x - liveState.x);
-          exitGoal = [npc.x + Math.cos(awayAng) * 6.0, npc.y + Math.sin(awayAng) * 6.0];
-        }
-        npc.goalX = exitGoal[0];
-        npc.goalY = exitGoal[1];
       }
     });
     liveState.scenePeople = Array.from(liveState.npcMap.values());
@@ -5964,14 +5944,344 @@
     ctx.restore();
   }
 
+  // === REAL ROAD-NETWORK BFS & DOOR-TO-DOOR PEDESTRIAN ENGINE ===
+  // Replaces single-point street-blob wandering + straight-line wall banging + poll snap-back!
+  var _streetRoadCache = new Map();
+
+  function isUnderTreeCanopy(wx, wy) {
+    var nearTrees = queryTreesInRect(wx - 1.6, wy - 1.6, wx + 1.6, wy + 1.6);
+    for (var ti = 0; ti < nearTrees.length; ti++) {
+      var tr = nearTrees[ti];
+      var cRad = Math.max(0.65, ((tr.size_m || 4.5) / TILE_M) * 0.42);
+      if (Math.hypot(wx - tr.tx, wy - tr.ty) < cRad) return true;
+    }
+    return false;
+  }
+
+  function isStreetRoadTile(tx, ty) {
+    var t = sampleTileFull(tx, ty);
+    if (!t || t.bld !== BLD_NONE) return false;
+    var isRoadOrPier = !!(t.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER));
+    if (!isRoadOrPier) return false;
+    if (!canStandAt(tx + 0.5, ty + 0.5)) return false;
+    if (isUnderTreeCanopy(tx + 0.5, ty + 0.5)) return false;
+    return true;
+  }
+
+  function findNearestRoadTile(wx, wy, maxR) {
+    var bx = Math.floor(wx), by = Math.floor(wy);
+    if (isStreetRoadTile(bx, by)) return [bx, by];
+    var lim = maxR || 7;
+    var best = null, bestD = Infinity;
+    for (var r = 1; r <= lim; r++) {
+      for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          if (isStreetRoadTile(bx + dx, by + dy)) {
+            var d = Math.hypot((bx + dx + 0.5) - wx, (by + dy + 0.5) - wy);
+            if (d < bestD) { bestD = d; best = [bx + dx, by + dy]; }
+          }
+        }
+      }
+      if (best) return best;
+    }
+    var fw = findNearestWalkable(wx, wy);
+    return [Math.floor(fw[0]), Math.floor(fw[1])];
+  }
+
+  function resolveRealDoorPoint(nodeId) {
+    if (!nodeId || typeof nodeId !== 'string') return null;
+    if (Array.isArray(liveState.sceneDoors) && liveState.sceneDoors.length > 0) {
+      for (var i = 0; i < liveState.sceneDoors.length; i++) {
+        var d = liveState.sceneDoors[i];
+        if (d.nodeId === nodeId) {
+          var dv = DOOR_VEC[d.side] || [0, 1];
+          var px = d.tx + 0.5 + dv[0];
+          var py = d.ty + 0.5 + dv[1];
+          if (canStandAt(px, py)) return [px, py];
+        }
+      }
+    }
+    var m = /^oi:([^:]+):(.+)$/.exec(nodeId);
+    if (m && shared.townBySlug && shared.townBySlug.has(m[1])) {
+      var tw = shared.townBySlug.get(m[1]);
+      var bp = shared.townBlueprints.get(m[1]);
+      if (!bp && tw) { bp = buildTownBlueprint(tw); shared.townBlueprints.set(m[1], bp); }
+      if (bp) {
+        var hit = null;
+        if (bp.permanentDoors && bp.permanentDoors.size > 0) {
+          bp.permanentDoors.forEach(function (pd) { if (!hit && pd.nodeId === nodeId) hit = pd; });
+        }
+        if (!hit && bp.shopDoorsByKey && bp.shopDoorsByKey.has(m[2])) {
+          hit = bp.shopDoorsByKey.get(m[2]);
+        }
+        if (hit) {
+          var dv2 = DOOR_VEC[hit.side] || [0, 1];
+          var px2 = hit.tx + 0.5 + dv2[0];
+          var py2 = hit.ty + 0.5 + dv2[1];
+          if (canStandAt(px2, py2)) return [px2, py2];
+        }
+      }
+    }
+    return null;
+  }
+
+  function getStreetRoadTilesForNode(nodeId, fallbackAnchor) {
+    var key = (nodeId || '') + '|' + Math.round(fallbackAnchor[0]) + ',' + Math.round(fallbackAnchor[1]);
+    var cached = _streetRoadCache.get(key);
+    if (cached && cached.length > 0) return cached;
+    var out = [];
+    var seen = new Set();
+    var addTile = function (tx, ty) {
+      var k = tx + ',' + ty;
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push([tx, ty]);
+    };
+    // 1. Real house & shop doorfronts belonging to this street
+    if (nodeId && Array.isArray(liveState.sceneDoors)) {
+      for (var i = 0; i < liveState.sceneDoors.length; i++) {
+        var d = liveState.sceneDoors[i];
+        if (d.streetId === nodeId) {
+          var dv = DOOR_VEC[d.side] || [0, 1];
+          var fx = d.tx + dv[0], fy = d.ty + dv[1];
+          if (isStreetRoadTile(fx, fy)) addTile(fx, fy);
+        }
+      }
+    }
+    // 2. BFS along connected street/bridge/pier road tiles up to radius 9 tiles so crowd spreads along the ENTIRE street!
+    var seedTile = findNearestRoadTile(fallbackAnchor[0], fallbackAnchor[1], 7);
+    var q = [[seedTile[0], seedTile[1], 0]];
+    var vis = new Set([seedTile[0] + ',' + seedTile[1]]);
+    if (isStreetRoadTile(seedTile[0], seedTile[1])) addTile(seedTile[0], seedTile[1]);
+    var qi = 0;
+    while (qi < q.length && out.length < 56) {
+      var cur = q[qi++];
+      if (cur[2] >= 9) continue;
+      for (var dir = 0; dir < 4; dir++) {
+        var nx = cur[0] + DOOR_VEC[dir][0];
+        var ny = cur[1] + DOOR_VEC[dir][1];
+        var nk = nx + ',' + ny;
+        if (vis.has(nk)) continue;
+        vis.add(nk);
+        if (!isStreetRoadTile(nx, ny)) continue;
+        addTile(nx, ny);
+        q.push([nx, ny, cur[2] + 1]);
+      }
+    }
+    if (out.length === 0) out.push(seedTile);
+    if (_streetRoadCache.size > 256) _streetRoadCache.clear();
+    _streetRoadCache.set(key, out);
+    return out;
+  }
+
+  function lanePointForTile(tx, ty, seed) {
+    var t = sampleTileFull(tx, ty);
+    var offX = ((seed % 5) - 2) * 0.11;
+    var offY = (((seed >> 3) % 5) - 2) * 0.11;
+    if (t && (t.ov & OV_PIER)) {
+      offX *= 0.45;
+      offY *= 0.45;
+    }
+    var wx = tx + 0.5 + offX;
+    var wy = ty + 0.5 + offY;
+    return canStandAt(wx, wy) ? [wx, wy] : [tx + 0.5, ty + 0.5];
+  }
+
+  function isSpotCrowdedByOthers(wx, wy, ignoreId, minSpacing) {
+    var thr = minSpacing || 0.46;
+    var hit = false;
+    if (liveState.townCrowdMap && liveState.townCrowdMap.size > 0) {
+      liveState.townCrowdMap.forEach(function (tc, k) {
+        if (hit || k === ignoreId) return;
+        if (Math.hypot(tc.x - wx, tc.y - wy) < thr) hit = true;
+      });
+      if (hit) return true;
+    }
+    if (liveState.npcMap && liveState.npcMap.size > 0) {
+      liveState.npcMap.forEach(function (sp, k) {
+        if (hit || k === ignoreId) return;
+        if (Math.hypot(sp.x - wx, sp.y - wy) < thr) hit = true;
+      });
+      if (hit) return true;
+    }
+    return false;
+  }
+
+  function pickSpacedStreetPoint(nodeId, fallbackAnchor, homeNode, workNode, seed, preferOuterEdge) {
+    // Prefer real work/home doorfront if right along this street
+    var doorCand = resolveRealDoorPoint(workNode) || resolveRealDoorPoint(homeNode);
+    if (doorCand && Math.hypot(doorCand[0] - fallbackAnchor[0], doorCand[1] - fallbackAnchor[1]) <= 12) {
+      if (!isSpotCrowdedByOthers(doorCand[0], doorCand[1], '', 0.45)) return doorCand;
+    }
+    var roadTiles = getStreetRoadTilesForNode(nodeId, fallbackAnchor);
+    var n = roadTiles.length;
+    var best = null;
+    for (var tries = 0; tries < Math.min(18, n); tries++) {
+      var idx = (seed + tries * 7) % n;
+      var rt = roadTiles[idx];
+      if (preferOuterEdge && tries < 6 && Math.hypot(rt[0] + 0.5 - fallbackAnchor[0], rt[1] + 0.5 - fallbackAnchor[1]) < 3.0) {
+        continue;
+      }
+      var pt = lanePointForTile(rt[0], rt[1], seed + tries);
+      if (!best) best = pt;
+      if (!isSpotCrowdedByOthers(pt[0], pt[1], '', 0.48)) return pt;
+    }
+    return best || lanePointForTile(roadTiles[0][0], roadTiles[0][1], seed);
+  }
+
+  function findStreetPath(sx, sy, gx, gy, seed, maxExpansions) {
+    var st = findNearestRoadTile(sx, sy, 6);
+    var gt = findNearestRoadTile(gx, gy, 6);
+    var endPt = lanePointForTile(gt[0], gt[1], seed);
+    if (st[0] === gt[0] && st[1] === gt[1]) {
+      return Math.hypot(endPt[0] - sx, endPt[1] - sy) > 0.15 ? [endPt] : [];
+    }
+    var manhattan = Math.abs(gt[0] - st[0]) + Math.abs(gt[1] - st[1]);
+    if (manhattan > 44) return [];
+    var cap = maxExpansions || 260;
+    var startKey = st[0] + ',' + st[1];
+    var goalKey = gt[0] + ',' + gt[1];
+    var qx = [st[0]], qy = [st[1]];
+    var parent = new Map();
+    parent.set(startKey, null);
+    var found = false;
+    var qi = 0;
+    while (qi < qx.length && qi < cap) {
+      var cx0 = qx[qi], cy0 = qy[qi];
+      qi++;
+      var ck = cx0 + ',' + cy0;
+      if (ck === goalKey) { found = true; break; }
+      for (var d = 0; d < 4; d++) {
+        var nx = cx0 + DOOR_VEC[d][0];
+        var ny = cy0 + DOOR_VEC[d][1];
+        var nk = nx + ',' + ny;
+        if (parent.has(nk)) continue;
+        if (nk !== goalKey && !isStreetRoadTile(nx, ny)) continue;
+        parent.set(nk, ck);
+        qx.push(nx);
+        qy.push(ny);
+      }
+    }
+    if (!found) return [];
+    var rev = [];
+    var curK = goalKey;
+    while (curK && curK !== startKey) {
+      var sp = curK.split(',');
+      rev.push([Number(sp[0]), Number(sp[1])]);
+      curK = parent.get(curK);
+    }
+    rev.reverse();
+    // Collapse collinear straight tiles into clean corner waypoints + final tile
+    var pts = [];
+    var prevX = st[0], prevY = st[1];
+    for (var i = 0; i < rev.length; i++) {
+      var tx = rev[i][0], ty = rev[i][1];
+      var isLast = (i === rev.length - 1);
+      if (!isLast) {
+        var nx2 = rev[i + 1][0], ny2 = rev[i + 1][1];
+        if ((tx - prevX) === (nx2 - tx) && (ty - prevY) === (ny2 - ty)) {
+          prevX = tx; prevY = ty;
+          continue;
+        }
+      }
+      pts.push(lanePointForTile(tx, ty, seed));
+      prevX = tx; prevY = ty;
+    }
+    return pts;
+  }
+
+  function pickNextStreetTarget(curX, curY, nodeId, anchor, homeNode, workNode, nextNode, seed, nowMs) {
+    // 1. Real backend next_node route step (if within walking distance in same town)
+    if (nextNode) {
+      var nDoor = resolveRealDoorPoint(nextNode) || resolveNodeAnchor(nextNode, null, true);
+      if (nDoor) {
+        var nd = Math.hypot(nDoor[0] - curX, nDoor[1] - curY);
+        if (nd > 0.8 && nd <= 32) return nDoor;
+      }
+    }
+    // 2. Alternate purposefully between real work doorfront, real home doorfront (if nearby in same town), and tiles along the full street
+    var phase = Math.floor(hash2(seed + 19, Math.floor(nowMs * 0.00015), 733) * 10);
+    if (phase < 3 && workNode) {
+      var wd = resolveRealDoorPoint(workNode);
+      if (wd && Math.hypot(wd[0] - curX, wd[1] - curY) > 1.2 && Math.hypot(wd[0] - curX, wd[1] - curY) <= 24) return wd;
+    } else if (phase < 5 && homeNode) {
+      var hd = resolveRealDoorPoint(homeNode);
+      if (hd && Math.hypot(hd[0] - curX, hd[1] - curY) > 1.2 && Math.hypot(hd[0] - curX, hd[1] - curY) <= 24) return hd;
+    }
+    // 3. Stroll smoothly to another road tile along the SAME street (spread along the entire street length, never a tight blob!)
+    var roadTiles = getStreetRoadTilesForNode(nodeId, anchor);
+    var len = roadTiles.length;
+    for (var tries = 0; tries < 8; tries++) {
+      var pickIdx = Math.floor(hash2(seed + tries * 17, Math.floor(nowMs * 0.0003) + tries * 31, 743) * len) % len;
+      var rt = roadTiles[pickIdx];
+      var pt = lanePointForTile(rt[0], rt[1], seed);
+      var dist = Math.hypot(pt[0] - curX, pt[1] - curY);
+      if (dist >= 1.8 && dist <= 14 && !isSpotCrowdedByOthers(pt[0], pt[1], '', 0.50)) return pt;
+    }
+    return null;
+  }
+
+  function advanceActorAlongPath(actor, dt, now, isLeaving) {
+    if (!actor.path || actor.path.length === 0) {
+      actor.isMoving = false;
+      actor.walkPhase = 0;
+      return false;
+    }
+    var wp = actor.path[0];
+    var dx = wp[0] - actor.x, dy = wp[1] - actor.y;
+    var dist = Math.hypot(dx, dy);
+    if (dist <= 0.14) {
+      actor.path.shift();
+      if (actor.path.length === 0) {
+        actor.isMoving = false;
+        actor.walkPhase = 0;
+        return true; // arrived cleanly!
+      }
+      return false;
+    }
+    var spd = ((isLeaving ? actor.speed * 1.15 : actor.speed) / TILE_M);
+    var step = Math.min(dist, spd * dt);
+    var ux = dx / dist, uy = dy / dist;
+    var nx = actor.x + ux * step, ny = actor.y + uy * step;
+    if (canStandAt(nx, ny)) {
+      actor.x = nx;
+      actor.y = ny;
+      actor.angle = Math.atan2(uy, ux);
+      actor.isMoving = true;
+      actor.walkPhase = (actor.walkPhase || 0) + dt * 5.2;
+      return false;
+    }
+    // Single-axis clean slide ONLY if it strictly reduces distance to waypoint (ZERO wall-corner oscillation!)
+    var moved = false;
+    if (Math.abs(dx) > 0.02 && canStandAt(nx, actor.y)) {
+      actor.x = nx; moved = true;
+    } else if (Math.abs(dy) > 0.02 && canStandAt(actor.x, ny)) {
+      actor.y = ny; moved = true;
+    }
+    if (moved) {
+      actor.angle = Math.atan2(uy, ux);
+      actor.isMoving = true;
+      actor.walkPhase = (actor.walkPhase || 0) + dt * 5.2;
+      return false;
+    }
+    // Blocked unexpectedly: stop cleanly instead of jittering in place!
+    actor.path = [];
+    actor.isMoving = false;
+    actor.walkPhase = 0;
+    actor.pauseUntil = now + 2600 + ((actor.seed * 41) % 2400);
+    return false;
+  }
+
   function setTownOutdoorNpcs(rawList) {
     if (!shared.ready || !Array.isArray(rawList)) return;
     var nowT = performance.now();
     var seen = new Set();
     for (var i = 0; i < rawList.length; i++) {
       var p = rawList[i];
-      if (!p || !p.id || !p.node_id) continue;
-      var pid = String(p.id);
+      if (!p || !p.node_id) continue;
+      var pid = String(p.actor_id || p.id || '');
+      if (!pid) continue;
       if (liveState.npcMap.has(pid)) continue;
       var anc = (Number.isFinite(p.tx) && Number.isFinite(p.ty))
         ? [p.tx, p.ty]
@@ -5991,48 +6301,66 @@
         ex.name = pname;
         ex.glyph = glyph;
         ex.color = col;
+        ex.homeNode = p.home_node || ex.homeNode || '';
+        ex.workNode = p.work_node || ex.workNode || '';
+        ex.nextNode = p.next_node || '';
+        ex.missingSince = 0;
         if (ex.nodeId !== p.node_id) {
           ex.nodeId = p.node_id;
           ex.anchorX = anc[0];
           ex.anchorY = anc[1];
-          // Walk smoothly toward new street/plaza/dock if within town, else re-anchor cleanly
-          if (Math.hypot(ex.x - anc[0], ex.y - anc[1]) > 22) {
-            var sp0 = findNearestWalkable(anc[0] + (hash2(idSeed, 11, 613) - 0.5) * 3.0, anc[1] + (hash2(17, idSeed, 617) - 0.5) * 3.0);
-            ex.x = sp0[0]; ex.y = sp0[1];
+          // Same-town movement: ALWAYS walk cleanly via road BFS from current (ex.x, ex.y) — ZERO mid-walk snap-back!
+          var distToNew = Math.hypot(ex.x - anc[0], ex.y - anc[1]);
+          if (distToNew > 65) {
+            var spFar = pickSpacedStreetPoint(p.node_id, anc, ex.homeNode, ex.workNode, idSeed, false);
+            ex.x = spFar[0]; ex.y = spFar[1];
+            ex.path = [];
+            ex.isMoving = false;
+            ex.walkPhase = 0;
+          } else {
+            var newGoal = pickSpacedStreetPoint(p.node_id, anc, ex.homeNode, ex.workNode, idSeed, false);
+            ex.path = findStreetPath(ex.x, ex.y, newGoal[0], newGoal[1], idSeed, 260);
+            ex.pauseUntil = nowT;
           }
-          var gp0 = findNearestWalkable(anc[0] + (hash2(idSeed, 23, 619) - 0.5) * 3.6, anc[1] + (hash2(29, idSeed, 631) - 0.5) * 3.6);
-          ex.goalX = gp0[0]; ex.goalY = gp0[1];
-          ex.pauseUntil = nowT;
         }
         continue;
       }
-      var ang0 = hash2(idSeed, Math.floor(anc[0]), 641) * Math.PI * 2;
-      var rad0 = 0.6 + hash2(Math.floor(anc[1]), idSeed, 643) * 3.0;
-      var sp = findNearestWalkable(anc[0] + Math.cos(ang0) * rad0, anc[1] + Math.sin(ang0) * rad0);
-      var ang1 = hash2(idSeed + 7, Math.floor(anc[0]), 647) * Math.PI * 2;
-      var rad1 = 0.8 + hash2(Math.floor(anc[1]), idSeed + 13, 653) * 3.6;
-      var gp = findNearestWalkable(anc[0] + Math.cos(ang1) * rad1, anc[1] + Math.sin(ang1) * rad1);
+
+      var sp = pickSpacedStreetPoint(p.node_id, anc, p.home_node || '', p.work_node || '', idSeed, false);
+      var initTarget = pickNextStreetTarget(sp[0], sp[1], p.node_id, anc, p.home_node || '', p.work_node || '', p.next_node || '', idSeed, nowT);
+      var initPath = initTarget ? findStreetPath(sp[0], sp[1], initTarget[0], initTarget[1], idSeed, 200) : [];
       liveState.townCrowdMap.set(pid, {
         id: pid,
         nodeId: p.node_id,
+        homeNode: p.home_node || '',
+        workNode: p.work_node || '',
+        nextNode: p.next_node || '',
         name: pname,
         glyph: glyph,
         color: col,
         x: sp[0],
         y: sp[1],
-        goalX: gp[0],
-        goalY: gp[1],
+        path: initPath,
         anchorX: anc[0],
         anchorY: anc[1],
-        angle: Math.atan2(gp[1] - sp[1], gp[0] - sp[0]),
-        walkPhase: (idSeed % 12) * 0.55,
-        speed: 0.85 + (idSeed % 5) * 0.12,
-        pauseUntil: nowT + (idSeed % 6) * 550,
+        angle: initPath.length > 0 ? Math.atan2(initPath[0][1] - sp[1], initPath[0][0] - sp[0]) : 0,
+        walkPhase: 0,
+        isMoving: false,
+        alpha: 1.0,
+        missingSince: 0,
+        speed: 0.88 + (idSeed % 5) * 0.10,
+        pauseUntil: nowT + 1400 + ((idSeed * 53) % 3600),
         seed: idSeed,
       });
     }
+    // Grace period (18s) before removing an NPC absent from a poll snapshot — eliminates poll-jitter pop/snap-back!
     var stale = [];
-    liveState.townCrowdMap.forEach(function (_v, k) { if (!seen.has(k)) stale.push(k); });
+    liveState.townCrowdMap.forEach(function (v, k) {
+      if (!seen.has(k)) {
+        if (!v.missingSince) v.missingSince = nowT;
+        if (nowT - v.missingSince > 18000) stale.push(k);
+      }
+    });
     for (var si = 0; si < stale.length; si++) liveState.townCrowdMap.delete(stale[si]);
     liveState.townCrowd = Array.from(liveState.townCrowdMap.values());
     return liveState.townCrowd.length;
@@ -6046,53 +6374,41 @@
     if (liveState.townCrowd && liveState.townCrowd.length > 0) {
       for (var ci = 0; ci < liveState.townCrowd.length; ci++) {
         var tc = liveState.townCrowd[ci];
-        if (now < (tc.pauseUntil || 0)) continue;
-        var tdx = tc.goalX - tc.x, tdy = tc.goalY - tc.y;
-        var tdist = Math.hypot(tdx, tdy);
-        if (tdist <= 0.18) {
-          tc.pauseUntil = now + 1500 + ((tc.seed * 67 + Math.floor(now * 0.01)) % 2800);
-          var crossPick = hash2(tc.seed + 31, Math.floor(now * 0.0008), 683);
-          var ns = null;
-          // 45% purposeful cross-street errands between active town plazas, docks, markets & suburbs!
-          if (crossPick < 0.45 && liveState.townCrowd.length > 4) {
-            var peerIdx = Math.floor(hash2(tc.seed + 53, Math.floor(now * 0.0012), 691) * liveState.townCrowd.length);
-            var peer = liveState.townCrowd[peerIdx];
-            if (peer && peer !== tc && Math.hypot(peer.anchorX - tc.anchorX, peer.anchorY - tc.anchorY) <= 28) {
-              var jA = hash2(tc.seed, Math.floor(now * 0.001), 701) * Math.PI * 2;
-              ns = findNearestWalkable(peer.anchorX + Math.cos(jA) * 1.8, peer.anchorY + Math.sin(jA) * 1.8);
-            }
+        if (tc.missingSince) {
+          var fadeT = Math.max(0, 1 - (now - tc.missingSince) / 3500);
+          tc.alpha = fadeT;
+        } else if (tc.alpha < 1.0) {
+          tc.alpha = Math.min(1.0, (tc.alpha || 0) + dt * 1.4);
+        }
+        if (now < (tc.pauseUntil || 0)) {
+          tc.isMoving = false;
+          tc.walkPhase = 0;
+          continue;
+        }
+        if (!tc.path || tc.path.length === 0) {
+          var nextPt = pickNextStreetTarget(tc.x, tc.y, tc.nodeId, [tc.anchorX, tc.anchorY], tc.homeNode, tc.workNode, tc.nextNode, tc.seed, now);
+          if (nextPt) {
+            tc.path = findStreetPath(tc.x, tc.y, nextPt[0], nextPt[1], tc.seed, 220);
           }
-          if (!ns) {
-            var nA = hash2(Math.floor(tc.x * 10) + tc.seed, Math.floor(tc.y * 10) + Math.floor(now * 0.001), 659) * Math.PI * 2;
-            var nR = 1.1 + hash2(tc.seed, Math.floor(now * 0.0005), 661) * 4.2;
-            ns = findNearestWalkable(tc.anchorX + Math.cos(nA) * nR, tc.anchorY + Math.sin(nA) * nR);
+          if (!tc.path || tc.path.length === 0) {
+            tc.pauseUntil = now + 3200 + ((tc.seed * 67) % 3400);
+            tc.isMoving = false;
+            tc.walkPhase = 0;
+            continue;
           }
-          tc.goalX = ns[0]; tc.goalY = ns[1];
-        } else {
-          var tspd = tc.speed / TILE_M;
-          var tstep = Math.min(tdist, tspd * dt);
-          var tux = tdx / tdist, tuy = tdy / tdist;
-          var tnx = tc.x + tux * tstep, tny = tc.y + tuy * tstep;
-          var tmoved = false;
-          if (canStandAt(tnx, tc.y)) { tc.x = tnx; tmoved = true; }
-          if (canStandAt(tc.x, tny)) { tc.y = tny; tmoved = true; }
-          if (tmoved) {
-            tc.angle = Math.atan2(tuy, tux);
-            tc.walkPhase = (tc.walkPhase || 0) + dt * 5.8;
-          } else {
-            tc.pauseUntil = now + 1400;
-            var talt = findNearestWalkable(tc.anchorX + (hash2(tc.seed, now | 0, 673) - 0.5) * 4.2, tc.anchorY + (hash2(now | 0, tc.seed, 677) - 0.5) * 4.2);
-            tc.goalX = talt[0]; tc.goalY = talt[1];
-          }
+        }
+        var arrived = advanceActorAlongPath(tc, dt, now, false);
+        if (arrived) {
+          tc.pauseUntil = now + 2600 + ((tc.seed * 71 + Math.floor(now * 0.01)) % 4200);
         }
       }
     }
     if (!liveState.npcMap || liveState.npcMap.size === 0) return;
     var toDelete = null;
     liveState.npcMap.forEach(function (npc, pid) {
-      // 1. Smooth presence fade-in on arrival (~0.85s) & fade-out on departure (~1.35s)
+      // 1. Smooth presence fade-in on arrival & fade-out on departure
       if (npc.leaving) {
-        npc.presenceAlpha = Math.max(0, npc.presenceAlpha - dt * 0.78);
+        npc.presenceAlpha = Math.max(0, npc.presenceAlpha - dt * 0.72);
         if (npc.presenceAlpha <= 0.01) {
           if (!toDelete) toDelete = [];
           toDelete.push(pid);
@@ -6102,51 +6418,26 @@
         npc.presenceAlpha = Math.min(1, npc.presenceAlpha + dt * 1.25);
       }
 
-      // 2. Smooth physical street strolling (zero teleporting, wall-aware sidestepping!)
+      // 2. Smooth road-BFS street walking (ZERO wall-corner jitter, ZERO teleporting!)
       if (npc.leaving || now >= (npc.pauseUntil || 0)) {
-        var dx = npc.goalX - npc.x, dy = npc.goalY - npc.y;
-        var dist = Math.hypot(dx, dy);
-        if (dist <= 0.16) {
-          if (!npc.leaving) {
-            // Pause briefly like a real pedestrian, then pick another nearby walkable street spot
-            npc.pauseUntil = now + 2400 + ((npc.seed * 73 + Math.floor(now * 0.01)) % 3800);
-            var nAng = hash2(Math.floor(npc.x * 10) + npc.seed, Math.floor(npc.y * 10) + Math.floor(now * 0.001), 509) * Math.PI * 2;
-            var nRad = 1.0 + hash2(npc.seed, Math.floor(now * 0.0005), 521) * 3.0;
-            var nextSpot = findNearestWalkable(npc.anchorX + Math.cos(nAng) * nRad, npc.anchorY + Math.sin(nAng) * nRad);
-            npc.goalX = nextSpot[0];
-            npc.goalY = nextSpot[1];
+        if (!npc.leaving && (!npc.path || npc.path.length === 0)) {
+          var nTarget = pickNextStreetTarget(npc.x, npc.y, npc.nodeId, [npc.anchorX, npc.anchorY], npc.homeNode, npc.workNode, npc.nextNode, npc.seed, now);
+          if (nTarget) {
+            npc.path = findStreetPath(npc.x, npc.y, nTarget[0], nTarget[1], npc.seed, 220);
           }
-        } else {
-          var spd = (npc.leaving ? (npc.speed * 1.18) : npc.speed) / TILE_M;
-          var step = Math.min(dist, spd * dt);
-          var ux = dx / dist, uy = dy / dist;
-          var nx = npc.x + ux * step, ny = npc.y + uy * step;
-          var moved = false;
-          if (canStandAt(nx, npc.y)) { npc.x = nx; moved = true; }
-          if (canStandAt(npc.x, ny)) { npc.y = ny; moved = true; }
-          if (!moved) {
-            var baseA = Math.atan2(uy, ux);
-            var offs = [0.7, -0.7, 1.35, -1.35];
-            for (var oi = 0; oi < offs.length; oi++) {
-              var sx = npc.x + Math.cos(baseA + offs[oi]) * step;
-              var sy = npc.y + Math.sin(baseA + offs[oi]) * step;
-              if (canStandAt(sx, sy)) {
-                npc.x = sx; npc.y = sy;
-                ux = Math.cos(baseA + offs[oi]); uy = Math.sin(baseA + offs[oi]);
-                moved = true;
-                break;
-              }
-            }
-          }
-          if (moved) {
-            npc.angle = Math.atan2(uy, ux);
-            npc.walkPhase = (npc.walkPhase || 0) + dt * 6.2;
-          } else if (!npc.leaving) {
-            npc.pauseUntil = now + 1500;
-            var alt = findNearestWalkable(npc.anchorX + (hash2(npc.seed, now | 0, 541) - 0.5) * 4, npc.anchorY + (hash2(now | 0, npc.seed, 547) - 0.5) * 4);
-            npc.goalX = alt[0]; npc.goalY = alt[1];
+          if (!npc.path || npc.path.length === 0) {
+            npc.pauseUntil = now + 2800 + ((npc.seed * 73) % 3600);
+            npc.isMoving = false;
+            npc.walkPhase = 0;
           }
         }
+        var arr2 = advanceActorAlongPath(npc, dt, now, npc.leaving);
+        if (arr2 && !npc.leaving) {
+          npc.pauseUntil = now + 2800 + ((npc.seed * 73 + Math.floor(now * 0.01)) % 4200);
+        }
+      } else {
+        npc.isMoving = false;
+        npc.walkPhase = 0;
       }
 
       // 3. Proximity sight-radius fade-in / fade-out around the player!
@@ -6154,7 +6445,7 @@
       var distAlpha = 1.0;
       if (pDist > NPC_SIGHT_INNER_TILES) {
         var t = Math.min(1, Math.max(0, (pDist - NPC_SIGHT_INNER_TILES) / (NPC_SIGHT_OUTER_TILES - NPC_SIGHT_INNER_TILES)));
-        distAlpha = 1 - (t * t * (3 - 2 * t)); // smoothstep fade
+        distAlpha = 1 - (t * t * (3 - 2 * t));
       }
       var targetAlpha = npc.presenceAlpha * distAlpha;
       npc.alpha += (targetAlpha - npc.alpha) * Math.min(1, dt * 8.5);
@@ -6760,7 +7051,7 @@
       if (effAlpha < 0.995) ctx.globalAlpha *= effAlpha;
       if (s >= MICRO_THRESHOLD_PX) {
         var r = Math.max(5.5, rPx);
-        var bob = Math.sin(walkPhase || 0) * Math.min(1.8, r * 0.10);
+        var bob = (walkPhase && walkPhase > 0.001) ? Math.sin(walkPhase) * Math.min(1.4, r * 0.08) : 0;
         ctx.fillStyle = 'rgba(18, 14, 10, 0.38)';
         ctx.beginPath();
         ctx.ellipse(sx + r * 0.16, sy + r * 0.24, r * 1.06, r * 0.88, 0, 0, Math.PI * 2);
@@ -7223,7 +7514,7 @@
             var tcp = w2s(tc.x, tc.y);
             if (tcp[0] < -20 || tcp[0] > viewW + 20 || tcp[1] < -20 || tcp[1] > viewH + 20) continue;
             if (s >= 14) {
-              drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.walkPhase || 0, 0.94, tc.color);
+              drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.isMoving ? (tc.walkPhase || 0) : 0, (tc.alpha === undefined ? 0.94 : tc.alpha * 0.94), tc.color);
             } else {
               var mRad = Math.max(2.0, s * 0.22);
               ctx.save();
@@ -8626,7 +8917,7 @@
           var tcp2 = w2s(tc2.x, tc2.y);
           if (tcp2[0] < -20 || tcp2[0] > viewW + 20 || tcp2[1] < -20 || tcp2[1] > viewH + 20) continue;
           if (s >= 14) {
-            drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.walkPhase || 0, 0.96, tc2.color);
+            drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.isMoving ? (tc2.walkPhase || 0) : 0, (tc2.alpha === undefined ? 0.96 : tc2.alpha * 0.96), tc2.color);
           } else {
             var mRad2 = Math.max(2.0, s * 0.22);
             ctx.save();
