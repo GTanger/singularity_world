@@ -55,15 +55,19 @@ pub fn is_coastal_fish_node(doc: &WorldStaticDoc, node: &SpatialNodeDef) -> bool
         .is_some_and(|c| c.is_coast && matches!(node.kind.as_str(), "wild" | "road"))
 }
 
-/// 判斷某節點是否為醃魚／曬魚加工點（鹹魚巷、鹽灶巷、鹽田巷、漁市巷）。
+/// 判斷某節點是否為戶外醃魚／曬魚加工點（鹹魚巷、鹽灶巷、鹽田巷、漁市巷；嚴格排除室內民宅與商鋪）。
 pub fn is_fish_curing_node(node: &SpatialNodeDef) -> bool {
+    if node.indoor || node.dungeon {
+        return false;
+    }
     node.id.ends_with(":salted_fish_ln")
         || node.id.ends_with(":salt_kiln_ln")
         || node.id.ends_with(":salt_pan_ln")
         || node.id.ends_with(":outer_fishmarket_ln")
-        || node.name.contains("鹹魚")
-        || node.name.contains("鹽灶")
-        || node.name.contains("漁市")
+        || node.name.contains("鹹魚巷")
+        || node.name.contains("鹽灶巷")
+        || node.name.contains("鹽田巷")
+        || node.name.contains("漁市巷")
 }
 
 /// 戶外工位席位上限：滿席者自動分流至同鎮其他空席工位，消除單點堆疊。
@@ -306,12 +310,20 @@ pub fn convert_delivered_food_to_shop_rations(
     let Some(buyer) = delta.actors.get_mut(buyer_id) else {
         return 0;
     };
-    let cur = count_box_home_rations_only(buyer, shop_node);
+    let store_key = if buyer.work_node != shop_node
+        && node_settlement_slug(&buyer.work_node) == node_settlement_slug(shop_node)
+        && super::commercial_venues::venue_seat_capacity(shop_node).is_some()
+    {
+        buyer.work_node.clone()
+    } else {
+        shop_node.to_string()
+    };
+    let cur = count_box_home_rations_only(buyer, &store_key);
     if cur >= town_cap {
         return 0;
     }
     let add_n = (town_cap - cur).min(yield_n);
-    let bv = buyer.inn_lockers.entry(shop_node.to_string()).or_default();
+    let bv = buyer.inn_lockers.entry(store_key).or_default();
     add_carry_item(bv, make_home_ration(add_n));
     buyer.mark_mutated();
     add_n
@@ -333,6 +345,7 @@ fn livelihood_index(doc: &WorldStaticDoc) -> &'static TownLivelihoodIndex {
         const WGH_BEAT: &[&str] = &[
             "oi:white_gull_harbor:south_gate",
             "oi:white_gull_harbor:south_wall_ln",
+            "oi:white_gull_harbor:river_tavern_st",
             "oi:white_gull_harbor:tavern_st",
             "oi:white_gull_harbor:plaza",
             "oi:white_gull_harbor:market_avenue",
@@ -868,7 +881,7 @@ pub fn append_real_livelihood_desires(
         && let Some(patrol_nid) = pick_next_patrol_node(doc, a, local_town_slug, abs_bell)
     {
         candidates.push((
-            70 + jitter(19),
+            92 + jitter(19),
             super::desire_sim::DesireDecision {
                 kind: "patrol_beat",
                 target_node: patrol_nid,

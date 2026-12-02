@@ -203,7 +203,7 @@ where
         super::economy_valves::town_tavern_larder_cap(doc, delta, seller_town_cell).max(240);
     let treasury_can_backstop = is_food && delta.municipal_treasury_copper > 4_000 + price;
 
-    // 食材優先直供本鎮酒館廚房（口糧低於安全庫存上限即實庫收購）
+    // 食材優先直供本鎮酒館／飯寮／糧行廚房：依賣家雜湊輪詢本鎮所有商業餐飲與糧行分流交貨，避免全員擠爆單一主酒館門口大街！
     if is_food
         && let Some(kid) = keeper_opt
         && kid != seller_id
@@ -211,10 +211,48 @@ where
         && ka.alive
         && (ka.copper >= price + 6 || treasury_can_backstop)
     {
-        let wkey = tav_opt.unwrap_or(ka.work_node.as_str()).to_string();
-        let cur_rations = super::household_economy::count_box_home_rations_only(ka, &wkey);
-        if cur_rations < town_food_cap && can_enter_node(&wkey) {
-            return Some((kid.to_string(), wkey));
+        let main_wkey = tav_opt.unwrap_or(ka.work_node.as_str());
+        let cur_rations = super::household_economy::count_box_home_rations_only(ka, main_wkey);
+        if cur_rations < town_food_cap {
+            if let Some(town_slug) = node_settlement_slug(main_wkey) {
+                let venues: Vec<&str> = super::commercial_venues::ALL_COMMERCIAL_VENUES
+                    .iter()
+                    .filter(|v| v.town_slug == town_slug && doc.nodes.contains_key(v.node_id))
+                    .map(|v| v.node_id)
+                    .collect();
+                if !venues.is_empty() {
+                    let mut h: usize = 5381;
+                    for b in seller_id.as_bytes() {
+                        h = h.wrapping_mul(33).wrapping_add(usize::from(*b));
+                    }
+                    let start = h % venues.len();
+                    let mut best: Option<(usize, &str)> = None;
+                    for off in 0..venues.len() {
+                        let vnid = venues[(start + off) % venues.len()];
+                        if !can_enter_node(vnid) {
+                            continue;
+                        }
+                        let load = idx_opt
+                            .map(|idx| idx.venue_load_of(vnid))
+                            .unwrap_or_else(|| {
+                                delta.node_occupants.get(vnid).map_or(0, |s| s.len())
+                            });
+                        let cap = super::commercial_venues::venue_seat_capacity(vnid).unwrap_or(24);
+                        if load < cap {
+                            return Some((kid.to_string(), vnid.to_string()));
+                        }
+                        if best.is_none_or(|(bl, _)| load < bl) {
+                            best = Some((load, vnid));
+                        }
+                    }
+                    if let Some((_, least_nid)) = best {
+                        return Some((kid.to_string(), least_nid.to_string()));
+                    }
+                }
+            }
+            if can_enter_node(main_wkey) {
+                return Some((kid.to_string(), main_wkey.to_string()));
+            }
         }
     }
 

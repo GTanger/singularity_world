@@ -1090,6 +1090,15 @@ pub fn build_scene_presence_sockets(
         &mut objects,
         &mut push_audit,
     );
+    super::livelihood_objects::append_street_livelihood_objects(
+        doc,
+        delta,
+        viewer,
+        node,
+        clock,
+        &mut objects,
+        &mut push_audit,
+    );
 
     (objects, body_cues, audit_actions)
 }

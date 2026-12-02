@@ -320,22 +320,26 @@ fn try_enter_goal_if_arrived(
     if dst_nd.dungeon || doc.hidden_entrances.contains_key(&cur_nid) {
         Some(apply_move_step(doc, delta, clock, aid, &enter_nid, 0))
     } else if dst_nd.indoor {
-        // 商業飲食／糧行門檻實體座位閘門：若自主 NPC 走到門口時店內已滿座（找人例外允許 +6 站客），便於門外止步轉往他處，絕不硬擠塞爆！
+        // 商業飲食／糧行門檻實體座位閘門：若自主 NPC 走到門口時店內已滿座（找人允許 +6 站客，後廚交貨／送貨走卸貨通道不佔餐桌），便於門外止步轉往他處，絕不硬擠塞爆！
         if let Some(cap) = super::desire_sim::venue_seat_capacity(&enter_nid) {
-            let (is_auto_guest, is_quick_visit) = delta.actors.get(aid).map_or((false, false), |a| {
-                let auto_guest = !aid.starts_with("pl:")
-                    && a.controller_id.is_none()
-                    && a.role != "酒館掌櫃"
-                    && a.role != "酒館掌櫃學徒";
-                let quick = a
-                    .mind
-                    .stm
-                    .intentions
-                    .back()
-                    .is_some_and(|i| i.kind == "visit_confidant");
-                (auto_guest, quick)
-            });
-            let hard_cap = if is_quick_visit { cap + 6 } else { cap };
+            let (is_auto_guest, is_quick_visit, is_cargo_dropoff) =
+                delta.actors.get(aid).map_or((false, false, false), |a| {
+                    let auto_guest = !aid.starts_with("pl:")
+                        && a.controller_id.is_none()
+                        && a.role != "酒館掌櫃"
+                        && a.role != "酒館掌櫃學徒";
+                    let last_kind = a.mind.stm.intentions.back().map(|i| i.kind.as_str());
+                    let quick = last_kind == Some("visit_confidant");
+                    let dropoff = matches!(last_kind, Some("sell_foraged" | "deliver_dock_cargo"));
+                    (auto_guest, quick, dropoff)
+                });
+            let hard_cap = if is_cargo_dropoff {
+                cap + 16
+            } else if is_quick_visit {
+                cap + 6
+            } else {
+                cap
+            };
             let cur_occ = delta
                 .node_occupants
                 .get(&enter_nid)

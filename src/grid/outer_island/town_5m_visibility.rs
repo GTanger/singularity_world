@@ -321,20 +321,30 @@ fn deterministic_street_spot(
     let anchor = resolve_node_anchor_5m(world, doc, &a.node_id);
     let seed = actor_seed(&a.actor_id);
     let min_sep2 = (MIN_ACTOR_SEP_TILES * 1.25).powi(2);
-    for attempt in 0..32u64 {
+    let max_attempts = if occupied.is_empty() { 8u64 } else { 20u64 };
+    for attempt in 0..max_attempts {
         let ang = (((seed.wrapping_mul(37).wrapping_add(attempt * 53)) % 360) as f64).to_radians();
-        let rad = 0.55 + ((seed.wrapping_add(attempt * 19) % 36) as f64) * 0.14;
+        let rad = if attempt < 6 {
+            0.55 + ((seed.wrapping_add(attempt * 19) % 14) as f64) * 0.14
+        } else {
+            1.6 + ((seed.wrapping_add(attempt * 19) % 24) as f64) * 0.14
+        };
         let cx = anchor[0] + ang.cos() * rad;
         let cy = anchor[1] + ang.sin() * rad;
-        if !can_stand_at_5m(world, cx, cy) || !has_5m_sight_line(world, anchor[0], anchor[1], cx, cy) {
+        if !can_stand_at_5m(world, cx, cy) {
             continue;
         }
-        let overlaps = occupied
-            .iter()
-            .any(|&[ox, oy]| (cx - ox).powi(2) + (cy - oy).powi(2) < min_sep2);
-        if !overlaps {
-            return [cx, cy];
+        if !occupied.is_empty()
+            && occupied
+                .iter()
+                .any(|&[ox, oy]| (cx - ox).powi(2) + (cy - oy).powi(2) < min_sep2)
+        {
+            continue;
         }
+        if !has_5m_sight_line(world, anchor[0], anchor[1], cx, cy) {
+            continue;
+        }
+        return [cx, cy];
     }
     let fallback_ang = ((seed % 360) as f64).to_radians();
     let fallback_rad = 0.30 + (((seed >> 8) % 9) as f64) * 0.08;
@@ -368,17 +378,23 @@ pub fn build_visible_5m_actors(
         .map(|[x, y]| [f64::from(x), f64::from(y)])
         .unwrap_or_else(|| resolve_node_anchor_5m(world, doc, &viewer.node_id));
     let v_slug = settlement_slug_for_node(doc, v_node);
+    let v_prefix = v_slug.as_deref().map(|s| format!("oi:{s}:"));
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     let coarse_vis_r2 = (NPC_SIGHT_OUTER_TILES + 4.5).powi(2);
-    let mut ranked: Vec<(f64, VisibleActor5mPayload)> = Vec::new();
+    let mut pre_cands: Vec<(f64, &UnifiedMindBody, Option<[f64; 2]>)> = Vec::new();
     for other in delta.actors.values() {
         if other.actor_id == viewer.actor_id
             || !other.alive
             || !other.setup_done
             || other.active_transit.is_some()
+        {
+            continue;
+        }
+        if let Some(ref pfx) = v_prefix
+            && !other.node_id.starts_with(pfx)
         {
             continue;
         }
@@ -388,22 +404,26 @@ pub fn build_visible_5m_actors(
         if o_node.indoor || o_node.dungeon {
             continue;
         }
-        if let (Some(vs), Some(os)) = (
-            v_slug.as_deref(),
-            settlement_slug_for_node(doc, o_node).as_deref(),
-        ) && os != vs
-        {
-            continue;
-        }
-        let [ox, oy] = if let Some([x, y]) = other.world_5m_xy {
-            [f64::from(x), f64::from(y)]
+        if let Some([x, y]) = other.world_5m_xy {
+            let ox = f64::from(x);
+            let oy = f64::from(y);
+            let d2 = (ox - vx).powi(2) + (oy - vy).powi(2);
+            if d2 <= NPC_SIGHT_OUTER_TILES * NPC_SIGHT_OUTER_TILES {
+                pre_cands.push((d2, other, Some([ox, oy])));
+            }
         } else {
             let anc = resolve_node_anchor_5m(world, doc, &other.node_id);
-            if (anc[0] - vx).powi(2) + (anc[1] - vy).powi(2) > coarse_vis_r2 {
-                continue;
+            let d2 = (anc[0] - vx).powi(2) + (anc[1] - vy).powi(2);
+            if d2 <= coarse_vis_r2 {
+                pre_cands.push((d2, other, None));
             }
-            deterministic_street_spot(world, doc, other, &[])
-        };
+        }
+    }
+    pre_cands.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.actor_id.cmp(&b.1.actor_id)));
+
+    let mut ranked: Vec<(f64, VisibleActor5mPayload)> = Vec::new();
+    for (_, other, known_xy) in pre_cands {
+        let [ox, oy] = known_xy.unwrap_or_else(|| deterministic_street_spot(world, doc, other, &[]));
         let dist_tiles = (ox - vx).hypot(oy - vy);
         if dist_tiles > NPC_SIGHT_OUTER_TILES {
             continue;
@@ -443,6 +463,9 @@ pub fn build_visible_5m_actors(
                 sight_alpha,
             },
         ));
+        if ranked.len() >= MAX_VISIBLE_5M_ACTORS + 8 {
+            break;
+        }
     }
 
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
@@ -531,9 +554,19 @@ pub fn tick_active_5m_bubble(
         .map(|(i, (aid, _))| (aid.clone(), i))
         .collect();
     let body_outer_r = ACTIVE_BUBBLE_RADIUS_TILES + 5.0;
+    let viewer_prefixes: Vec<Option<String>> = viewers
+        .iter()
+        .map(|(_, s, _)| s.as_deref().map(|slug| format!("oi:{slug}:")))
+        .collect();
 
     for a in delta.actors.values() {
         if !a.alive || !a.setup_done || a.active_transit.is_some() {
+            continue;
+        }
+        let any_town_match = viewer_prefixes
+            .iter()
+            .any(|pfx| pfx.as_deref().is_none_or(|p| a.node_id.starts_with(p)));
+        if !any_town_match {
             continue;
         }
         let Some(nd) = doc.nodes.get(&a.node_id) else {
@@ -542,14 +575,15 @@ pub fn tick_active_5m_bubble(
         if nd.indoor || nd.dungeon {
             continue;
         }
-        let o_slug = settlement_slug_for_node(doc, nd);
         let approx = a
             .world_5m_xy
             .map(|[x, y]| [f64::from(x), f64::from(y)])
             .unwrap_or_else(|| resolve_node_anchor_5m(world, doc, &a.node_id));
         let mut min_d = f64::INFINITY;
-        for (_, v_slug, vxy) in &viewers {
-            if v_slug.is_some() && *v_slug != o_slug {
+        for (vi, (_, _, vxy)) in viewers.iter().enumerate() {
+            if let Some(ref pfx) = viewer_prefixes[vi]
+                && !a.node_id.starts_with(pfx)
+            {
                 continue;
             }
             let d = (approx[0] - vxy[0]).hypot(approx[1] - vxy[1]);
@@ -558,10 +592,13 @@ pub fn tick_active_5m_bubble(
             }
         }
         if min_d <= body_outer_r && !body_idx.contains_key(&a.actor_id) {
+            // 僅對已落盤 5m 座標或處於近距（<= 14 格）之角色計算碰撞座標，遠處未落盤居民直接使用錨點，避免每 200ms 重算數百次街面試探。
             let bpt = if let Some([x, y]) = a.world_5m_xy {
                 [f64::from(x), f64::from(y)]
-            } else {
+            } else if min_d <= 14.0 && local_bodies.len() < 72 {
                 deterministic_street_spot(world, doc, a, &[])
+            } else {
+                approx
             };
             body_idx.insert(a.actor_id.clone(), local_bodies.len());
             local_bodies.push((a.actor_id.clone(), bpt));

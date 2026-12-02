@@ -381,11 +381,14 @@ pub fn step_staggered_minute_routines(
     let due_slots: BTreeSet<u64> = ((start_min + 1)..=abs_game_min)
         .map(|m| m.rem_euclid(120) as u64)
         .collect();
+    let fast_slots: BTreeSet<u64> = ((start_min + 1)..=abs_game_min)
+        .map(|m| m.rem_euclid(12) as u64)
+        .collect();
     let abs_bell = clock.game_days * 12 + i64::from(clock.bell_index);
 
     let mut cell_tavern_cache: BTreeMap<u32, (Option<String>, Option<String>)> = BTreeMap::new();
     for c in doc.cells.values() {
-        if c.kind == "settlement" {
+        if matches!(c.kind.as_str(), "settlement" | "rural_settlement") {
             cell_tavern_cache.insert(
                 c.cell_id,
                 find_town_tavern_and_keeper(doc, delta, c.cell_id),
@@ -393,32 +396,57 @@ pub fn step_staggered_minute_routines(
         }
     }
 
-    let due_ids: Vec<String> = delta
+    let due_ids: Vec<(String, bool)> = delta
         .actors
         .iter()
-        .filter(|(aid, a)| {
-            a.alive
-                && a.setup_done
-                && a.route_plan.is_empty()
-                && a.walk_waypoints.is_empty()
-                && a.active_skirmish.is_none()
-                && a.active_transit.is_none()
-                && a.waiting_transit.is_none()
-                && !doc.nodes.get(&a.node_id).is_some_and(|n| n.dungeon)
-                && !a.known_rumors.contains("pit_rumor")
-                && !a
+        .filter_map(|(aid, a)| {
+            if !a.alive
+                || !a.setup_done
+                || !a.route_plan.is_empty()
+                || !a.walk_waypoints.is_empty()
+                || a.active_skirmish.is_some()
+                || a.active_transit.is_some()
+                || a.waiting_transit.is_some()
+                || doc.nodes.get(&a.node_id).is_some_and(|n| n.dungeon)
+                || a
                     .backpack
                     .iter()
                     .any(|i| i.slug == "sealed_errand_pkg" && i.count > 0)
-                && !delta.contracts.values().any(|c| {
-                    c.status == "in_progress" && (c.creditor_id == **aid || c.debtor_id == **aid)
+                || delta.contracts.values().any(|c| {
+                    c.status == "in_progress" && (c.creditor_id == *aid || c.debtor_id == *aid)
                 })
-                && !is_actor_online_protected(a, clock.real_unix)
-                && (due_slots.contains(&(a.soul_seed % 120))
-                    || (clock.is_night
-                        && doc.nodes.get(&a.node_id).is_some_and(|n| !n.indoor)))
+                || is_actor_online_protected(a, clock.real_unix)
+            {
+                return None;
+            }
+            let is_outdoor = doc.nodes.get(&a.node_id).is_some_and(|n| !n.indoor);
+            let fast_due = fast_slots.contains(&(a.soul_seed % 12));
+            let has_outdoor_cd = is_outdoor
+                && a.venue_cooldown
+                    .as_ref()
+                    .is_some_and(|(_, until)| abs_bell < *until);
+            let last_int = a.mind.stm.intentions.back();
+            let has_live_livelihood_arrived = last_int.is_some_and(|i| {
+                matches!(
+                    i.kind.as_str(),
+                    "sell_foraged"
+                        | "patrol_beat"
+                        | "fish_coast"
+                        | "salt_fish"
+                        | "farm_work"
+                        | "haul_dock_cargo"
+                        | "deliver_dock_cargo"
+                ) && (i.target_node == a.node_id || i.kind == "sell_foraged")
+            });
+            let regular_due = due_slots.contains(&(a.soul_seed % 120))
+                || (clock.is_night && is_outdoor);
+            let micro_due = fast_due && (has_outdoor_cd || has_live_livelihood_arrived);
+            if regular_due || micro_due {
+                Some((aid.clone(), has_live_livelihood_arrived))
+            } else {
+                None
+            }
         })
-        .map(|(id, _)| id.clone())
         .collect();
 
     if due_ids.is_empty() {
@@ -426,7 +454,49 @@ pub fn step_staggered_minute_routines(
     }
 
     let mut bell_idx_cache = BellDecisionIndex::build(doc, delta);
-    for aid in due_ids {
+    for (aid, settle_first) in due_ids {
+        // 到站實時微結算：漁獲交割／巡防打卡／下網捕魚／碼頭領箱交貨／農地耕作皆受原生冷卻與實體庫存保護，做完即自然銜接下一段真實行動，不再整更石化罰站！
+        if settle_first {
+            let settle_ctx = delta.actors.get(&aid).and_then(|a| {
+                let last_i = a.mind.stm.intentions.back()?;
+                let can_settle = last_i.target_node == a.node_id
+                    || (last_i.kind == "sell_foraged"
+                        && super::desire_helpers::node_settlement_slug(&last_i.target_node)
+                            == super::desire_helpers::node_settlement_slug(&a.node_id)
+                        && super::commercial_venues::venue_seat_capacity(&last_i.target_node)
+                            .is_some());
+                if !can_settle {
+                    return None;
+                }
+                let sleep_home = a
+                    .owned_house_node
+                    .as_deref()
+                    .unwrap_or(a.home_node.as_str());
+                let local_cell = doc
+                    .nodes
+                    .get(&a.node_id)
+                    .map(|n| super::rural_migrate::nearest_core_town_cell_id(doc, n.cell_id))
+                    .unwrap_or_else(|| doc.nodes.get(sleep_home).map_or(4616, |n| n.cell_id));
+                Some((last_i.kind.clone(), local_cell))
+            });
+            if let Some((skind, local_cell)) = settle_ctx {
+                let (tav_opt, ik_opt) = cell_tavern_cache
+                    .get(&local_cell)
+                    .map_or((None, None), |(t, k)| (t.as_deref(), k.as_deref()));
+                let _ = super::desire_effects::execute_arrived_desire_effect(
+                    doc,
+                    delta,
+                    clock,
+                    Some(&bell_idx_cache),
+                    &aid,
+                    &skind,
+                    None,
+                    tav_opt,
+                    ik_opt,
+                    abs_bell,
+                );
+            }
+        }
         let decision_opt: Option<(&'static str, String, String, bool)> = {
             let Some(a) = delta.actors.get(&aid) else {
                 continue;

@@ -62,6 +62,7 @@ pub mod live_tide;
 #[cfg(test)]
 mod live_waves_tests;
 pub mod live_wilds;
+pub mod livelihood_objects;
 pub mod living_chronicler;
 pub mod living_chronicler_deeds;
 pub mod living_chronicler_gate;

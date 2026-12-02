@@ -491,6 +491,14 @@ pub fn evaluate_personalized_desire(
     if !super::real_livelihood::outdoor_work_has_seat(doc, delta, &local_work_node, &a.actor_id) {
         work_sc -= 36;
     }
+    // 若當值節點不在室內鋪面／工坊內（戶外空街、空門崗或露天碼頭單純站樁不生薪水），調降空站樁權重，讓漁／農／搬運／巡防自然由實體營生動作驅動！
+    let is_outdoor_idle_work = doc
+        .nodes
+        .get(&local_work_node)
+        .is_some_and(|nd| !nd.indoor && !nd.dungeon);
+    if is_outdoor_idle_work && a.role != "酒館掌櫃" && a.role != "車行掌櫃" {
+        work_sc -= 26;
+    }
     candidates.push((
         work_sc,
         DesireDecision {
@@ -991,7 +999,8 @@ pub fn evaluate_personalized_desire(
                     let same_settlement = cur_slug.is_some()
                         && super::desire_helpers::node_settlement_slug(nid) == cur_slug;
                     if is_food_cargo {
-                        same_settlement || a.mind.ltm.known_nodes.contains(nid)
+                        (same_settlement || a.mind.ltm.known_nodes.contains(nid))
+                            && !is_venue_on_cooldown(nid)
                     } else {
                         a.mind.ltm.known_nodes.contains(nid) && venue_has_seat(nid)
                     }

@@ -739,6 +739,15 @@ pub fn apply_world_action(
         }
         "fish_coast" => super::real_livelihood::apply_fish_coast_action(doc, delta, clock, &aid),
         "salt_fish" => super::real_livelihood::apply_salt_fish_action(doc, delta, clock, &aid),
+        "sell_market_food" => {
+            super::livelihood_objects::apply_sell_market_food_action(doc, delta, clock, &aid, param)
+        }
+        "patrol_beat" => {
+            super::livelihood_objects::apply_patrol_beat_player_action(doc, delta, clock, &aid)
+        }
+        "drink_well_water" => {
+            super::livelihood_objects::apply_drink_well_water_action(doc, delta, clock, &aid)
+        }
         "sell_specialty" => super::cell_resources::settle_sell_specialty_action(
             doc,
             delta,
