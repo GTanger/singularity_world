@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r97';
+    var ver = window.__OI_ASSET_VER || '20261202r98';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -467,10 +467,211 @@
     if (!hiddenOver && !idleOver) return false;
     appState.authed = false;
     appState.hiddenSince = null;
+    stopIslandSocket();
     closeSheet();
     apiJson('/api/rim/logout', 'POST', {}).catch(function () {});
     showAuthScreen(reasonMsg || '離席超過 30 分鐘，請重新驗證通行。');
     return true;
+  }
+
+  /* ═══ 認證雙向 WebSocket 連線插座（自動重連、心跳保活、斷線無縫降級） ═══ */
+  var islandSocket = {
+    ws: null,
+    connected: false,
+    everConnected: false,
+    shouldRun: false,
+    reconnectTimer: null,
+    pingTimer: null,
+    attempt: 0,
+    lastRecvAt: 0,
+    lastSeq: 0
+  };
+
+  function updateWsBadge() {
+    var pill = byId('oi-ws-pill');
+    if (!pill) return;
+    if (appState.authed && islandSocket.shouldRun && islandSocket.everConnected && !islandSocket.connected) {
+      pill.textContent = '海訊重連中…';
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+  }
+
+  function syncEngineWsFlag() {
+    if (window.Island5mEngine && typeof window.Island5mEngine.setWsConnected === 'function') {
+      window.Island5mEngine.setWsConnected(islandSocket.connected);
+    }
+  }
+
+  function clearIslandSocketTimers() {
+    if (islandSocket.reconnectTimer) {
+      clearTimeout(islandSocket.reconnectTimer);
+      islandSocket.reconnectTimer = null;
+    }
+    if (islandSocket.pingTimer) {
+      clearInterval(islandSocket.pingTimer);
+      islandSocket.pingTimer = null;
+    }
+  }
+
+  function stopIslandSocket() {
+    islandSocket.shouldRun = false;
+    islandSocket.connected = false;
+    islandSocket.attempt = 0;
+    clearIslandSocketTimers();
+    if (islandSocket.ws) {
+      try {
+        islandSocket.ws.onopen = null;
+        islandSocket.ws.onmessage = null;
+        islandSocket.ws.onerror = null;
+        islandSocket.ws.onclose = null;
+        islandSocket.ws.close(1000, 'client_stop');
+      } catch (_e) {}
+      islandSocket.ws = null;
+    }
+    syncEngineWsFlag();
+    updateWsBadge();
+  }
+
+  function sendIslandWsJson(obj) {
+    if (!islandSocket.connected || !islandSocket.ws || islandSocket.ws.readyState !== 1) {
+      return false;
+    }
+    try {
+      islandSocket.ws.send(JSON.stringify(obj));
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function scheduleIslandSocketReconnect(immediate) {
+    if (!islandSocket.shouldRun || !appState.authed) return;
+    if (islandSocket.reconnectTimer) {
+      clearTimeout(islandSocket.reconnectTimer);
+      islandSocket.reconnectTimer = null;
+    }
+    var delay = immediate
+      ? 60
+      : Math.min(8000, 500 * Math.pow(2, Math.min(islandSocket.attempt, 4))) + Math.floor(Math.random() * 250);
+    if (!immediate) islandSocket.attempt = Math.min(islandSocket.attempt + 1, 8);
+    islandSocket.reconnectTimer = setTimeout(function () {
+      islandSocket.reconnectTimer = null;
+      connectIslandSocket();
+    }, delay);
+  }
+
+  function handleIslandWsMessage(ev) {
+    islandSocket.lastRecvAt = Date.now();
+    var msg = null;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch (_e) {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    if (typeof msg.server_unix === 'number') {
+      syncServerClockOffset(msg.server_unix, msg.server_unix_ms);
+    }
+    if (typeof msg.seq === 'number' && msg.seq > islandSocket.lastSeq) {
+      islandSocket.lastSeq = msg.seq;
+    }
+    if (msg.type === 'snapshot') {
+      if (typeof msg.boot_epoch === 'number') appState.bootEpoch = msg.boot_epoch;
+      if (typeof msg.persist_seq === 'number') appState.persistSeq = Math.max(appState.persistSeq || 0, msg.persist_seq);
+      if (msg.view && msg.view.ok) {
+        applyServerView(msg.view, false);
+      }
+      if (msg.msg && /推門走入|取消候車|攔住|阻|對峙|無法/.test(msg.msg)) {
+        showToast(msg.msg);
+      }
+      return;
+    }
+    if (msg.type === 'delta') {
+      if (outdoorMap5m && typeof outdoorMap5m.applyWsDelta === 'function') {
+        outdoorMap5m.applyWsDelta(msg);
+      }
+      if (msg.msg && /取消候車|攔住|阻|對峙|無法/.test(msg.msg)) {
+        showToast(msg.msg);
+      }
+      return;
+    }
+    if (msg.type === 'ambient') {
+      if (window.Island5mEngine && typeof window.Island5mEngine.applyWsAmbient === 'function') {
+        window.Island5mEngine.applyWsAmbient(msg.tread_traces, msg.vehicles);
+      }
+      return;
+    }
+    if (msg.type === 'notice' && msg.msg) {
+      showToast(msg.msg);
+    }
+  }
+
+  function connectIslandSocket() {
+    if (!islandSocket.shouldRun || !appState.authed || typeof WebSocket === 'undefined') return;
+    if (islandSocket.ws && (islandSocket.ws.readyState === 0 || islandSocket.ws.readyState === 1)) {
+      return;
+    }
+    var proto = (window.location.protocol === 'https:') ? 'wss:' : 'ws:';
+    var url = proto + '//' + window.location.host + '/api/island/ws';
+    var ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (_e) {
+      scheduleIslandSocketReconnect(false);
+      return;
+    }
+    islandSocket.ws = ws;
+
+    ws.onopen = function () {
+      if (islandSocket.ws !== ws) return;
+      islandSocket.connected = true;
+      islandSocket.everConnected = true;
+      islandSocket.attempt = 0;
+      islandSocket.lastRecvAt = Date.now();
+      syncEngineWsFlag();
+      updateWsBadge();
+      if (islandSocket.pingTimer) clearInterval(islandSocket.pingTimer);
+      islandSocket.pingTimer = setInterval(function () {
+        if (!islandSocket.connected || islandSocket.ws !== ws) return;
+        if (Date.now() - islandSocket.lastRecvAt > 35000) {
+          try { ws.close(4000, 'heartbeat_timeout'); } catch (_e) {}
+          return;
+        }
+        sendIslandWsJson({ type: 'ping', ts: Date.now() });
+      }, 15000);
+    };
+
+    ws.onmessage = function (ev) {
+      if (islandSocket.ws !== ws) return;
+      handleIslandWsMessage(ev);
+    };
+
+    ws.onerror = function () {
+      // onclose handles reconnect uniformly
+    };
+
+    ws.onclose = function () {
+      if (islandSocket.ws !== ws) return;
+      islandSocket.ws = null;
+      islandSocket.connected = false;
+      if (islandSocket.pingTimer) {
+        clearInterval(islandSocket.pingTimer);
+        islandSocket.pingTimer = null;
+      }
+      syncEngineWsFlag();
+      updateWsBadge();
+      if (islandSocket.shouldRun && appState.authed) {
+        scheduleIslandSocketReconnect(false);
+      }
+    };
+  }
+
+  function startIslandSocket() {
+    if (!appState.authed) return;
+    islandSocket.shouldRun = true;
+    connectIslandSocket();
   }
 
   function pollIslandPulse() {
@@ -482,6 +683,9 @@
       return;
     }
     if (!appState.view || !appState.view.setup_done) {
+      return;
+    }
+    if (islandSocket.connected && (Date.now() - islandSocket.lastRecvAt) < 30000) {
       return;
     }
     var pulseSeq = wa.walkSeq;
@@ -540,6 +744,7 @@
 
   function showAuthScreen(errMsg) {
     hideBootVeil();
+    stopIslandSocket();
     appState.authInFlight = false;
     var authEl = byId('oi-auth-screen');
     var originEl = byId('oi-origin-screen');
@@ -719,6 +924,7 @@
       appState.hiddenSince = null;
       applyServerView(res);
       refreshMapData(centerCamera);
+      startIslandSocket();
     });
   }
 
@@ -1083,6 +1289,21 @@
 
   function sendMove5mIntent(mode, gx, gy, run, toNode) {
     if (!appState.authed || appState.moveInFlight) return Promise.resolve(null);
+    if (islandSocket.connected && islandSocket.ws && islandSocket.ws.readyState === 1) {
+      var wsMsg = null;
+      if (mode === 'intent_5m' && typeof gx === 'number' && isFinite(gx) && typeof gy === 'number' && isFinite(gy)) {
+        wsMsg = { type: 'intent_5m', gx: gx, gy: gy, run: !!run };
+      } else if (mode === 'vel_5m' && typeof gx === 'number' && isFinite(gx) && typeof gy === 'number' && isFinite(gy)) {
+        wsMsg = { type: 'vel_5m', dx: gx, dy: gy, run: !!run };
+      } else if (mode === 'stop_5m') {
+        wsMsg = { type: 'stop_5m' };
+      } else if (mode === 'door_dock' && typeof toNode === 'string' && toNode) {
+        wsMsg = { type: 'door_dock', to: toNode, run: !!run };
+      }
+      if (wsMsg && sendIslandWsJson(wsMsg)) {
+        return Promise.resolve({ ok: true, via_ws: true });
+      }
+    }
     var payload = {
       to: (typeof toNode === 'string') ? toNode : '',
       mode: mode,
@@ -2363,7 +2584,9 @@
             onTalkPerson: talkToPersonById,
             onInspectProp: inspectWorldProp
           });
+          syncEngineWsFlag();
         } else {
+          syncEngineWsFlag();
           if (outdoorMap5m.setFrozen) outdoorMap5m.setFrozen(false);
           outdoorMap5m.updateView(v);
         }
@@ -2393,10 +2616,25 @@
         }
         appState.hiddenSince = null;
         tickLocalIslandClock();
+        if (appState.authed && islandSocket.shouldRun) {
+          if (!islandSocket.connected) {
+            islandSocket.attempt = 0;
+            scheduleIslandSocketReconnect(true);
+          } else if (Date.now() - islandSocket.lastRecvAt > 12000) {
+            sendIslandWsJson({ type: 'resync' });
+          }
+        }
         pollIslandPulse();
       }
     });
+    window.addEventListener('online', function () {
+      if (appState.authed && islandSocket.shouldRun && !islandSocket.connected) {
+        islandSocket.attempt = 0;
+        scheduleIslandSocketReconnect(true);
+      }
+    });
     window.addEventListener('pagehide', function () {
+      stopIslandSocket();
       if (appState.authed && navigator.sendBeacon) {
         navigator.sendBeacon('/api/island/leave', '{}');
       }
@@ -2666,6 +2904,7 @@
         return;
       }
       if (ev.target.closest('#oi-btn-logout')) {
+        stopIslandSocket();
         apiJson('/api/rim/logout', 'POST', {}).then(function () {
           closeSheet();
           appState.authed = false;

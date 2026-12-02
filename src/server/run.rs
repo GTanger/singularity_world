@@ -198,6 +198,7 @@ pub(crate) fn build_app_router(state: AppState) -> Router {
             get(http_api::rim_byok_get).post(http_api::rim_byok_post),
         )
         .route("/api/island/state", get(http_api::island_state_get))
+        .route("/api/island/ws", get(http_api::island_ws_get))
         .route("/api/island/pulse", get(http_api::island_pulse_get))
         .route("/api/island/leave", post(http_api::island_leave_post))
         .route("/api/island/map", get(http_api::island_map_get))
@@ -572,6 +573,7 @@ mod security_router_tests {
             "/data/island-5m-world.json",
             "/island-5m-engine.js",
             "/api/rim/state",
+            "/api/island/ws",
             "/api/island/tread_traces",
             "/api/island/town_blueprints",
             "/api/world_atlas/snapshot",

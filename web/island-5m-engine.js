@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r97';
+  var VER = '20261202r98';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -93,6 +93,8 @@
     propsByNode: new Map(),
     chunkCache: new Map(),
     modalCount: 0,
+    wsConnected: false,
+    wsAmbientReady: false,
   };
 
   var PROP_BUCKET_SIZE = 64;
@@ -141,6 +143,7 @@
     serverLastReqTs: 0,
     serverPendingIntent: null,
     wasdActive: false,
+    lastVelKey: '',
     angle: 0,
     targetX: null,
     targetY: null,
@@ -3774,6 +3777,7 @@
     if (shared.livePollTimer) return;
     var pull = function () {
       if (typeof document !== 'undefined' && document.hidden) return;
+      if (shared.wsConnected && shared.wsAmbientReady) return;
       fetch('/api/island/tread_traces')
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
@@ -4554,6 +4558,86 @@
     liveState.scenePeople = Array.from(liveState.npcMap.values());
   }
 
+  function applyVisibleActorsDelta(delta) {
+    if (!delta || typeof delta !== 'object') return;
+    var changed = false;
+    var spawned = Array.isArray(delta.spawn) ? delta.spawn : [];
+    for (var i = 0; i < spawned.length; i++) {
+      var a = spawned[i];
+      if (!a) continue;
+      var pid = String(a.id || a.actor_id || '');
+      if (!pid || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+      var pname = String(a.name || a.role || '旅').trim();
+      var gSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
+      var glyph = a.glyph || gSrc.charAt(0) || '人';
+      var col = a.color || pickResidentTunicColor(a.role, a.race, pid.length);
+      var targetSight = (typeof a.sight_alpha === 'number' && isFinite(a.sight_alpha)) ? a.sight_alpha : 1.0;
+      var ex = liveState.npcMap.get(pid);
+      if (ex) {
+        ex.name = pname;
+        ex.glyph = glyph;
+        ex.color = col;
+        ex.isPlayerPeer = !!a.is_player;
+        ex.serverX = a.x;
+        ex.serverY = a.y;
+        ex.serverAngle = Number.isFinite(a.angle) ? a.angle : ex.serverAngle;
+        ex.serverMoving = !!a.moving;
+        ex.targetSightAlpha = targetSight;
+        ex.leaving = false;
+      } else {
+        liveState.npcMap.set(pid, {
+          id: pid,
+          actorId: a.actor_id || pid,
+          name: pname,
+          glyph: glyph,
+          color: col,
+          isPlayerPeer: !!a.is_player,
+          x: a.x,
+          y: a.y,
+          serverX: a.x,
+          serverY: a.y,
+          angle: Number.isFinite(a.angle) ? a.angle : 0,
+          serverAngle: Number.isFinite(a.angle) ? a.angle : 0,
+          walkPhase: 0,
+          isMoving: !!a.moving,
+          serverMoving: !!a.moving,
+          targetSightAlpha: targetSight,
+          alpha: 0.05,
+          leaving: false,
+        });
+      }
+      changed = true;
+    }
+    var moved = Array.isArray(delta.move) ? delta.move : [];
+    for (var j = 0; j < moved.length; j++) {
+      var m = moved[j];
+      if (!m || !m.id) continue;
+      var mEx = liveState.npcMap.get(String(m.id));
+      if (!mEx) continue;
+      if (Number.isFinite(m.x)) mEx.serverX = m.x;
+      if (Number.isFinite(m.y)) mEx.serverY = m.y;
+      if (Number.isFinite(m.angle)) mEx.serverAngle = m.angle;
+      mEx.serverMoving = !!m.moving;
+      if (typeof m.sight_alpha === 'number' && isFinite(m.sight_alpha)) {
+        mEx.targetSightAlpha = m.sight_alpha;
+      }
+      mEx.leaving = false;
+      changed = true;
+    }
+    var despawned = Array.isArray(delta.despawn) ? delta.despawn : [];
+    for (var k = 0; k < despawned.length; k++) {
+      var dEx = liveState.npcMap.get(String(despawned[k]));
+      if (!dEx) continue;
+      dEx.leaving = true;
+      dEx.targetSightAlpha = 0;
+      dEx.serverMoving = false;
+      changed = true;
+    }
+    if (changed) {
+      liveState.scenePeople = Array.from(liveState.npcMap.values());
+    }
+  }
+
   // /world_atlas (Creator Observatory) static snapshot display — NEVER used for main-game visibility or AI!
   function setTownOutdoorNpcs(rawList) {
     if (!shared.ready || !Array.isArray(rawList)) return 0;
@@ -4691,6 +4775,12 @@
       if (Array.isArray(ps.visible_actors)) {
         syncVisibleActorsFromServer(ps.visible_actors);
       }
+      if (res.actors && typeof res.actors === 'object') {
+        applyVisibleActorsDelta(res.actors);
+      }
+      if (Object.prototype.hasOwnProperty.call(res, 'active_door') && !Object.prototype.hasOwnProperty.call(ps, 'active_door')) {
+        liveState.activeDoor = normalizeServerDoorSignal(res.active_door);
+      }
       if (ps.entered_door) {
         liveState.serverMoving = false;
         liveState.targetX = null;
@@ -4763,6 +4853,16 @@
 
     function sendIntentNow(mode, gx, gy, run, toNode) {
       if (!onMoveIntent5m || liveState.transit || isAtlas) return;
+      if (shared.wsConnected) {
+        liveState.serverLastReqTs = performance.now();
+        liveState.serverIntentInFlight = false;
+        liveState.serverPendingIntent = null;
+        Promise.resolve(onMoveIntent5m(mode, gx, gy, !!run, toNode || '')).then(function (res) {
+          if (res && res.via_ws) return;
+          if (res) applyServerPos5m(res, performance.now());
+        }).catch(function () {});
+        return;
+      }
       if (liveState.serverIntentInFlight) {
         if (mode === 'intent_5m' || mode === 'stop_5m' || mode === 'door_dock') {
           liveState.serverPendingIntent = { mode: mode, gx: gx, gy: gy, run: !!run, toNode: toNode || '' };
@@ -4773,6 +4873,7 @@
       liveState.serverLastReqTs = performance.now();
       Promise.resolve(onMoveIntent5m(mode, gx, gy, !!run, toNode || '')).then(function (res) {
         liveState.serverIntentInFlight = false;
+        if (res && res.via_ws) return;
         applyServerPos5m(res, performance.now());
         if (liveState.serverPendingIntent) {
           var nxt = liveState.serverPendingIntent;
@@ -4782,6 +4883,17 @@
       }).catch(function () {
         liveState.serverIntentInFlight = false;
       });
+    }
+
+    function applyWsDelta(frame) {
+      if (!frame || !frame.pos_5m) return;
+      if (liveState.transit || isAtlas) return;
+      applyServerPos5m({
+        ok: true,
+        pos_5m: frame.pos_5m,
+        active_door: frame.active_door,
+        actors: frame.actors,
+      }, performance.now());
     }
 
     function dockDoorSignalNow(door, run) {
@@ -7307,14 +7419,24 @@
               var l = Math.hypot(mx, my);
               mx /= l; my /= l;
               var wasdFirst = !liveState.wasdActive;
+              var runHeld = keys.has('shift');
+              var velKey = mx.toFixed(2) + ',' + my.toFixed(2) + ',' + (runHeld ? '1' : '0');
+              var velChanged = velKey !== liveState.lastVelKey;
               liveState.wasdActive = true;
-              if (wasdFirst || (!liveState.serverIntentInFlight && now - liveState.serverLastReqTs >= 95)) {
-                sendIntentNow('vel_5m', mx, my, keys.has('shift'));
+              if (shared.wsConnected) {
+                if (wasdFirst || velChanged || (now - liveState.serverLastReqTs >= 300)) {
+                  liveState.lastVelKey = velKey;
+                  sendIntentNow('vel_5m', mx, my, runHeld);
+                }
+              } else if (wasdFirst || (!liveState.serverIntentInFlight && now - liveState.serverLastReqTs >= 95)) {
+                liveState.lastVelKey = velKey;
+                sendIntentNow('vel_5m', mx, my, runHeld);
               }
             } else if (liveState.wasdActive) {
               liveState.wasdActive = false;
+              liveState.lastVelKey = '';
               sendIntentNow('stop_5m', null, null, false);
-            } else if (liveState.serverMoving && !liveState.serverIntentInFlight && now - liveState.serverLastReqTs >= 105) {
+            } else if (!shared.wsConnected && liveState.serverMoving && !liveState.serverIntentInFlight && now - liveState.serverLastReqTs >= 105) {
               sendIntentNow('step_5m', null, null, liveState.clickRun);
             }
 
@@ -7504,6 +7626,7 @@
           ready: shared.ready,
         };
       },
+      applyWsDelta: applyWsDelta,
       setCamera: function (tx, ty, tilePx) {
         ensureLoaded().then(function () {
           if (destroyed) return;
@@ -7549,6 +7672,15 @@
     mount: mount,
     ensureLoaded: ensureLoaded,
     syncFromServerView: syncFromServerView,
+    setWsConnected: function (ok) {
+      shared.wsConnected = !!ok;
+      if (!ok) shared.wsAmbientReady = false;
+    },
+    applyWsAmbient: function (treadTraces, vehicles) {
+      shared.wsAmbientReady = true;
+      if (Array.isArray(treadTraces)) setTreadTraces(treadTraces);
+      if (Array.isArray(vehicles)) setLiveVehicles(vehicles);
+    },
     setTownOutdoorNpcs: setTownOutdoorNpcs,
     setTreadTraces: setTreadTraces,
     setLiveVehicles: setLiveVehicles,

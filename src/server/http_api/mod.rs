@@ -6,6 +6,7 @@ mod admin;
 mod chronicle_api;
 mod eco;
 mod island_api;
+mod island_ws;
 mod player;
 mod rim_api;
 mod rim_auth;
@@ -29,6 +30,7 @@ pub use island_api::{
     island_qa_cleanup_post, island_scroll_get, island_setup_post, island_state_get,
     island_talk_post, island_town_blueprints_get, island_tread_traces_get,
 };
+pub use island_ws::island_ws_get;
 pub use player::{climate, game_time, player_room, topology};
 pub use rim_api::{rim_cmd, rim_state, spawn_rim_tick_loop};
 pub use rim_auth::{rim_auth_logout, rim_auth_me, rim_auth_post};

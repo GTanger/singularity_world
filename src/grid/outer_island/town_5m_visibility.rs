@@ -670,6 +670,70 @@ pub fn tick_active_5m_bubble(
     stepped_count
 }
 
+/// 供認證 WebSocket 插座（`/api/island/ws`）於單次讀鎖內採樣玩家 5m 狀態、門戶訊號與 56m+LOS 可見人物清單。
+#[derive(Debug, Clone)]
+pub struct Player5mWsSample {
+    pub persist_seq: u64,
+    pub node_id: String,
+    pub setup_done: bool,
+    pub indoor: bool,
+    pub in_transit: bool,
+    pub x: f32,
+    pub y: f32,
+    pub angle: f32,
+    pub moving: bool,
+    pub walk_5m_run: bool,
+    pub goal: Option<[f32; 2]>,
+    pub active_door: Option<DoorSignalPayload>,
+    pub visible_actors: Vec<VisibleActor5mPayload>,
+}
+
+pub fn sample_player_5m_ws_frame(
+    world: &CompiledTown5mWorld,
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    pid: &str,
+) -> Option<Player5mWsSample> {
+    let viewer = delta.actor_by_controller(pid)?;
+    let node = doc.nodes.get(&viewer.node_id);
+    let indoor = node.is_some_and(|n| n.indoor || n.dungeon);
+    let in_transit = viewer.active_transit.is_some();
+    let [x, y] = viewer.world_5m_xy.unwrap_or_else(|| {
+        let [ax, ay] = resolve_node_anchor_5m(world, doc, &viewer.node_id);
+        [ax as f32, ay as f32]
+    });
+    let goal = viewer.walk_5m_path.back().copied();
+    let moving = !indoor && !in_transit && !viewer.walk_5m_path.is_empty();
+    let active_door = if indoor || in_transit || !viewer.setup_done {
+        None
+    } else {
+        let registry = compiled_door_registry(doc);
+        let slug = node.and_then(|n| settlement_slug_for_node(doc, n));
+        slug.as_deref()
+            .and_then(|s| registry.detect_active_door(world, s, f64::from(x), f64::from(y)))
+    };
+    let visible_actors = if indoor || in_transit || !viewer.setup_done {
+        Vec::new()
+    } else {
+        build_visible_5m_actors(world, doc, delta, viewer)
+    };
+    Some(Player5mWsSample {
+        persist_seq: delta.persist_seq,
+        node_id: viewer.node_id.clone(),
+        setup_done: viewer.setup_done,
+        indoor,
+        in_transit,
+        x,
+        y,
+        angle: viewer.walk_5m_angle,
+        moving,
+        walk_5m_run: viewer.walk_5m_run,
+        goal,
+        active_door,
+        visible_actors,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
