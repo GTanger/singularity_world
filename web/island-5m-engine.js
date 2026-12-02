@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r89';
+  var VER = '20261202r90';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1192,14 +1192,18 @@
     var b = createRegionalBlueprintCtx(town, 14, 15);
     var cx = b.cx, cy = b.cy;
     var lm = town.landmarks || ['西峽渡口鐵匠鋪', '苦艾草藥堂', '西峽渡口木桶酒館', '西峽渡口車馬站'];
+    function isSmoothWaterAt(tx, ty) {
+      var bw = sampleLutBiomeWeights(tx, ty);
+      var cw = (smoothNoise(tx, ty, 42, 173) - 0.5) * 0.22 + (smoothNoise(tx, ty, 15, 211) - 0.5) * 0.08;
+      return (bw.waterW + cw) > 0.50;
+    }
     for (var dy = -13; dy <= 13; dy++) {
       var shoreX = -7 + Math.round(Math.sin(dy * 0.20) * 1.4);
       var minShoreX = shoreX - 18;
       for (var dx = minShoreX; dx <= 10; dx++) {
         if (dx < shoreX - 2) {
-          // Extend beachfront smoothly to the real coastline without overwriting open sea water
-          var scCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
-          if (scCls === LUT_SHALLOW_SEA || scCls === LUT_DEEP_SEA) continue;
+          // NEVER overwrite natural smooth sea water with G_SAND (must match chunk generator & bare_ground shoreline!)
+          if (isSmoothWaterAt(cx + dx, cy + dy)) continue;
         }
         var inCoreCobble = dx >= -5 && dx <= 9 && dy >= -11 && dy <= 11 && dx > shoreX + 1;
         b.setRec(cx + dx, cy + dy, { g: dx <= shoreX + 1 ? G_SAND : (inCoreCobble ? G_COBBLE : G_GRASS) });
@@ -1218,35 +1222,36 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -2; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    // Dynamic shoreline-aware stone harbor causeways + coastal seafront promenade + real over-water wooden piers!
-    // Scan actual LUT sea boundary so wooden piers ALWAYS span solidly into open strait water (NEVER stranded on dry sand).
+    // Dynamic smooth-shoreline stone harbor causeways + seafront promenade + 100% over-water wooden piers!
+    // Uses the exact same smooth shoreline function as chunk terrain & bare_ground so piers NEVER sit on dry sand at ANY zoom (50m/20m/10m).
     var wsfPierTips = {};
     [[-3, 4, true], [5, 3, false]].forEach(function (pr) {
       var pdy = pr[0], seaLen = pr[1], isT = pr[2];
-      var waterStart = 20;
+      var waterStart = 18;
       for (var sx = 8; sx <= 28; sx++) {
-        var sCls = sampleTerrainAtTile(cx - sx, cy + pdy).cls;
-        if (sCls === LUT_SHALLOW_SEA || sCls === LUT_DEEP_SEA) { waterStart = sx; break; }
+        if (isSmoothWaterAt(cx - sx, cy + pdy)) { waterStart = sx; break; }
       }
-      var causewayEnd = Math.max(15, waterStart - 2);
+      var causewayEnd = Math.max(10, waterStart - 1);
       var pierEnd = waterStart + seaLen;
       wsfPierTips[pdy] = { waterStart: waterStart, causewayEnd: causewayEnd, pierEnd: pierEnd };
       for (var cax = 6; cax <= causewayEnd; cax++) {
-        b.setRec(cx - cax, cy + pdy, { ov: OV_ROAD_STONE });
+        b.setRec(cx - cax, cy + pdy, { g: G_SAND, ov: OV_ROAD_STONE });
       }
-      for (var psx = causewayEnd + 1; psx <= pierEnd; psx++) {
-        b.setRec(cx - psx, cy + pdy, { ov: OV_PIER });
+      for (var psx = waterStart; psx <= pierEnd; psx++) {
+        b.setRec(cx - psx, cy + pdy, { g: G_SHALLOW, ov: OV_PIER });
       }
       if (isT) {
         for (var pwy = -1; pwy <= 1; pwy++) {
-          b.setRec(cx - pierEnd, cy + pdy + pwy, { ov: OV_PIER });
+          b.setRec(cx - pierEnd, cy + pdy + pwy, { g: G_SHALLOW, ov: OV_PIER });
         }
       }
     });
-    // Seafront stone promenade linking the north barge causeway & south skiff causeway right along the beach edge
-    var promX = Math.min(wsfPierTips[-3].causewayEnd, wsfPierTips[5].causewayEnd) - 1;
+    // Seafront stone promenade strictly on dry sand just east of the shoreline linking north & south causeways
+    var promX = Math.min(wsfPierTips[-3].causewayEnd, wsfPierTips[5].causewayEnd);
     for (var prmy = -3; prmy <= 5; prmy++) {
-      b.setRec(cx - promX, cy + prmy, { ov: OV_ROAD_STONE });
+      var safePromX = promX;
+      while (safePromX > 7 && isSmoothWaterAt(cx - safePromX, cy + prmy)) safePromX--;
+      b.setRec(cx - safePromX, cy + prmy, { g: G_SAND, ov: OV_ROAD_STONE });
     }
     b.placeShop('gale_carriage', -3, -3, DOOR_W, BLD_ROOF_SLATE, lm[3], 'strait_warehouse');
     b.placeShop('grain_market_hall', 1, -3, DOOR_S, BLD_ROOF_RED, '渡頭茶糧棧', 'wsf_lm_tea_grain_hall');
@@ -1257,19 +1262,19 @@
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx - 4.5, cy - 11.5]);
     b.shopCoords.set('south_gate', [cx - 3.5, cy + 11.5]);
-    b.shopCoords.set('dock', [cx - promX - 0.5, cy - 2.5]);
+    b.shopCoords.set('dock', [cx - promX + 0.5, cy - 2.5]);
     b.shopCoords.set('smithy_st', [cx + 4.5, cy - 4.5]);
     b.shopCoords.set('tavern_st', [cx - 5.5, cy + 4.5]);
     b.shopCoords.set('ferry_row', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('rope_shed_ln', [cx - 4.5, cy + 7.5]);
     b.shopCoords.set('star_watch_ln', [cx + 4.5, cy + 6.5]);
     b.placeDecor(-promX + 1.8, -4.55, 'harbor_crane_crates', 1.18, 2.55);
-    b.placeDecor(-promX + 2.6, 6.85, 'fish_rack_yard', 1.32, 1.52);
-    b.placeDecor(-promX + 1.5, 3.45, 'barrels_crates', 0.92, 0.12);
-    b.placeDecor(-promX + 1.5, -1.45, 'barrels_crates', 0.92, -0.08);
+    b.placeDecor(-promX + 2.4, 6.85, 'fish_rack_yard', 1.32, 1.52);
+    b.placeDecor(-promX + 1.6, 3.45, 'barrels_crates', 0.92, 0.12);
+    b.placeDecor(-promX + 1.6, -1.45, 'barrels_crates', 0.92, -0.08);
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.38, 0.05);
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.30, -0.08);
-    b.placeDecor(-promX + 3.0, 9.8, 'boat_drydock', 1.30, 1.48);
+    b.placeDecor(-promX + 2.6, 9.8, 'boat_drydock', 1.30, 1.48);
     // 38 EXCLUSIVE West Strait Ferry continental trade roofs (exceeds 30 houses -> 0 duplicates!)
     var wsfPool = [
       'strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'town_mansard_ochre',
@@ -1288,8 +1293,7 @@
       var wShoreX = -7 + Math.round(Math.sin(wdy * 0.20) * 1.4);
       for (var wdx = wShoreX + 2; wdx <= 16; wdx++) {
         if (wdx <= 10 && wdy >= -13 && wdy <= 13) continue;
-        var wCls = sampleTerrainAtTile(cx + wdx, cy + wdy).cls;
-        if (wCls === LUT_SHALLOW_SEA || wCls === LUT_DEEP_SEA) continue;
+        if (isSmoothWaterAt(cx + wdx, cy + wdy)) continue;
         if (!b.tmap.get((cx + wdx) + ',' + (cy + wdy))) {
           b.setRec(cx + wdx, cy + wdy, { g: wdx <= wShoreX + 3 ? G_SAND : G_GRASS });
         }
@@ -1317,8 +1321,7 @@
     b.placeHouses(-4, 15, -16, 16, Math.max(0, town.outer_roof_count || 28), wsfPool, null, function (dx, dy) {
       var inOldCore = dx <= 10 && dy >= -11 && dy <= 11;
       if (inOldCore) return false;
-      var wCls2 = sampleTerrainAtTile(cx + dx, cy + dy).cls;
-      return wCls2 !== LUT_SHALLOW_SEA && wCls2 !== LUT_DEEP_SEA && dx >= -3;
+      return !isSmoothWaterAt(cx + dx, cy + dy) && dx >= -3;
     }, true);
     return b.finalize(20);
   }
@@ -4269,8 +4272,8 @@
     if (wsf) {
       // West coast intra-island barge & fishing port ONLY (moored right beside the over-water wooden piers)
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 23.6, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
-        { key: 'ship_barge', tx: wsf.tile[0] - 26.0, ty: wsf.tile[1] - 3.0, sizeTiles: 2.25, rot: 1.56 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 21.0, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
+        { key: 'ship_barge', tx: wsf.tile[0] - 22.3, ty: wsf.tile[1] - 3.0, sizeTiles: 2.25, rot: 1.56 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
@@ -4354,8 +4357,8 @@
     if (wsf) {
       // West coast intra-island barge & fishing port ONLY (moored right beside the over-water wooden piers)
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 23.6, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
-        { key: 'ship_barge', tx: wsf.tile[0] - 26.0, ty: wsf.tile[1] - 3.0, sizeTiles: 2.25, rot: 1.56 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 21.0, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
+        { key: 'ship_barge', tx: wsf.tile[0] - 22.3, ty: wsf.tile[1] - 3.0, sizeTiles: 2.25, rot: 1.56 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
