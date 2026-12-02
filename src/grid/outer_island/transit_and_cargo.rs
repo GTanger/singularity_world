@@ -857,6 +857,17 @@ pub fn apply_carriage_action(
             } else {
                 node.id.as_str()
             };
+            if !node.indoor
+                && !node.dungeon
+                && let Some(a_cur) = delta.actors.get(&aid)
+                && let Some([px, py]) = a_cur.world_5m_xy
+            {
+                let world5m = super::town_5m_world::compiled_town_5m_world();
+                let [sx, sy] = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, lookup_node);
+                if (f64::from(px) - sx).hypot(f64::from(py) - sy) > 16.0 {
+                    return Err("你目前離車船站牌尚有一段距離，請先步行靠攏站牌旁再候車登乘。".to_string());
+                }
+            }
             let preferred_line =
                 if action == "board_carriage_west" || action == "board_carriage_east" {
                     Some("land_ew_express")

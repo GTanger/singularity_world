@@ -699,13 +699,26 @@ pub fn apply_vignette_intervene(
     let t1_id = delta
         .resolve_public_target(tok1)
         .ok_or("對方已經轉過街角走遠了。")?;
-    let t1_name = {
+    if t1_id == aid {
+        return Err("無須對著自己搭話打圓場。".to_string());
+    }
+    let (t1_name, t1_knows_dwarven) = {
         let t1 = delta.actors.get(&t1_id).ok_or("對方已不在場")?;
         if !t1.alive || t1.node_id != node_id {
             return Err("對方此刻已不在你眼前。".to_string());
         }
-        t1.display_name.clone()
+        let knows_dw = t1.race.contains("矮人")
+            || t1.languages.get("dwarven").copied().unwrap_or(0) >= 35;
+        (t1.display_name.clone(), knows_dw)
     };
+    let vig_key = format!("vig:{}:{}:{}:{}", clock.game_days, mode, t1_id, tok2);
+    if delta
+        .actors
+        .get(&aid)
+        .is_some_and(|p| p.mind.ltm.episodic.iter().any(|e| e.event_id == vig_key))
+    {
+        return Err("今日已就這樁街頭照面搭過話，無須反覆打擾對方。".to_string());
+    }
 
     match mode {
         "greet_back" => {
@@ -730,6 +743,19 @@ pub fn apply_vignette_intervene(
                 soc.acquainted = true;
                 soc.familiarity = soc.familiarity.saturating_add(8).min(100);
                 soc.warmth = (soc.warmth + 6).clamp(-100, 100);
+                p.mind.ingest_historical_episode(
+                    &vig_key,
+                    clock.game_days,
+                    &node_id,
+                    &t1_id,
+                    &t1_name,
+                    EvidenceTier::DirectWitness,
+                    95,
+                    90,
+                    18,
+                    0,
+                    format!("在場與{}拱手點頭照面", t1_name),
+                );
                 let msg = format!("你朝{}拱手點頭報上名號，對方笑著記下了你的面孔。", t1_name);
                 push_breath(p, msg.clone());
                 p.mark_mutated();
@@ -746,6 +772,9 @@ pub fn apply_vignette_intervene(
             if !has_rub {
                 return Err("你背囊裡目前沒有矮人古碑拓片。".to_string());
             }
+            if !t1_knows_dwarven {
+                return Err(format!("{}對矮人古碑刻文所知甚少，看不出拓片上的門道。", t1_name));
+            }
             let mut extra_lang = String::new();
             if let Some(p) = delta.actors.get_mut(&aid) {
                 p.known_rumors.insert("pit_rumor".to_string());
@@ -755,6 +784,19 @@ pub fn apply_vignette_intervene(
                 let soc = p.mind.ltm.social.entry(t1_id.clone()).or_default();
                 soc.acquainted = true;
                 soc.warmth = (soc.warmth + 10).clamp(-100, 100);
+                p.mind.ingest_historical_episode(
+                    &vig_key,
+                    clock.game_days,
+                    &node_id,
+                    &t1_id,
+                    &t1_name,
+                    EvidenceTier::DirectWitness,
+                    95,
+                    92,
+                    24,
+                    0,
+                    format!("向{}出示矮人古碑拓片請教刻文", t1_name),
+                );
                 p.mark_mutated();
             }
             if let Some(t1) = delta.actors.get_mut(&t1_id) {
@@ -776,6 +818,9 @@ pub fn apply_vignette_intervene(
             let t2_id = delta
                 .resolve_public_target(tok2)
                 .ok_or("另一位街坊已經走開了。")?;
+            if t2_id == aid || t2_id == t1_id {
+                return Err("需面對兩位不同的在場街坊方能居中調解或旁觀。".to_string());
+            }
             let t2_name = {
                 let t2 = delta.actors.get(&t2_id).ok_or("另一位街坊已不在場")?;
                 if !t2.alive || t2.node_id != node_id {
@@ -820,7 +865,7 @@ pub fn apply_vignette_intervene(
                 };
                 if let Some(p) = delta.actors.get_mut(&aid) {
                     p.mind.ingest_historical_episode(
-                        &format!("obs:{}:{}:{}", clock.game_days, t1_id, t2_id),
+                        &vig_key,
                         clock.game_days,
                         &node_id,
                         &t1_id,
@@ -888,6 +933,19 @@ pub fn apply_vignette_intervene(
                     s.familiarity = s.familiarity.saturating_add(12).min(100);
                     s.warmth = (s.warmth + dw).clamp(-100, 100);
                 }
+                p.mind.ingest_historical_episode(
+                    &vig_key,
+                    clock.game_days,
+                    &node_id,
+                    &t1_id,
+                    &t1_name,
+                    EvidenceTier::DirectWitness,
+                    95,
+                    90,
+                    22,
+                    0,
+                    summary.clone(),
+                );
                 push_breath(p, summary.clone());
                 p.mark_mutated();
             }

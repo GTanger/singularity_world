@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r102';
+    var ver = window.__OI_ASSET_VER || '20261202r103';
     var files = [
       'vendor/pixi.min.js?v=' + ver,
       'island-5m-webgl.js?v=' + ver,
@@ -1114,12 +1114,6 @@
       }
     }
     moveNodeTo(targetNid);
-  }
-
-  function startGridWalk(opts) {
-    if (opts && opts.to) {
-      moveNodeTo(opts.to);
-    }
   }
 
   function refreshMapData() {
@@ -2221,28 +2215,6 @@
           renderActiveSheet();
         }
       }
-    });
-  }
-
-  /* ═══ 零外部圖檔・全島單一無縫水彩古卷 Canvas2D 輿圖控制器 ═══ */
-  function ensureCanvasElement(wrapEl, canvasId) {
-    var existing = byId(canvasId);
-    if (existing && existing.parentElement === wrapEl) return existing;
-    wrapEl.innerHTML = '';
-    var c = document.createElement('canvas');
-    c.id = canvasId;
-    c.className = 'oi-map-canvas-el';
-    c.setAttribute('role', 'img');
-    c.setAttribute('aria-label', '銀鷗外島彩色水彩輿圖');
-    wrapEl.appendChild(c);
-    return c;
-  }
-
-  function isCurrentCellInTown(m) {
-    if (!m) return false;
-    var towns = m.town_micro_maps || {};
-    return Object.keys(towns).some(function (k) {
-      return towns[k].cell_id === m.current_cell_id;
     });
   }
 

@@ -139,7 +139,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn is_allowed_host_authority(authority: &str) -> bool {
+pub(crate) fn is_allowed_host_authority(authority: &str) -> bool {
     let trimmed = authority.trim();
     if trimmed.is_empty() {
         return false;
@@ -154,6 +154,38 @@ fn is_allowed_host_authority(authority: &str) -> bool {
         || lower == "sw.ygggt.com"
         || lower.ends_with(".ygggt.com")
         || host.parse::<IpAddr>().is_ok_and(is_private_or_loopback_ip)
+}
+
+/// 僅當環境變數 `SW_CREATOR_TOKEN` 非空且請求攜帶相符的 `?token=` 或 `x-creator-token` 時回傳 `true`。
+pub(crate) fn is_creator_token_authorized(
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> bool {
+    let Ok(expected) = std::env::var("SW_CREATOR_TOKEN") else {
+        return false;
+    };
+    let exp = expected.trim();
+    if exp.is_empty() {
+        return false;
+    }
+    if headers
+        .get("x-creator-token")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| ct_eq(t.as_bytes(), exp.as_bytes()))
+    {
+        return true;
+    }
+    if let Some(qs) = raw_query {
+        for pair in qs.split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k == "token"
+                && ct_eq(v.as_bytes(), exp.as_bytes())
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn check_creator_access(

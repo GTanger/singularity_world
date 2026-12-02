@@ -262,7 +262,7 @@ fn is_browser_navigation(req: &Request) -> bool {
 fn is_allowed_player_html(path: &str) -> bool {
     matches!(
         path.to_ascii_lowercase().as_str(),
-        "/index.html" | "/island-5m.html" | "/world_atlas.html"
+        "/index.html" | "/island-5m.html"
     )
 }
 
@@ -273,7 +273,8 @@ async fn require_player_session(
 ) -> Response {
     let is_admin =
         http_api::is_admin_request_authorized(&state.cfg, req.headers(), req.uri().query());
-    let has_session = is_admin || http_api::resolve_viewer_pid(req.headers()).is_some();
+    let is_creator = http_api::is_creator_token_authorized(req.headers(), req.uri().query());
+    let has_session = is_admin || is_creator || http_api::resolve_viewer_pid(req.headers()).is_some();
     if !has_session {
         if is_browser_navigation(&req) {
             return Redirect::to("/").into_response();

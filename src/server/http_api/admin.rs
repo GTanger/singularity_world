@@ -72,9 +72,12 @@ pub async fn design_constants() -> impl IntoResponse {
 
 pub async fn wipe_entities(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_request_authorized(&state.cfg, &headers, None)
+        && !is_admin_authorized(&state.cfg, &q)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權的管理操作"})),

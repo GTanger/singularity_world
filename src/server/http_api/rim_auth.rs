@@ -127,6 +127,36 @@ fn clear_auth_failures(keys: &[String]) {
     }
 }
 
+pub(crate) fn ws_login_check_rate_limited(player_id: &str) -> bool {
+    let key = format!("ws_pid:{}", player_id.trim());
+    is_auth_rate_limited(&[key], now_unix())
+}
+
+pub(crate) fn ws_login_record_failure(player_id: &str) {
+    let key = format!("ws_pid:{}", player_id.trim());
+    record_auth_failure(&[key], now_unix());
+}
+
+pub(crate) fn ws_login_clear_failures(player_id: &str) {
+    let key = format!("ws_pid:{}", player_id.trim());
+    clear_auth_failures(&[key]);
+}
+
+pub(crate) fn is_session_still_valid(sid: &str) -> bool {
+    let now = now_unix();
+    let cached = RIM_SESSIONS.read().ok().and_then(|g| g.get(sid).cloned());
+    if let Some(rec) = cached {
+        if rec.is_expired(now) {
+            if let Ok(mut guard) = RIM_SESSIONS.write() {
+                guard.remove(sid);
+            }
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
 fn build_session_cookie(sid: &str, secure: bool) -> String {
     // 故意不設 Max-Age / Expires，維持瀏覽器 Session Cookie（關閉瀏覽器即失效）
     let sec = if secure { "; Secure" } else { "" };
@@ -269,7 +299,7 @@ fn authenticate_or_create_entity(
     }
 
     if is_create {
-        if password.len() < 6 {
+        if password.chars().count() < 6 || password.len() > 72 {
             return Err((
                 StatusCode::BAD_REQUEST,
                 gametext::client("create_password_short"),
@@ -434,13 +464,15 @@ pub async fn rim_auth_post(headers: HeaderMap, Json(body): Json<RimAuthBody>) ->
         let sid_clone = sid.clone();
         let pid_clone = pid.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = rim_persist::save_session(
+            if let Err(err) = rim_persist::save_session(
                 &pool,
                 &sid_clone,
                 &pid_clone,
                 SESSION_IDLE_TTL_SECS,
                 SESSION_HARD_TTL_SECS,
-            );
+            ) {
+                tracing::warn!(pid = %pid_clone, error = %err, "[rim_auth] save_session failed");
+            }
         })
         .await;
     }

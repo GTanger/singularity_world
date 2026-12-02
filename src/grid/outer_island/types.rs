@@ -1023,7 +1023,10 @@ impl IslandWorldDelta {
         amount: i64,
         summary_zh: String,
     ) -> bool {
-        if amount <= 0 {
+        if amount < 0 {
+            return false;
+        }
+        if amount == 0 {
             return true;
         }
         let debit_resolved = self.resolve_ledger_party(debit_key);

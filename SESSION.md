@@ -1,7 +1,7 @@
 # Singularity World — 當前交班狀態 (SESSION.md)
 
 - **更新日期**：2026-12-02
-- **當前狀態**：`active`（《銀鷗海領》已完成 **Step 2～6 Rust 伺服器空間／雙向 WS／1m 室內權威遷移** ＋ **`v=20261202r100`～`r102` 三輪深度自檢閉環修復**（r101 根治過門 `Commit-Before-Publish`、室內防倒帶、真人 `pl:*` 遮蔽、`ST_DOOR` 禁穿、WS 8s 逾時與前端防倒帶／Canvas2D `effCam`／抄本頁籤／雙指縮放；r102 鎖死 Service Worker 僅快取 Zone 1 公開外殼、移除 57KB 零呼叫舊地圖腳本與 333 行 `walkAnim` 死碼、修補首幀 WS `ambient` 緩衝／弱網重試／鳥瞰聚焦／`stop_*` 免受 `moveInFlight` 擋掉與手機鍵盤補償限定小螢幕）；線上 PostgreSQL `3,000` 活 NPC `starving=0 / hungry=0`、`VmRSS ≈ 1.43 GB`、總銅幣 `349,907`、`conservation_diff == 0`，`tra-sw-gate --deploy` 6/6 與實機端到端驗收全綠）
+- **當前狀態**：`active`（《銀鷗海領》已完成 **Step 2～6 Rust 伺服器空間／雙向 WS／1m 室內權威遷移** ＋ **`v=20261202r100`～`r103` 四輪深度自檢閉環修復**（r101 根治過門 `Commit-Before-Publish`、室內防倒帶、真人 `pl:*` 遮蔽、`ST_DOOR` 禁穿、WS 8s 逾時與前端防倒帶／Canvas2D `effCam`／抄本頁籤／雙指縮放；r102 鎖死 SW 僅快取 Zone 1 公開外殼、移除 57KB 零呼叫舊地圖腳本與 333 行 `walkAnim` 死碼、修補首幀 WS `ambient` 緩衝與弱網重試；r103 堵死遠距修橋／修空屋／頂讓越權、農田盜收、店鋪頂讓覆寫私宅屋契、`contract_id` 與未結識真人真名外洩、`intervene_vignette` 自刷與同日重複刷、`mode:"node"` 跨牆瞬移、後端 5m 站牌距離驗證、負額轉帳、舊 `/ws` 登入暴力破解、`island_ws` 跨站 Origin 與登出撤銷、`/world_atlas.html` 繞道並清理 167 行前端零引用死碼）；線上 `3,000` 活 NPC `starving=0 / hungry=0`、`conservation_diff == 0`，`tra-sw-gate --deploy` 6/6 與實機端到端驗收全綠）
 
 ## 一、 近期完成里程碑摘要（2026-10-27 ～ 2026-11-12）
 

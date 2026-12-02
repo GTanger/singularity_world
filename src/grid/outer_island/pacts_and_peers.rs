@@ -105,11 +105,12 @@ pub fn propose_escrow_pact(
         return Err("你名下已有一筆同類待辦託付在銀號掛牌中，待結清後再發新契。".to_string());
     }
 
-    let (issuer_name, human_desc, norm_meta) = {
+    let (issuer_name, issuer_pub_tok, human_desc, norm_meta) = {
         let a = delta.actors.get(&issuer_id).ok_or("找不到發包人")?;
         if !a.alive {
             return Err("發包人不在島上。".to_string());
         }
+        let issuer_pub_tok = a.public_actor_token().replace(':', "_");
         match kind {
             "courier_errand" => {
                 let rec_id = if target_meta.is_empty() {
@@ -129,7 +130,14 @@ pub fn propose_escrow_pact(
                 } else {
                     delta
                         .resolve_public_target(target_meta)
-                        .or_else(|| delta.resolve_actor_id(target_meta))
+                        .or_else(|| {
+                            let cand = delta.resolve_actor_id(target_meta)?;
+                            let is_player = delta
+                                .actors
+                                .get(&cand)
+                                .is_some_and(|r| r.controller_id.is_some() || cand.starts_with("pl:"));
+                            (!is_player).then_some(cand)
+                        })
                         .ok_or("找不到收信對象。")?
                 };
                 if rec_id == issuer_id {
@@ -140,12 +148,21 @@ pub fn propose_escrow_pact(
                     .get(&rec_id)
                     .filter(|r| r.alive)
                     .ok_or("找不到收信對象。")?;
+                let rec_is_player = rec.controller_id.is_some() || rec_id.starts_with("pl:");
+                if rec_is_player && rec.node_id != a.node_id && !a.is_acquainted_with(&rec_id) {
+                    return Err("你與這位外來旅人素未謀面，也無從得知其此刻落腳何處。".to_string());
+                }
                 let rec_town = super::world_weave_bio::settlement_name_zh(doc, rec);
+                let rec_shown = if rec_is_player && !a.is_acquainted_with(&rec_id) {
+                    format!("陌生的{}", rec.role)
+                } else {
+                    rec.display_name.clone()
+                };
                 let desc = format!(
                     "{}託人將封緘家書與平安口信送交{}的{}（賞金 {} 枚銅幣）",
-                    a.display_name, rec_town, rec.display_name, reward
+                    a.display_name, rec_town, rec_shown, reward
                 );
-                (a.display_name.clone(), desc, rec_id)
+                (a.display_name.clone(), issuer_pub_tok, desc, rec_id)
             }
             "supply_commission" => {
                 let slug = match target_meta {
@@ -191,7 +208,7 @@ pub fn propose_escrow_pact(
                     "{}懸賞收購一份乾淨無贓的【{}】（銀號保付 {} 枚銅幣）",
                     a.display_name, iname, reward
                 );
-                (a.display_name.clone(), desc, slug.to_string())
+                (a.display_name.clone(), issuer_pub_tok, desc, slug.to_string())
             }
             "shop_cover" => {
                 let wn_name = doc
@@ -202,7 +219,7 @@ pub fn propose_escrow_pact(
                     "{}因傷乏暫離崗位，請人赴【{}】替班看顧鋪面活計（工資 {} 枚銅幣）",
                     a.display_name, wn_name, reward
                 );
-                (a.display_name.clone(), desc, a.work_node.clone())
+                (a.display_name.clone(), issuer_pub_tok, desc, a.work_node.clone())
             }
             _ => {
                 let dst = if target_meta.is_empty() || !doc.nodes.contains_key(target_meta) {
@@ -219,7 +236,7 @@ pub fn propose_escrow_pact(
                     "{}徵求同道結伴護行前往【{}】（抵達保付 {} 枚銅幣）",
                     a.display_name, dname, reward
                 );
-                (a.display_name.clone(), desc, dst.to_string())
+                (a.display_name.clone(), issuer_pub_tok, desc, dst.to_string())
             }
         }
     };
@@ -242,7 +259,7 @@ pub fn propose_escrow_pact(
     delta.ledger_seq_counter = delta.ledger_seq_counter.saturating_add(1);
     let cid = format!(
         "pact:{}:{}:{}:{}",
-        kind, issuer_id, clock.game_days, delta.ledger_seq_counter
+        kind, issuer_pub_tok, clock.game_days, delta.ledger_seq_counter
     );
     delta.dirty_contracts.insert(cid.clone());
     delta.contracts.insert(

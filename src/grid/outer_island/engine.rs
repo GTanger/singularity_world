@@ -305,7 +305,7 @@ impl IslandEngine {
 
         if let Some(cand) = slow_cand {
             let llm_out = execute_slow_think_off_lock(&cand);
-            let _ = self.mutate_commit_before_publish(|doc, working| {
+            if let Err(err) = self.mutate_commit_before_publish(|doc, working| {
                 let owes_debt = working.contracts.values().any(|c| {
                     c.debtor_id == cand.actor_id && (c.status == "open" || c.status == "defaulted")
                 });
@@ -369,7 +369,9 @@ impl IslandEngine {
                     }
                 }
                 Ok(())
-            });
+            }) {
+                tracing::warn!(actor = %cand.actor_id, error = %err, "[outer_island] slow_think commit failed");
+            }
         }
     }
 
@@ -406,7 +408,7 @@ impl IslandEngine {
             .and_then(|s| u64::try_from(s).ok())
             .unwrap_or(0);
         let clk = current_solar_clock();
-        let _ = self.mutate_commit_before_publish(|doc, working| {
+        if let Err(err) = self.mutate_commit_before_publish(|doc, working| {
             if !working.genesis_seeded && working.actors.is_empty() {
                 seed_genesis_actors_once(doc, working, clk.is_night);
             }
@@ -415,7 +417,9 @@ impl IslandEngine {
                 working.upsert_actor(actor);
             }
             Ok(())
-        });
+        }) {
+            tracing::warn!(pid = %pid, error = %err, "[outer_island] ensure_player commit failed");
+        }
     }
 
     pub fn setup_player(
@@ -697,8 +701,14 @@ impl IslandEngine {
                 message,
             )?;
             let (t_name, t_role, t_race) = {
+                let sp = working.actors.get(&sp_aid).ok_or("找不到旅人行蹤。")?;
                 let t = working.actors.get(&tid).ok_or("對方已不在場。")?;
-                (t.display_name.clone(), t.role.clone(), t.race.clone())
+                let shown = if sp.is_acquainted_with(&tid) || t.is_acquainted_with(&sp_aid) {
+                    t.display_name.clone()
+                } else {
+                    format!("陌生的{}", t.role)
+                };
+                (shown, t.role.clone(), t.race.clone())
             };
             Ok((t_name, t_role, t_race, exposed))
         });
@@ -780,16 +790,12 @@ impl IslandEngine {
             return Err("對方此刻已走遠，不在你的視線範圍內。".to_string());
         }
 
+        let sp_acq = guard.actors.get(&speaker_aid).is_some_and(|sp| sp.is_acquainted_with(&target_aid));
         let (target_household, target_race) = {
-            let t_mut = guard
-                .actors
-                .get_mut(&target_aid)
-                .ok_or("眼前找不到這位街坊。")?;
+            let t_mut = guard.actors.get_mut(&target_aid).ok_or("眼前找不到這位街坊。")?;
             if t_mut.controller_id.is_some() || target_aid.starts_with("pl:") {
-                return Err(format!(
-                    "旅人{}正專注於自身行止，未曾搭腔。",
-                    t_mut.display_name
-                ));
+                let shown = if sp_acq || t_mut.is_acquainted_with(&speaker_aid) { t_mut.display_name.clone() } else { format!("陌生的{}", t_mut.role) };
+                return Err(format!("旅人{shown}正專注於自身行止，未曾搭腔。"));
             }
             if clock.is_night && t_mut.node_id != t_mut.home_node {
                 if t_mut.conversing_until_ms <= now_ms {

@@ -755,11 +755,26 @@ pub fn handle_player_move_request(
                         f64::from(w5y),
                     )
                 {
-                    let within_step = a
-                        .world_5m_xy
-                        .map(|[px, py]| (w5x - px).hypot(w5y - py) <= 16.0)
-                        .unwrap_or(true);
-                    if within_step && (!dst_is_indoor || !prev_indoor) {
+                    let segment_ok = match a.world_5m_xy {
+                        Some([px, py]) => {
+                            let within_step = (w5x - px).hypot(w5y - py) <= 16.0;
+                            if !within_step {
+                                false
+                            } else if !prev_indoor && !dst_is_indoor {
+                                super::town_5m_collision::is_segment_walkable_5m(
+                                    world5m,
+                                    f64::from(px),
+                                    f64::from(py),
+                                    f64::from(w5x),
+                                    f64::from(w5y),
+                                )
+                            } else {
+                                true
+                            }
+                        }
+                        None => true,
+                    };
+                    if segment_ok && (!dst_is_indoor || !prev_indoor) {
                         a.world_5m_xy = Some([w5x, w5y]);
                     }
                 } else if actual_moved && prev_indoor && !dst_is_indoor {

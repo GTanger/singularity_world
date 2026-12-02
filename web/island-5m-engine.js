@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r102';
+  var VER = '20261202r103';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -168,7 +168,6 @@
     npcMap: new Map(), // stable id -> live animated NPC state (ZERO teleport on 2s polls!)
     townCrowdMap: new Map(), // stable actor_id -> live real outdoor residents across the whole town/island (ZERO fake crowd!)
     townCrowd: [],
-    wildTiles: new Map(), // "tx,ty" -> { g, ov } for wilderness trails/trees around rural nodes
     peopleSig: '',
     autoMoveCooldownUntil: 0,
     lastView: null,
@@ -234,29 +233,6 @@
     'oi:north_cape_beacon:leeward_cliff_ln': [-5, 12],
     'oi:north_cape_beacon:whale_oil_store_ln': [5, 12],
   };
-
-  // Permanent 1-tile (5m×5m) landmark shops in White Gull Harbor — NEVER jump houses or block cross-streets!
-  // Each sits strictly 1 tile beside its main street with 360° walkable clearance and its single door facing the street.
-  var WGH_PERMANENT_SHOPS = [
-    { nodeId: 'oi:white_gull_harbor:herb_hall', label: '苦艾草藥堂', dx: 1, dy: -4, door: DOOR_W, bld: BLD_ROOF_SLATE },
-    { nodeId: 'oi:white_gull_harbor:tidewatch_teahouse', label: '望潮茶酒樓', dx: -1, dy: -4, door: DOOR_E, bld: BLD_ROOF_SLATE },
-    { nodeId: 'oi:white_gull_harbor:bal_forge', label: '巴爾鍛鐵鋪', dx: -1, dy: -9, door: DOOR_E, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:civic_hall', label: '市政廳與公庫銀號', dx: -4, dy: -1, door: DOOR_S, bld: BLD_ROOF_SLATE },
-    { nodeId: 'oi:white_gull_harbor:grain_market_hall', label: '白鷗市集糧行', dx: 7, dy: -1, door: DOOR_S, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:saltwave_shack', label: '鹹浪碼頭酒寮', dx: 11, dy: 2, door: DOOR_W, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:rusty_anchor_tavern', label: '鏽錨酒館', dx: -1, dy: 8, door: DOOR_E, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:gale_carriage', label: '疾風驛馬行', dx: 1, dy: 12, door: DOOR_W, bld: BLD_ROOF_SLATE },
-    { nodeId: 'oi:white_gull_harbor:tally_house', label: '港務記籌寮屋', dx: 9, dy: 10, door: DOOR_E, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:north_lighthouse', label: '北防波堤燈塔', dx: 14, dy: 0, door: DOOR_W, door2: DOOR_E, bld: BLD_TOWER },
-    { nodeId: 'oi:white_gull_harbor:south_beacon', label: '南棧烽火台', dx: 14, dy: 10, door: DOOR_W, door2: DOOR_E, bld: BLD_TOWER },
-    { nodeId: 'oi:white_gull_harbor:south_gate_inn', label: '南關車馬客棧', dx: 1, dy: 20, door: DOOR_W, bld: BLD_ROOF_RED },
-    { nodeId: 'oi:white_gull_harbor:shipyard_canteen', label: '船塢熱湯飯寮', dx: 9, dy: 19, door: DOOR_E, bld: BLD_ROOF_RED },
-  ];
-
-  // Permanent outdoor public/civic/commercial landmark buildings (visual hubs beside street nodes, no fake indoor portal)
-  var WGH_OUTDOOR_LANDMARKS = [
-    { label: '內城要塞軍堡', dx: -6, dy: -1, door: DOOR_S, bld: BLD_ROOF_SLATE },
-  ];
 
   function hash2(x, y, seed) {
     var h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul((seed || 1337) | 0, 1442695041);
@@ -446,18 +422,6 @@
     var e01 = sampleLutRaw(x0, y0 + 1).elev;
     var e11 = sampleLutRaw(x0 + 1, y0 + 1).elev;
     return (e00 * (1 - ux) * (1 - uy) + e10 * ux * (1 - uy) + e01 * (1 - ux) * uy + e11 * ux * uy) / 255.0;
-  }
-
-  // Smooth continuous ridged mountain heightfield combining true island macro ridge spine (LUT G-channel) + fine alpine crags!
-  function sampleRidgeHeightContinuous(wx, wy) {
-    var macroE = sampleLutElev(wx, wy);
-    var n1 = smoothNoise(wx, wy, 9.2, 711);
-    var n2 = smoothNoise(wx + 27.3, wy - 19.7, 4.2, 719);
-    var n3 = smoothNoise(wx - 11.1, wy + 29.4, 2.1, 727);
-    var r1 = 1.0 - Math.abs(2.0 * n1 - 1.0);
-    var r2 = 1.0 - Math.abs(2.0 * n2 - 1.0);
-    var fineRidge = Math.pow(r1, 1.35) * 0.62 + Math.pow(r2, 1.25) * 0.28 + n3 * 0.10;
-    return macroE * 0.55 + fineRidge * (0.28 + 0.35 * macroE);
   }
 
   // 34 座聚落 5m 建築／牆體／道路／門牌藍圖由後端 Rust 單一真理編譯下發（GET /api/island/town_blueprints），
@@ -960,13 +924,6 @@
     var ch = getChunk(cx, cy);
     var idx = (ty - cy * CHUNK_SIZE) * CHUNK_SIZE + (tx - cx * CHUNK_SIZE);
     var g = ch.ground[idx], ov = ch.overlay[idx], bld = ch.building[idx], door = ch.doors[idx];
-    if (liveState.wildTiles.size > 0 && bld === BLD_NONE) {
-      var wt = liveState.wildTiles.get(tx + ',' + ty);
-      if (wt) {
-        if (wt.g !== undefined && wt.g !== null && g !== G_SEA && g !== G_SHALLOW) g = wt.g;
-        if (wt.ov) ov |= wt.ov;
-      }
-    }
     return { g: g, ov: ov, bld: bld, door: door, cellId: ch.cellIds[idx] };
   }
 
@@ -1353,29 +1310,6 @@
     return [wx, wy];
   }
 
-  function blockColorOf(t) {
-    if (t.bld === BLD_ROOF_RED) return '#b45e3c';
-    if (t.bld === BLD_ROOF_SLATE) return '#6f828e';
-    if (t.ov & OV_WALL) return '#565450';
-    if (t.ov & OV_BRIDGE) return '#b5a385';
-    if (t.ov & OV_PIER) return '#9c784e';
-    if (t.ov & OV_FENCE) return '#845e35';
-    if (t.ov & OV_RIVER) return '#78c0d0';
-    if (t.ov & OV_ROAD_STONE) return '#c2b090';
-    if (t.ov & OV_ROAD_DIRT) return '#8d6f49';
-    switch (t.g) {
-      case G_SEA: return '#619eac';
-      case G_SHALLOW: return '#8bcfd2';
-      case G_SAND: return '#f2dfa8';
-      case G_COBBLE: return '#c0ad8c';
-      case G_FARMLAND: return '#b6853c';
-      case G_FOREST: return '#596830';
-      case G_CLIFF: return '#968d78';
-      case G_MOUNTAIN: return '#7e7666';
-      default: return '#b0ad57';
-    }
-  }
-
   function tileImageForGround(g) {
     switch (g) {
       case G_SEA: case G_SHALLOW: return shared.tiles.sea;
@@ -1386,88 +1320,6 @@
       case G_CLIFF: return shared.tiles.cliff;
       case G_MOUNTAIN: return shared.tiles.mountain;
       default: return shared.tiles.grass;
-    }
-  }
-
-  // Build organic rounded road clip path supporting BOTH cardinal AND 45° diagonal seamless connections!
-  function buildOrganicRoadPath(ctx, sx, sy, s, rawM, widthFrac) {
-    var cx = sx + s * 0.5, cy = sy + s * 0.5, half = s * widthFrac * 0.5, pad = 0.8;
-    ctx.beginPath();
-    ctx.moveTo(cx + half, cy);
-    ctx.arc(cx, cy, half, 0, Math.PI * 2);
-    if (rawM & 1) ctx.rect(cx - half, sy - pad, half * 2, s * 0.5 + pad);
-    if (rawM & 2) ctx.rect(cx, cy - half, s * 0.5 + pad, half * 2);
-    if (rawM & 4) ctx.rect(cx - half, cy, half * 2, s * 0.5 + pad);
-    if (rawM & 8) ctx.rect(sx - pad, cy - half, s * 0.5 + pad, half * 2);
-    // Diagonal 45° arms (smooth continuous ribbon straight through tile corners!)
-    var diagHalf = half * 0.7071;
-    function addDiag(txCorner, tyCorner) {
-      var dx = txCorner - cx, dy = tyCorner - cy;
-      var nx = -dy / Math.hypot(dx, dy) * half, ny = dx / Math.hypot(dx, dy) * half;
-      ctx.moveTo(cx + nx, cy + ny);
-      ctx.lineTo(txCorner + nx, tyCorner + ny);
-      ctx.lineTo(txCorner - nx, tyCorner - ny);
-      ctx.lineTo(cx - nx, cy - ny);
-      ctx.closePath();
-    }
-    if (rawM & 16) addDiag(sx + s + pad, sy - pad);
-    if (rawM & 32) addDiag(sx + s + pad, sy + s + pad);
-    if (rawM & 64) addDiag(sx - pad, sy + s + pad);
-    if (rawM & 128) addDiag(sx - pad, sy - pad);
-  }
-
-  // Build organic scalloped silhouette for continuous tree seas & mountain ridges:
-  // Flush full-bleed along any side/corner touching the same landform, organically curved lobes on exposed grass edges!
-  function buildOrganicMassPath(ctx, tx, ty, sx, sy, s, m, insetFrac, isCanopy, appendPath) {
-    var pad = 0.8;
-    var hasN = (m & 1) !== 0, hasE = (m & 2) !== 0, hasS = (m & 4) !== 0, hasW = (m & 8) !== 0;
-    var rIn = s * insetFrac;
-    var x0 = hasW ? (sx - pad) : (sx + rIn);
-    var y0 = hasN ? (sy - pad) : (sy + rIn);
-    var x1 = hasE ? (sx + s + pad) : (sx + s - rIn);
-    var y1 = hasS ? (sy + s + pad) : (sy + s - rIn);
-    var cr = Math.min((x1 - x0) * 0.45, (y1 - y0) * 0.45, s * (isCanopy ? 0.34 : 0.28));
-    var rTL = (!hasN && !hasW) ? cr : 0;
-    var rTR = (!hasN && !hasE) ? cr : 0;
-    var rBR = (!hasS && !hasE) ? cr : 0;
-    var rBL = (!hasS && !hasW) ? cr : 0;
-
-    if (!appendPath) ctx.beginPath();
-    ctx.roundRect(x0, y0, Math.max(2, x1 - x0), Math.max(2, y1 - y0), [rTL, rTR, rBR, rBL]);
-
-    // Add organic overlapping tree-crown puffs or rocky buttress lobes along exposed faces to kill straight grid lines!
-    var cx = sx + s * 0.5, cy = sy + s * 0.5;
-    var h1 = hash2(tx, ty, 311), h2 = hash2(tx, ty, 521), h3 = hash2(tx, ty, 739);
-    if (isCanopy) {
-      var puffR = s * (0.24 + h1 * 0.08);
-      if (!hasN) {
-        ctx.moveTo(cx - s * 0.16 + puffR, y0 + s * 0.14); ctx.arc(cx - s * 0.16, y0 + s * 0.14, puffR, 0, Math.PI * 2);
-        ctx.moveTo(cx + s * 0.18 + puffR * 0.9, y0 + s * 0.16); ctx.arc(cx + s * 0.18, y0 + s * 0.16, puffR * 0.9, 0, Math.PI * 2);
-      }
-      if (!hasS) {
-        ctx.moveTo(cx - s * 0.14 + puffR * 0.92, y1 - s * 0.14); ctx.arc(cx - s * 0.14, y1 - s * 0.14, puffR * 0.92, 0, Math.PI * 2);
-        ctx.moveTo(cx + s * 0.18 + puffR, y1 - s * 0.15); ctx.arc(cx + s * 0.18, y1 - s * 0.15, puffR, 0, Math.PI * 2);
-      }
-      if (!hasW) {
-        ctx.moveTo(x0 + s * 0.15 + puffR * 0.95, cy - s * 0.15); ctx.arc(x0 + s * 0.15, cy - s * 0.15, puffR * 0.95, 0, Math.PI * 2);
-        ctx.moveTo(x0 + s * 0.14 + puffR * 0.88, cy + s * 0.17); ctx.arc(x0 + s * 0.14, cy + s * 0.17, puffR * 0.88, 0, Math.PI * 2);
-      }
-      if (!hasE) {
-        ctx.moveTo(x1 - s * 0.15 + puffR * 0.92, cy - s * 0.16); ctx.arc(x1 - s * 0.15, cy - s * 0.16, puffR * 0.92, 0, Math.PI * 2);
-        ctx.moveTo(x1 - s * 0.14 + puffR * 0.96, cy + s * 0.16); ctx.arc(x1 - s * 0.14, cy + s * 0.16, puffR * 0.96, 0, Math.PI * 2);
-      }
-      if (!hasN && !hasE && !hasS && !hasW) {
-        // Standalone shade tree: lush round 4-lobe watercolor canopy
-        var rC = s * (0.36 + h2 * 0.06);
-        ctx.moveTo(cx + rC, cy); ctx.arc(cx, cy, rC, 0, Math.PI * 2);
-      }
-    } else {
-      // Mountain / cliff irregular craggy lobes
-      var rR = s * (0.20 + h3 * 0.08);
-      if (!hasN) { ctx.moveTo(cx + (h1 - 0.5) * s * 0.24 + rR, y0 + s * 0.16); ctx.arc(cx + (h1 - 0.5) * s * 0.24, y0 + s * 0.16, rR, 0, Math.PI * 2); }
-      if (!hasS) { ctx.moveTo(cx + (h2 - 0.5) * s * 0.24 + rR, y1 - s * 0.16); ctx.arc(cx + (h2 - 0.5) * s * 0.24, y1 - s * 0.16, rR, 0, Math.PI * 2); }
-      if (!hasW) { ctx.moveTo(x0 + s * 0.16 + rR, cy + (h2 - 0.5) * s * 0.24); ctx.arc(x0 + s * 0.16, cy + (h2 - 0.5) * s * 0.24, rR, 0, Math.PI * 2); }
-      if (!hasE) { ctx.moveTo(x1 - s * 0.16 + rR, cy + (h1 - 0.5) * s * 0.24); ctx.arc(x1 - s * 0.16, cy + (h1 - 0.5) * s * 0.24, rR, 0, Math.PI * 2); }
     }
   }
 
@@ -3950,7 +3802,17 @@
       loadImage('/maps/wgh_island_atlas/atlas_props.webp?v=' + VER).catch(function () { return null; }),
     ].concat(insetDefs.map(function (d) { return loadImage(d.url).catch(function () { return null; }); }))
      .concat(tileNames.map(function (n) { return loadImage('/maps/tiles5m/' + n + '.webp?v=' + VER); }))
-     .concat([fetch('/api/island/town_blueprints?v=' + VER).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })]))
+     .concat([(function () {
+       var bpUrl = '/api/island/town_blueprints?v=' + VER;
+       try {
+         var sp = new URLSearchParams(window.location.search || '');
+         var tk = sp.get('token');
+         var mk = sp.get('mg_key');
+         if (tk) bpUrl += '&token=' + encodeURIComponent(tk);
+         if (mk) bpUrl += '&mg_key=' + encodeURIComponent(mk);
+       } catch (_e) {}
+       return fetch(bpUrl).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+     })()]))
       .then(function (res) {
         shared.world = res[0];
         shared.worldTiles = shared.world.world_tiles;
@@ -4339,7 +4201,6 @@
       // 4. Place ALL outdoor exits at their TRUE 1:1 5m coordinates (ZERO 18m fake-trailhead teleports!).
       //    Walking on foot strictly traverses real ground at 1.4~3.8 m/s; long inter-town routes use carriages/barges!
       liveState.sceneExits = [];
-      liveState.wildTiles.clear();
       outdoorExits.forEach(function (oex, idx) {
         var trueDst = resolveNodeAnchor(oex.to, oex.to_pos);
         if (!trueDst) {

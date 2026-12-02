@@ -512,8 +512,41 @@ async fn send_json(ws: &mut WebSocket, val: &Value) -> bool {
 }
 
 /// 認證 WebSocket 升級端點：`GET /api/island/ws`。
-/// 已掛載於 Zone 2 `authed_router`，此處雙重驗證 session Cookie 以防誤掛。
+/// 已掛載於 Zone 2 `authed_router`，此處雙重驗證 session Cookie、Origin 與同站來源以防誤掛或跨站劫持。
 pub async fn island_ws_get(headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    if headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "msg": "拒絕跨站連線。" })),
+        )
+            .into_response();
+    }
+    if let Some(orig_val) = headers.get(axum::http::header::ORIGIN) {
+        let Ok(orig_str) = orig_val.to_str() else {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "msg": "拒絕無效來源連線。" })),
+            )
+                .into_response();
+        };
+        let without_scheme = orig_str
+            .split_once("://")
+            .map_or(orig_str, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or("");
+        if !super::chronicle_api::is_allowed_host_authority(without_scheme) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "msg": "拒絕未授權網域連線。" })),
+            )
+                .into_response();
+        }
+    }
     let Some(pid) = resolve_viewer_pid(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -521,10 +554,11 @@ pub async fn island_ws_get(headers: HeaderMap, ws: WebSocketUpgrade) -> Response
         )
             .into_response();
     };
-    ws.on_upgrade(move |socket| handle_island_socket(socket, pid))
+    let sid = super::rim_auth::extract_sid_from_headers(&headers);
+    ws.on_upgrade(move |socket| handle_island_socket(socket, pid, sid))
 }
 
-async fn handle_island_socket(mut socket: WebSocket, pid: String) {
+async fn handle_island_socket(mut socket: WebSocket, pid: String, sid: Option<String>) {
     let mut sess = IslandWsSession::new(pid.clone());
     let init_snap = tokio::task::spawn_blocking({
         let p = pid.clone();
@@ -608,6 +642,12 @@ async fn handle_island_socket(mut socket: WebSocket, pid: String) {
             }
 
             _ = ping_tick.tick() => {
+                if let Some(ref s) = sid
+                    && !super::rim_auth::is_session_still_valid(s)
+                {
+                    let _ = send_ws_msg(&mut socket, Message::Close(None)).await;
+                    break;
+                }
                 if last_client_activity.elapsed() > Duration::from_secs(WS_DEAD_TIMEOUT_SECS) {
                     let _ = send_ws_msg(&mut socket, Message::Close(None)).await;
                     break;

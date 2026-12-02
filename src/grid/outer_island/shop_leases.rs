@@ -215,6 +215,32 @@ fn find_outdoor_venture_post(doc: &WorldStaticDoc, cell_id: u32) -> String {
         )
 }
 
+fn is_within_shop_reach(
+    doc: &WorldStaticDoc,
+    actor: &UnifiedMindBody,
+    shop_node_id: &str,
+    shop_node: &SpatialNodeDef,
+) -> bool {
+    if actor.node_id == shop_node_id {
+        return true;
+    }
+    if shop_node.exits.iter().any(|e| e.to == actor.node_id) {
+        return true;
+    }
+    if let Some(cur) = doc.nodes.get(&actor.node_id) {
+        if cur.exits.iter().any(|e| e.to == shop_node_id) {
+            return true;
+        }
+        let is_player = actor.controller_id.is_some() || actor.actor_id.starts_with("pl:");
+        if !is_player
+            && (cur.cell_id == shop_node.cell_id || actor.mind.ltm.known_nodes.contains(shop_node_id))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// 原店主／主事者主動「封爐／掛牌頂讓」：保留所有權（`owner_actor_id`），卸下櫃檯值守改赴野外尋礦探險或另謀生計，且絕不更動原兵器。
 pub fn seal_shop_for_venture(
     doc: &WorldStaticDoc,
@@ -231,6 +257,11 @@ pub fn seal_shop_for_venture(
     }
     if !actor_operates_shop(delta, operator_id, shop_node_id) {
         return Err("只有現任當家主事者才能決定封爐或頂讓店鋪。".to_string());
+    }
+    if let Some(op) = delta.actors.get(operator_id)
+        && !is_within_shop_reach(doc, op, shop_node_id, shop_node)
+    {
+        return Err("須親自回到鋪面或門前才能落鎖掛出頂讓木牌。".to_string());
     }
 
     let owner_id = delta
@@ -258,6 +289,7 @@ pub fn seal_shop_for_venture(
 
     let outdoor_post = find_outdoor_venture_post(doc, shop_node.cell_id);
     let shop_name = shop_node.name.clone();
+    let shop_is_sold_home = delta.sold_houses.contains_key(shop_node_id);
     if let Some(a) = delta.actors.get_mut(operator_id) {
         // 絕不呼叫 default_tool_for_role：原本的鐵匠鍛錘／趁手器具原封不動留在手上！
         if a.work_node == shop_node_id {
@@ -265,6 +297,9 @@ pub fn seal_shop_for_venture(
         }
         if a.home_node == shop_node_id {
             a.home_node = outdoor_post;
+        }
+        if !shop_is_sold_home && a.owned_house_node.as_deref() == Some(shop_node_id) {
+            a.owned_house_node = None;
         }
         a.mind.stm.active_goal_tag = format!("封鋪出走：{reason_zh}");
         a.mind.stm.today_goal_progressed = true;
@@ -313,11 +348,15 @@ pub fn lease_vacant_shop(
     {
         return Err("這家鋪子此刻已有主事者當值營業。".to_string());
     }
-    if let Some(lessee) = delta.actors.get(lessee_id)
-        && actor_currently_operates_any_shop(doc, delta, lessee)
+    if let Some(lessee) = delta.actors.get(lessee_id) {
+        if !is_within_shop_reach(doc, lessee, shop_node_id, shop_node) {
+            return Err("須親自走到這間鋪子門前或店內才能交割頂讓契據。".to_string());
+        }
+        if actor_currently_operates_any_shop(doc, delta, lessee)
             .is_some_and(|cur_sid| cur_sid != shop_node_id)
-    {
-        return Err("你名下尚在經營另一間鋪子，先封爐交代再來頂下這間吧。".to_string());
+        {
+            return Err("你名下尚在經營另一間鋪子，先封爐交代再來頂下這間吧。".to_string());
+        }
     }
     let fee = lease_snapshot.transfer_fee_copper.max(0);
     if fee > 0 {
@@ -355,7 +394,7 @@ pub fn lease_vacant_shop(
     if let Some(lessee) = delta.actors.get_mut(lessee_id) {
         if !lessee_id.starts_with("pl:") {
             lessee.work_node = shop_node_id.to_string();
-        } else {
+        } else if lessee.owned_house_node.is_none() {
             lessee.owned_house_node = Some(shop_node_id.to_string());
         }
         lessee.mind.ltm.known_nodes.insert(shop_node_id.to_string());

@@ -589,7 +589,7 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
     assert!(delta.actors[&aid].copper < copper_before);
     assert_eq!(delta.conservation_diff(&doc), 0);
 
-    // 3. 下車並測試 pos_5m 防瞬移速度閘門 ＋ 步行遠離站牌自動取消候車
+    // 3. 下車並測試 pos_5m 防瞬移速度閘門 ＋ 伺服器站牌距離權威 ＋ 步行遠離站牌自動取消候車
     apply_world_action(&doc, &mut delta, &clk, "wait_rider", "carriage_alight", "")
         .expect("alight");
     for v in &mut delta.transit_vehicles {
@@ -598,20 +598,42 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
             v.forward = true;
         }
     }
+    // 遠離白鷗港廣場 300 格（1.5km）時，後端必須拒絕遠距候車
+    delta.actors.get_mut(&aid).unwrap().world_5m_xy = Some([28256.5, 18199.5]);
+    assert!(
+        apply_world_action(
+            &doc,
+            &mut delta,
+            &clk,
+            "wait_rider",
+            "board_transit",
+            "land_ew_express",
+        )
+        .is_err(),
+        "remote board_transit >80m from station anchor must be rejected"
+    );
+    delta.actors.get_mut(&aid).unwrap().world_5m_xy = None;
+    let world5m = super::town_5m_world::compiled_town_5m_world();
+    let [ax, ay] = super::town_5m_walk::resolve_node_anchor_5m(
+        world5m,
+        &doc,
+        "oi:white_gull_harbor:plaza",
+    );
+    let (ax32, ay32) = (ax as f32, ay as f32);
     super::map_walk::handle_player_move_request(
         &doc,
         &mut delta,
         &clk,
         "wait_rider",
         "",
-        Some(28256.5),
-        Some(18199.5),
+        Some(ax32),
+        Some(ay32),
         "pos_5m",
         None,
         10_000,
     )
-    .expect("seed 5m pos");
-    assert_eq!(delta.actors[&aid].world_5m_xy, Some([28256.5, 18199.5]));
+    .expect("seed 5m pos at plaza anchor");
+    assert_eq!(delta.actors[&aid].world_5m_xy, Some([ax32, ay32]));
     // 反瞬移：1 秒內跨 500 格必須遭拒
     assert!(
         super::map_walk::handle_player_move_request(
@@ -620,8 +642,8 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
             &clk,
             "wait_rider",
             "",
-            Some(28756.5),
-            Some(18199.5),
+            Some(ax32 + 500.0),
+            Some(ay32),
             "pos_5m",
             None,
             11_000,
@@ -636,7 +658,7 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
         "board_transit",
         "land_ew_express",
     )
-    .expect("queue wait again");
+    .expect("queue wait again at plaza stop");
     assert!(delta.actors[&aid].waiting_transit.is_some());
     // 徒步走出 10 格（50 公尺，歷時 12 秒合乎奔跑物理上限）自動取消候車
     let walk_msg = super::map_walk::handle_player_move_request(
@@ -645,8 +667,8 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
         &clk,
         "wait_rider",
         "",
-        Some(28266.5),
-        Some(18199.5),
+        Some(ax32 + 10.0),
+        Some(ay32),
         "pos_5m",
         None,
         22_000,
@@ -654,6 +676,6 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
     .expect("walk 50m away");
     assert!(walk_msg.contains("取消候車"), "got: {walk_msg}");
     assert!(delta.actors[&aid].waiting_transit.is_none());
-    assert_eq!(delta.actors[&aid].world_5m_xy, Some([28266.5, 18199.5]));
+    assert_eq!(delta.actors[&aid].world_5m_xy, Some([ax32 + 10.0, ay32]));
     assert_eq!(delta.conservation_diff(&doc), 0);
 }

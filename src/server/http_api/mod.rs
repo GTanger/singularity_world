@@ -18,6 +18,7 @@ mod substrate_atlas;
 
 pub use admin::{AdminQuery, design_constants, wipe_entities};
 pub(crate) use admin::{is_admin_authorized, is_admin_request_authorized};
+pub(crate) use chronicle_api::is_creator_token_authorized;
 pub use chronicle_api::{
     chronicle_actor_get, chronicle_article_get, chronicle_export_md_post, chronicle_index_get,
     chronicle_page_get, world_atlas_node_get, world_atlas_page_get, world_atlas_snapshot_get,
@@ -35,7 +36,10 @@ pub use island_ws::island_ws_get;
 pub use player::{climate, game_time, player_room, topology};
 pub use rim_api::{rim_cmd, rim_state, spawn_rim_tick_loop};
 pub use rim_auth::{rim_auth_logout, rim_auth_me, rim_auth_post};
-pub(crate) use rim_auth::resolve_viewer_pid;
+pub(crate) use rim_auth::{
+    resolve_viewer_pid, ws_login_check_rate_limited, ws_login_clear_failures,
+    ws_login_record_failure,
+};
 #[cfg(test)]
 pub(crate) use rim_auth::insert_test_session_for_router;
 pub use rim_portrait_api::{rim_byok_get, rim_byok_post, rim_portrait_image, rim_portrait_regen};

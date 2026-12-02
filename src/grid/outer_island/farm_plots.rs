@@ -299,6 +299,9 @@ pub fn apply_tend_farm_plot(
     let Some(plot) = delta.farm_plots.get_mut(&target_key) else {
         return Err("找不到這片田壟紀錄。".to_string());
     };
+    if plot.owner_id != aid {
+        return Err("這片田壟由他人耕作照料，不可擅自越界動手。".to_string());
+    }
     if plot.node_id != node.id {
         return Err("須站在田壟所在地塊旁方能澆水除草。".to_string());
     }
@@ -354,6 +357,9 @@ pub fn apply_harvest_farm_plot(
     let Some(plot) = delta.farm_plots.get(&target_key).cloned() else {
         return Err("找不到這片田壟紀錄。".to_string());
     };
+    if plot.owner_id != aid {
+        return Err("這片田壟屬於他人耕作，不可越界盜收作物。".to_string());
+    }
     if plot.node_id != node.id {
         return Err("須親自走到田壟邊才能動手收割。".to_string());
     }

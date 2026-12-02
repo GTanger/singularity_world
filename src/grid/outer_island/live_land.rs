@@ -660,6 +660,9 @@ pub fn try_apply_live_land_action(
     match action {
         "repair_river_bridge" => {
             ensure_live_land_seeded(doc, delta, clock.game_days);
+            if node.indoor || node.dungeon {
+                return Some(Err("須走到戶外溪河渡口橋畔方能動工搶修木橋。".to_string()));
+            }
             let target_cid = param
                 .trim()
                 .parse::<u32>()
@@ -668,6 +671,15 @@ pub fn try_apply_live_land_action(
             let Some(cid) = target_cid else {
                 return Some(Err("附近並無受損待修的溪河木橋。".to_string()));
             };
+            let within_reach = cid == node.cell_id
+                || node
+                    .exits
+                    .iter()
+                    .filter_map(|ex| doc.nodes.get(&ex.to))
+                    .any(|dst| dst.cell_id == cid);
+            if !within_reach {
+                return Some(Err("須親自走到受損溪河木橋所在或鄰接渡口方能動工搶修。".to_string()));
+            }
             let needs_repair = delta
                 .live_land
                 .cells
@@ -861,6 +873,11 @@ pub fn try_apply_live_land_action(
             } else {
                 return Some(Err("眼前並無破損待修的空屋。".to_string()));
             };
+            let within_reach = target_nid == node.id
+                || node.exits.iter().any(|ex| ex.to == target_nid);
+            if !within_reach {
+                return Some(Err("須親自走到這棟破損空屋前才能動手添料修繕。".to_string()));
+            }
             if !delta.live_land.house_integrity.contains_key(&target_nid) {
                 return Some(Err(
                     "這棟屋舍尚未達到破損修繕程度或已有住戶承買。".to_string()
