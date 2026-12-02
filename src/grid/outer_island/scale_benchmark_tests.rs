@@ -974,19 +974,20 @@ fn player_view_only_exposes_adjacent_outdoor_crowd_never_whole_town() {
     // 建立測試玩家站於白鷗港臨河酒館街，並將一批活人分置於相鄰街道與隔河遠處廣場／北門
     let tavern_st = "oi:white_gull_harbor:tavern_st";
     let node = &doc.nodes[tavern_st];
-    let adjacent_set: std::collections::HashSet<&str> = node
+    let mut allowed_set: std::collections::HashSet<&str> = node
         .exits
         .iter()
         .filter_map(|ex| {
             let nd = doc.nodes.get(&ex.to)?;
-            if !nd.indoor && !nd.dungeon && ex.to != tavern_st {
+            if !nd.indoor && !nd.dungeon {
                 Some(ex.to.as_str())
             } else {
                 None
             }
         })
         .collect();
-    assert!(!adjacent_set.is_empty(), "tavern_st must have adjacent outdoor exits");
+    allowed_set.insert(tavern_st);
+    assert!(allowed_set.len() > 1, "tavern_st must have adjacent outdoor exits");
 
     let distant_nodes = [
         "oi:white_gull_harbor:plaza",
@@ -1019,9 +1020,18 @@ fn player_view_only_exposes_adjacent_outdoor_crowd_never_whole_town() {
     assert!(crowd.len() <= 24, "adjacent outdoor crowd must be capped <= 24, got {}", crowd.len());
     for entry in crowd {
         let nid = entry["node_id"].as_str().unwrap_or("");
+        let dist_m = entry["dist_m"].as_f64().unwrap_or(999.0);
         assert!(
-            adjacent_set.contains(nid),
-            "player view leaked non-adjacent town_outdoor_npc at {nid} (allowed: {adjacent_set:?})"
+            dist_m <= 56.5,
+            "player view leaked outdoor actor beyond 56m sight radius: {nid} dist={dist_m}"
+        );
+        assert!(
+            nid != "oi:white_gull_harbor:plaza" && nid != "oi:white_gull_harbor:north_gate",
+            "player view leaked distant outdoor actor at {nid}"
+        );
+        assert!(
+            allowed_set.contains(nid),
+            "player view leaked non-adjacent town_outdoor_npc at {nid} (allowed: {allowed_set:?})"
         );
     }
 }

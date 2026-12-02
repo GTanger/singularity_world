@@ -28,7 +28,7 @@ pub const NPC_SIGHT_OUTER_TILES: f64 = 11.2;
 pub const ACTIVE_BUBBLE_RADIUS_TILES: f64 = 22.0;
 pub const PLAYER_ACTIVE_WINDOW_SECS: i64 = 120;
 const MAX_ACTIVE_BUBBLE_NPCS_PER_PLAYER: usize = 48;
-const MAX_VISIBLE_5M_ACTORS: usize = 40;
+const MAX_VISIBLE_5M_ACTORS: usize = 24;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VisibleActor5mPayload {
@@ -254,7 +254,7 @@ fn deterministic_street_spot(
         let rad = 0.45 + ((seed.wrapping_add(attempt * 19) % 24) as f64) * 0.14;
         let cx = anchor[0] + ang.cos() * rad;
         let cy = anchor[1] + ang.sin() * rad;
-        if !can_stand_at_5m(world, cx, cy) {
+        if !can_stand_at_5m(world, cx, cy) || !has_5m_sight_line(world, anchor[0], anchor[1], cx, cy) {
             continue;
         }
         let overlaps = occupied
@@ -775,6 +775,22 @@ mod tests {
             "mover must not overlap solid body: sep={sep:.4} < {MIN_ACTOR_SEP_TILES}"
         );
         assert!(can_stand_at_5m(world, nx, ny));
+
+        // 被多人密集環繞時仍可借過脫困（不原地鎖死且嚴守地形可站立）
+        let ring: Vec<[f64; 2]> = (0..8)
+            .map(|i| {
+                let a = (i as f64) * std::f64::consts::FRAC_PI_4;
+                [start_x + a.cos() * 0.19, start_y + a.sin() * 0.19]
+            })
+            .collect();
+        let ([sx, sy], _ang2, blocked2) = step_5m_dir_with_bodies(
+            world, start_x, start_y, 1.0, 0.0, 0.35, true, &ring,
+        );
+        assert!(
+            !blocked2 && (sx - start_x).hypot(sy - start_y) > 0.05,
+            "surrounded mover must squeeze past dense crowd rather than deadlock"
+        );
+        assert!(can_stand_at_5m(world, sx, sy));
     }
 
     #[test]

@@ -2354,3 +2354,18 @@ button, input, select {
   display: flex;
   gap: 8px;
 }
+
+@media (max-width: 960px) {
+  .m5-pill,
+  .in1m-pill,
+  .oi-close-x {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .oi-place-pill,
+  .oi-happening-btn,
+  .oi-here-tab,
+  .oi-person-btn {
+    min-height: 44px;
+  }
+}

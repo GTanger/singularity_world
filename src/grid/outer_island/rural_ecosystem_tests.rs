@@ -638,7 +638,7 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
     )
     .expect("queue wait again");
     assert!(delta.actors[&aid].waiting_transit.is_some());
-    // 徒步走出 10 格（50 公尺）自動取消候車
+    // 徒步走出 10 格（50 公尺，歷時 12 秒合乎奔跑物理上限）自動取消候車
     let walk_msg = super::map_walk::handle_player_move_request(
         &doc,
         &mut delta,
@@ -649,7 +649,7 @@ fn wait_at_stop_never_teleports_vehicle_and_auto_boards_on_arrival() {
         Some(18199.5),
         "pos_5m",
         None,
-        15_000,
+        22_000,
     )
     .expect("walk 50m away");
     assert!(walk_msg.contains("取消候車"), "got: {walk_msg}");

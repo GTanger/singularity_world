@@ -252,13 +252,15 @@ pub fn step_5m_dir_with_bodies(
         let nx = cur_x + mx * sub_d;
         let ny = cur_y + my * sub_d;
         let mut moved = false;
-        if can_stand_at_5m(world, nx, cur_y)
+        if (nx - cur_x).abs() > 1e-6
+            && can_stand_at_5m(world, nx, cur_y)
             && !is_blocked_by_actor_bodies(nx, cur_y, cur_x, cur_y, bodies)
         {
             cur_x = nx;
             moved = true;
         }
-        if can_stand_at_5m(world, cur_x, ny)
+        if (ny - cur_y).abs() > 1e-6
+            && can_stand_at_5m(world, cur_x, ny)
             && !is_blocked_by_actor_bodies(cur_x, ny, cur_x, cur_y, bodies)
         {
             cur_y = ny;
@@ -271,9 +273,9 @@ pub fn step_5m_dir_with_bodies(
             if allow_sidestep || blocked_by_person {
                 let base_ang = my.atan2(mx);
                 let offsets: &[f64] = if allow_sidestep {
-                    &[0.65, -0.65, 1.25, -1.25]
+                    &[0.55, -0.55, 1.05, -1.05, 1.50, -1.50]
                 } else {
-                    &[0.72, -0.72, 1.18, -1.18]
+                    &[0.65, -0.65, 1.15, -1.15, 1.50, -1.50]
                 };
                 let slide_d = if allow_sidestep { sub_d } else { sub_d * 0.78 };
                 for &off in offsets {
@@ -289,6 +291,16 @@ pub fn step_5m_dir_with_bodies(
                         my = sa.sin();
                         moved = true;
                         break;
+                    }
+                }
+                // 多人密集包圍（如港務北棧早晚高峰人潮）無縫可繞時，允許降速 0.45x 側身借過（仍嚴守地形碰撞、單人擋路不觸發）
+                if !moved && blocked_by_person && bodies.len() >= 2 {
+                    let sq_x = cur_x + mx * (sub_d * 0.45);
+                    let sq_y = cur_y + my * (sub_d * 0.45);
+                    if can_stand_at_5m(world, sq_x, sq_y) {
+                        cur_x = sq_x;
+                        cur_y = sq_y;
+                        moved = true;
                     }
                 }
             }

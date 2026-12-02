@@ -38,39 +38,47 @@ const AMBIENT_PUSH_MS: u64 = 3_200;
 const LEASE_TOUCH_MS: u64 = 10_000;
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type")]
 enum ClientWsCmd {
+    #[serde(rename = "intent_5m")]
     Intent5m {
         gx: f32,
         gy: f32,
         #[serde(default)]
         run: bool,
     },
+    #[serde(rename = "vel_5m")]
     Vel5m {
         dx: f32,
         dy: f32,
         #[serde(default)]
         run: bool,
     },
+    #[serde(rename = "stop_5m")]
     Stop5m {},
+    #[serde(rename = "door_dock")]
     DoorDock {
         to: String,
         #[serde(default)]
         run: bool,
     },
+    #[serde(rename = "intent_1m")]
     Intent1m {
         gx: f32,
         gy: f32,
         #[serde(default)]
         run: bool,
     },
+    #[serde(rename = "vel_1m")]
     Vel1m {
         dx: f32,
         dy: f32,
         #[serde(default)]
         run: bool,
     },
+    #[serde(rename = "stop_1m")]
     Stop1m {},
+    #[serde(rename = "door_1m")]
     Door1m {
         to: String,
         #[serde(default)]
@@ -78,10 +86,12 @@ enum ClientWsCmd {
         #[serde(default)]
         run: bool,
     },
+    #[serde(rename = "ping")]
     Ping {
         #[serde(default)]
         ts: u64,
     },
+    #[serde(rename = "resync")]
     Resync {},
 }
 
@@ -541,8 +551,17 @@ async fn handle_island_socket(mut socket: WebSocket, pid: String) {
                 last_client_activity = Instant::now();
                 match frame {
                     Message::Text(txt) => {
-                        let Ok(cmd) = serde_json::from_str::<ClientWsCmd>(txt.as_str()) else {
-                            continue;
+                        let cmd = match serde_json::from_str::<ClientWsCmd>(txt.as_str()) {
+                            Ok(c) => c,
+                            Err(err) => {
+                                tracing::warn!(
+                                    pid = %sess.pid,
+                                    error = %err,
+                                    payload = %txt.chars().take(120).collect::<String>(),
+                                    "[island_ws] ignored malformed client command"
+                                );
+                                continue;
+                            }
                         };
                         if !handle_client_cmd(&mut socket, &mut sess, cmd).await {
                             break;
@@ -998,5 +1017,30 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
     }
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientWsCmd;
+
+    #[test]
+    fn client_ws_cmd_deserializes_all_wire_command_types() {
+        let samples = [
+            r#"{"type":"intent_5m","gx":28566.5,"gy":18199.5,"run":false}"#,
+            r#"{"type":"vel_5m","dx":-1.0,"dy":0.0,"run":true}"#,
+            r#"{"type":"stop_5m"}"#,
+            r#"{"type":"door_dock","to":"oi:white_gull_harbor:saltwave_shack","run":false}"#,
+            r#"{"type":"intent_1m","gx":4.5,"gy":6.5,"run":false}"#,
+            r#"{"type":"vel_1m","dx":0.0,"dy":1.0,"run":true}"#,
+            r#"{"type":"stop_1m"}"#,
+            r#"{"type":"door_1m","to":"oi:white_gull_harbor:dock","door_dir":"S","run":false}"#,
+            r#"{"type":"ping","ts":123456}"#,
+            r#"{"type":"resync"}"#,
+        ];
+        for raw in samples {
+            let parsed = serde_json::from_str::<ClientWsCmd>(raw);
+            assert!(parsed.is_ok(), "failed to parse WS wire command: {raw} -> {parsed:?}");
+        }
+    }
 }
 

@@ -781,25 +781,26 @@
     }
 
     function checkPendingArrival() {
+      var inGrace = performance.now() < (state.pendingIntentGraceUntil || 0);
       if (state.pendingTalkId) {
         var tNpc = state.npcMap.get(state.pendingTalkId);
-        if (tNpc && Math.hypot(state.serverX - tNpc.serverX, state.serverY - tNpc.serverY) <= 1.95) {
+        if (tNpc && Math.hypot(state.serverX - tNpc.serverX, state.serverY - tNpc.serverY) <= 2.25) {
           var tid = state.pendingTalkId;
           state.pendingTalkId = null;
           sendIntentNow('stop_1m', null, null, false, '', '');
           onTalkPerson(tid);
-        } else if (!state.serverMoving) {
+        } else if (!state.serverMoving && !inGrace) {
           state.pendingTalkId = null;
         }
       }
       if (state.pendingObjectId) {
         var tObj = state.objects.find(function (o) { return o.id === state.pendingObjectId; });
-        if (tObj && (Math.hypot(state.serverX - tObj.standX, state.serverY - tObj.standY) <= 1.35 || Math.hypot(state.serverX - tObj.x, state.serverY - tObj.y) <= 1.95)) {
+        if (tObj && (Math.hypot(state.serverX - tObj.standX, state.serverY - tObj.standY) <= 1.35 || Math.hypot(state.serverX - tObj.x, state.serverY - tObj.y) <= 2.15)) {
           var oid = state.pendingObjectId;
           state.pendingObjectId = null;
           sendIntentNow('stop_1m', null, null, false, '', '');
           onInspectObject(oid);
-        } else if (!state.serverMoving) {
+        } else if (!state.serverMoving && !inGrace) {
           state.pendingObjectId = null;
         }
       }
@@ -954,6 +955,7 @@
         state.runFast = !!runFast;
         state.pendingObjectId = obj.id;
         state.pendingTalkId = null;
+        state.pendingIntentGraceUntil = performance.now() + 650;
         sendIntentNow('intent_1m', sx2, sy2, !!runFast, '', '');
       }
     }
@@ -1051,6 +1053,7 @@
             state.runFast = isDouble;
             state.pendingTalkId = npc.id;
             state.pendingObjectId = null;
+            state.pendingIntentGraceUntil = performance.now() + 650;
             sendIntentNow('intent_1m', npc.serverX, npc.serverY, isDouble, '', '');
           }
           return;
@@ -1098,6 +1101,20 @@
       cam.tilePx = Math.max(MIN_TILE_PX, Math.min(MAX_TILE_PX, cam.tilePx * factor));
     }, { passive: false });
 
+    var OPPOSITE_KEYS = {
+      w: ['s', 'arrowdown'], arrowup: ['s', 'arrowdown'],
+      s: ['w', 'arrowup'], arrowdown: ['w', 'arrowup'],
+      a: ['d', 'arrowright'], arrowleft: ['d', 'arrowright'],
+      d: ['a', 'arrowleft'], arrowright: ['a', 'arrowleft']
+    };
+    function clearMoveKeys() {
+      ['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].forEach(function (k) {
+        keys.delete(k);
+      });
+    }
+    function onWinBlur() { clearMoveKeys(); }
+    function onVisChange() { if (document.hidden) clearMoveKeys(); }
+
     function onKeyDown(e) {
       if (destroyed || frozen) return;
       var tag = e.target && e.target.tagName;
@@ -1108,11 +1125,19 @@
         dockDoorNow(state.activeDoor, false);
         return;
       }
-      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) keys.add(k);
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) {
+        if (OPPOSITE_KEYS[k]) {
+          OPPOSITE_KEYS[k].forEach(function (opp) { keys.delete(opp); });
+          if (k.indexOf('arrow') === 0) e.preventDefault();
+        }
+        keys.add(k);
+      }
     }
     function onKeyUp(e) { keys.delete(e.key.toLowerCase()); }
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWinBlur);
+    document.addEventListener('visibilitychange', onVisChange);
 
     var ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     if (ro) ro.observe(root);
@@ -1368,6 +1393,8 @@
         if (ro) ro.disconnect();
         window.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('keyup', onKeyUp);
+        window.removeEventListener('blur', onWinBlur);
+        document.removeEventListener('visibilitychange', onVisChange);
       }
     };
   }
