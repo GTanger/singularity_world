@@ -347,3 +347,44 @@ fn same_ms_vel_1m_cannot_speed_hack() {
         st.y
     );
 }
+
+#[test]
+fn r104_indoor_run_substep_never_tunnels_through_actor_body() {
+    let doc = load_static_world_doc();
+    let clk = current_solar_clock();
+    let tavern_id = "oi:white_gull_harbor:rusty_anchor_tavern";
+    let mut delta = IslandWorldDelta::default();
+    let mut player =
+        make_indoor_test_actor("pl:runner", tavern_id, Some("runner"), 401, clk.real_unix);
+    player.indoor_1m.node_id = Some(tavern_id.to_string());
+    player.indoor_1m.xy = Some([6.5, 10.5]);
+    player.indoor_1m.last_tick_ms = 1_700_000_000_000;
+    let mut npc = make_indoor_test_actor("npc:blocker", tavern_id, None, 402, clk.real_unix);
+    npc.indoor_1m.node_id = Some(tavern_id.to_string());
+    npc.indoor_1m.xy = Some([7.4, 10.5]);
+    delta.upsert_actor(player);
+    delta.upsert_actor(npc);
+
+    // 250ms running jump (0.95m) directly east at NPC 0.90m ahead MUST stop before NPC, never tunnel past!
+    let st = dispatch_actor_1m_intent(
+        &doc,
+        &mut delta,
+        &clk,
+        "pl:runner",
+        Move1mIntentInput {
+            mode: "vel_1m",
+            target_node: "",
+            door_dir: "",
+            gx: Some(1.0),
+            gy: Some(0.0),
+            run: true,
+            now_ms: 1_700_000_000_250,
+        },
+    )
+    .expect("vel_1m run");
+    assert!(
+        st.x < 7.4 && (7.4 - st.x) >= 0.80,
+        "running indoors must stop cleanly before NPC body without tunneling: x={}",
+        st.x
+    );
+}

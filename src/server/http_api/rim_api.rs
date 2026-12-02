@@ -25,7 +25,7 @@ use crate::grid::substrate::rim_world::{
 };
 use crate::grid::substrate::runtime;
 
-use super::rim_auth::{build_sky_time_payload, resolve_viewer_pid};
+use super::rim_auth::{build_sky_time_payload, resolve_viewer_pid_async};
 
 const MAX_MICRO_SPAN: i32 = 84;
 
@@ -381,7 +381,7 @@ fn build_selection_card(
 
 pub async fn rim_state(headers: HeaderMap, Query(q): Query<RimStateQuery>) -> Response {
     let rt = runtime::global();
-    let viewer_pid = resolve_viewer_pid(&headers);
+    let viewer_pid = resolve_viewer_pid_async(&headers).await;
     let Ok(mut world) = global_rim().lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -632,7 +632,7 @@ pub async fn rim_state(headers: HeaderMap, Query(q): Query<RimStateQuery>) -> Re
 }
 
 pub async fn rim_cmd(headers: HeaderMap, Json(body): Json<RimCmdBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先登入角色" })),

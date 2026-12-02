@@ -39,6 +39,14 @@ pub(crate) fn is_admin_authorized(cfg: &config::Server, query: &AdminQuery) -> b
     is_admin_key_valid(cfg, query.mg_key.as_deref())
 }
 
+pub(crate) fn is_admin_headers_or_query_authorized(
+    cfg: &config::Server,
+    headers: &HeaderMap,
+    query: &AdminQuery,
+) -> bool {
+    is_admin_request_authorized(cfg, headers, None) || is_admin_authorized(cfg, query)
+}
+
 pub(crate) fn is_admin_request_authorized(
     cfg: &config::Server,
     headers: &HeaderMap,
@@ -75,9 +83,7 @@ pub async fn wipe_entities(
     headers: HeaderMap,
     Query(q): Query<AdminQuery>,
 ) -> impl IntoResponse {
-    if !is_admin_request_authorized(&state.cfg, &headers, None)
-        && !is_admin_authorized(&state.cfg, &q)
-    {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權的管理操作"})),

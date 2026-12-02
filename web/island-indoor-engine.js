@@ -700,6 +700,10 @@
         if (ex) {
           ex.name = nm;
           ex.glyph = gl;
+          ex.role = a.role || ex.role || '';
+          ex.race = a.race || ex.race || '';
+          ex.is_player = !!a.is_player;
+          ex.node_id = a.node_id || ex.node_id || '';
           ex.serverX = a.x;
           ex.serverY = a.y;
           ex.serverMoving = !!a.moving;
@@ -711,6 +715,10 @@
             actorId: a.actor_id || pid,
             name: nm,
             glyph: gl,
+            role: a.role || '',
+            race: a.race || '',
+            is_player: !!a.is_player,
+            node_id: a.node_id || '',
             x: a.x,
             y: a.y,
             serverX: a.x,
@@ -746,12 +754,17 @@
         var ex = state.npcMap.get(pid);
         if (ex) {
           ex.name = nm; ex.glyph = gl;
+          ex.role = a.role || ex.role || '';
+          ex.race = a.race || ex.race || '';
+          ex.is_player = !!a.is_player;
+          ex.node_id = a.node_id || ex.node_id || '';
           ex.serverX = a.x; ex.serverY = a.y;
           ex.serverMoving = !!a.moving;
           ex.leaving = false; ex.targetAlpha = 1.0;
         } else {
           state.npcMap.set(pid, {
             id: pid, actorId: a.actor_id || pid, name: nm, glyph: gl,
+            role: a.role || '', race: a.race || '', is_player: !!a.is_player, node_id: a.node_id || '',
             x: a.x, y: a.y, serverX: a.x, serverY: a.y,
             serverMoving: !!a.moving, alpha: 0.15, targetAlpha: 1.0, leaving: false
           });
@@ -784,7 +797,8 @@
       var inGrace = performance.now() < (state.pendingIntentGraceUntil || 0);
       if (state.pendingTalkId) {
         var tNpc = state.npcMap.get(state.pendingTalkId);
-        if (tNpc && Math.hypot(state.serverX - tNpc.serverX, state.serverY - tNpc.serverY) <= 2.25) {
+        var talkDist = tNpc ? Math.hypot(state.serverX - tNpc.serverX, state.serverY - tNpc.serverY) : Infinity;
+        if (tNpc && (talkDist <= 3.0 || (!state.serverMoving && !inGrace && talkDist <= 3.6))) {
           var tid = state.pendingTalkId;
           state.pendingTalkId = null;
           sendIntentNow('stop_1m', null, null, false, '', '');
@@ -1021,6 +1035,16 @@
           cam.x = dragCamX - dx / cam.tilePx; cam.y = dragCamY - dy / cam.tilePx;
           btnCenter.classList.remove('active');
         }
+      } else {
+        var hoverHit = false;
+        var hRad = Math.max(24, cam.tilePx * 0.52);
+        for (var hni = 0; hni < state.npcs.length; hni++) {
+          var hnpc = state.npcs[hni];
+          if (hnpc.leaving) continue;
+          var hnsp = w2s(hnpc.x, hnpc.y);
+          if (Math.hypot(sx - hnsp[0], sy - hnsp[1]) <= hRad) { hoverHit = true; break; }
+        }
+        canvas.style.cursor = hoverHit ? 'pointer' : '';
       }
     });
 
@@ -1054,24 +1078,32 @@
         }
       }
 
-      // 2. 點 NPC 圓牌 -> 遙控走到身旁交談
+      // 2. 點 NPC 圓牌 -> 近身直接開啟對話視窗，較遠則先步行靠近並自動開啟（含櫃台對面）
+      var hitNpc = null;
+      var hitNpcDist = Math.max(24, cam.tilePx * 0.52);
       for (var ni = 0; ni < state.npcs.length; ni++) {
         var npc = state.npcs[ni];
         if (npc.leaving) continue;
         var nsp = w2s(npc.x, npc.y);
-        if (Math.hypot(sx - nsp[0], sy - nsp[1]) <= Math.max(20, cam.tilePx * 0.48)) {
-          if (Math.hypot(state.serverX - npc.serverX, state.serverY - npc.serverY) <= 1.9) {
-            state.pendingTalkId = null;
-            onTalkPerson(npc.id);
-          } else {
-            state.runFast = isDouble;
-            state.pendingTalkId = npc.id;
-            state.pendingObjectId = null;
-            state.pendingIntentGraceUntil = performance.now() + 650;
-            sendIntentNow('intent_1m', npc.serverX, npc.serverY, isDouble, '', '');
-          }
-          return;
+        var nd = Math.hypot(sx - nsp[0], sy - nsp[1]);
+        if (nd <= hitNpcDist) {
+          hitNpcDist = nd;
+          hitNpc = npc;
         }
+      }
+      if (hitNpc) {
+        if (Math.hypot(state.serverX - hitNpc.serverX, state.serverY - hitNpc.serverY) <= 2.6) {
+          state.pendingTalkId = null;
+          sendIntentNow('stop_1m', null, null, false, '', '');
+          onTalkPerson(hitNpc.id);
+        } else {
+          state.runFast = isDouble;
+          state.pendingTalkId = hitNpc.id;
+          state.pendingObjectId = null;
+          state.pendingIntentGraceUntil = performance.now() + 650;
+          sendIntentNow('intent_1m', hitNpc.serverX, hitNpc.serverY, isDouble, '', '');
+        }
+        return;
       }
 
       // 3. 點地上物件標籤 -> 走到旁邊檢視
@@ -1395,6 +1427,9 @@
       setViewportInset: function (inset) {
         viewportInset.right = Math.max(0, Number(inset && inset.right) || 0);
         viewportInset.bottom = Math.max(0, Number(inset && inset.bottom) || 0);
+      },
+      findVisibleActorById: function (pid) {
+        return state.npcMap.get(String(pid)) || null;
       },
       walkToExit: function (nodeId, runFast) {
         if (!state.grid) return { ok: false };

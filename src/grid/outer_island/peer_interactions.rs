@@ -48,7 +48,8 @@ pub fn apply_peer_direct_speech(
     let (node_id, sp_name, sp_race, sp_langs) = {
         let sp = delta.actors.get(&sp_aid).ok_or("找不到說話者")?;
         let tg = delta.actors.get(&tg_aid).ok_or("對方已不在場")?;
-        if !tg.alive || tg.node_id != sp.node_id {
+        let world5m = super::town_5m_world::compiled_town_5m_world();
+        if !super::town_5m_visibility::is_actor_in_talk_reach(world5m, doc, delta, sp, tg) {
             return Err("對方已轉過街角走遠了。".to_string());
         }
         (

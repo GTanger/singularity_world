@@ -131,6 +131,7 @@ pub fn build_view_json(
                     ex.to_name.clone()
                 };
             let dst_cell_opt = dst_opt.and_then(|d| doc.cells.get(&d.cell_id.to_string()));
+            let to_5m_xy = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &ex.to);
             json!({
                 "dir": ex.dir,
                 "to": ex.to,
@@ -140,6 +141,7 @@ pub fn build_view_json(
                 "ambient_cue": ambient_cue,
                 "tread_heat": tread_heat,
                 "to_pos": dst_opt.map(|d| d.pos),
+                "to_5m_xy": to_5m_xy,
                 "to_cell_id": dst_opt.map(|d| d.cell_id),
                 "to_cell_title": dst_cell_opt.map(|c| c.title.as_str()),
                 "to_cell_center": dst_cell_opt.map(|c| c.center),
@@ -153,6 +155,7 @@ pub fn build_view_json(
         && viewer.unlocked_secrets.contains(&node.id)
     {
         let h_dst = doc.nodes.get(&hid.target);
+        let h_to_5m_xy = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &hid.target);
         exits_out.push(json!({
             "dir": hid.dir,
             "to": hid.target,
@@ -160,6 +163,7 @@ pub fn build_view_json(
             "kind": "secret",
             "ambient_cue": "石縫深處湧出微涼氣流",
             "to_pos": h_dst.map(|d| d.pos),
+            "to_5m_xy": h_to_5m_xy,
             "to_cell_id": h_dst.map(|d| d.cell_id),
             "to_indoor": h_dst.is_some_and(|d| d.indoor),
             "to_kind": h_dst.map(|d| d.kind.as_str()),
@@ -550,11 +554,12 @@ pub fn build_view_json(
     } else {
         &[]
     };
+    let anchor_5m_xy = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &node.id);
     let active_door_out = if !node.indoor && !node.dungeon {
         let [vx, vy] = viewer
             .world_5m_xy
             .map(|[x, y]| [f64::from(x), f64::from(y)])
-            .unwrap_or_else(|| super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &viewer.node_id));
+            .unwrap_or(anchor_5m_xy);
         viewer_slug
             .as_deref()
             .and_then(|s| door_registry.detect_active_door(world5m, s, vx, vy))
@@ -608,6 +613,7 @@ pub fn build_view_json(
             "indoor": node.indoor,
             "dungeon": node.dungeon,
             "pos": node.pos,
+            "anchor_5m_xy": anchor_5m_xy,
             "desc": live_desc,
             "happenings": super::living_presence::build_live_scene_happenings(doc, delta, viewer, node, clock),
             "npcs": visible_npcs,

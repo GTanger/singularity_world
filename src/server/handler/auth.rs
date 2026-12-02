@@ -27,24 +27,25 @@ pub(super) fn handle_login(conn: &WsConnection, msg: &ClientMsg) {
         conn.send_error("嘗試次數過多，請稍候 5 分鐘後再試。");
         return;
     }
+    const UNIFIED_LOGIN_ERR: &str = "帳號或密碼不正確，請重新確認。";
     let Ok(ent) = db::get_entity(&msg.player_id) else {
         crate::server::http_api::ws_login_record_failure(&msg.player_id);
-        conn.send_error(gametext::client("login_not_found"));
+        conn.send_error(gametext::client("login_verify_failed"));
         return;
     };
     let Some(ent) = ent else {
         crate::server::http_api::ws_login_record_failure(&msg.player_id);
-        conn.send_error(gametext::client("login_not_found"));
+        conn.send_error(UNIFIED_LOGIN_ERR);
         return;
     };
     if !matches!(ent.kind, crate::entity::EntityKind::Player) {
         crate::server::http_api::ws_login_record_failure(&msg.player_id);
-        conn.send_error(gametext::client("login_not_player"));
+        conn.send_error(UNIFIED_LOGIN_ERR);
         return;
     }
     if !db::has_password_for_entity(&msg.player_id) {
         crate::server::http_api::ws_login_record_failure(&msg.player_id);
-        conn.send_error(gametext::client("login_no_password"));
+        conn.send_error(UNIFIED_LOGIN_ERR);
         return;
     }
     let Ok(ok) = db::verify_password(&msg.player_id, &msg.password) else {
@@ -54,7 +55,7 @@ pub(super) fn handle_login(conn: &WsConnection, msg: &ClientMsg) {
     };
     if !ok {
         crate::server::http_api::ws_login_record_failure(&msg.player_id);
-        conn.send_error(gametext::client("login_wrong_password"));
+        conn.send_error(UNIFIED_LOGIN_ERR);
         return;
     }
     crate::server::http_api::ws_login_clear_failures(&msg.player_id);

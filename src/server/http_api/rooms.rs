@@ -1,13 +1,13 @@
 //! 房間 CRUD + 出口 + rooms.json。
 
 use axum::extract::{Json, Path, Query};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 
 use crate::{db, model, store};
 
-use super::admin::{AdminQuery, is_admin_authorized};
+use super::admin::{AdminQuery, is_admin_headers_or_query_authorized};
 
 // ── /data/rooms.json ──
 
@@ -71,9 +71,10 @@ pub async fn rooms_data() -> impl IntoResponse {
 
 pub async fn list_rooms(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -112,10 +113,11 @@ pub struct CreateRoomReq {
 
 pub async fn create_room(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Json(body): Json<CreateRoomReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -169,10 +171,11 @@ pub async fn create_room(
 
 pub async fn get_room_admin(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -218,11 +221,12 @@ pub struct UpdateRoomReq {
 
 pub async fn update_room(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Path(id): Path<String>,
     Json(body): Json<UpdateRoomReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -257,10 +261,11 @@ pub async fn update_room(
 
 pub async fn delete_room(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -293,11 +298,12 @@ pub struct RenameRoomReq {
 
 pub async fn rename_room(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Path(id): Path<String>,
     Json(body): Json<RenameRoomReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -330,11 +336,12 @@ pub struct AddExitReq {
 
 pub async fn add_exit(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Path(id): Path<String>,
     Json(body): Json<AddExitReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -381,10 +388,11 @@ pub async fn add_exit(
 
 pub async fn remove_exit(
     axum::extract::State(state): axum::extract::State<crate::server::run::AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Path((from_id, direction)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_headers_or_query_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),

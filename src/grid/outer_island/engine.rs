@@ -637,14 +637,8 @@ impl IslandEngine {
             if let Err(e) = super::live_tide::check_speaker_ready_to_talk(sp) {
                 return Some(Err(e));
             }
-            let co_present = t.alive
-                && t.setup_done
-                && t.node_id == sp.node_id
-                && guard
-                    .node_occupants
-                    .get(&sp.node_id)
-                    .is_some_and(|occ| occ.contains(&tid));
-            if !co_present {
+            let world5m = super::town_5m_world::compiled_town_5m_world();
+            if !super::town_5m_visibility::is_actor_in_talk_reach(world5m, &self.doc, &guard, sp, t) {
                 return Some(Err("對方此刻已走遠，不在你的視線範圍內。".to_string()));
             }
             let shown_name = if sp.is_acquainted_with(&tid) || t.is_acquainted_with(&sp_aid) {
@@ -778,14 +772,10 @@ impl IslandEngine {
             .get(&p_node_id)
             .ok_or("四周霧氣迷濛，暫時辨不清方位。")?;
 
-        let co_present = guard
-            .node_occupants
-            .get(&p_node_id)
-            .is_some_and(|occ| occ.contains(&target_aid))
-            && guard
-                .actors
-                .get(&target_aid)
-                .is_some_and(|t| t.alive && t.setup_done && t.node_id == p_node_id);
+        let world5m = super::town_5m_world::compiled_town_5m_world();
+        let co_present = guard.actors.get(&speaker_aid).zip(guard.actors.get(&target_aid)).is_some_and(|(sp, t)| {
+            super::town_5m_visibility::is_actor_in_talk_reach(world5m, &self.doc, &guard, sp, t)
+        });
         if !co_present {
             return Err("對方此刻已走遠，不在你的視線範圍內。".to_string());
         }
@@ -1020,10 +1010,10 @@ impl IslandEngine {
                 (sp.node_id.clone(), sp.display_name.clone())
             };
 
-            let co_present = working
-                .actors
-                .get(&target_aid)
-                .is_some_and(|t| t.alive && t.node_id == p_node_id);
+            let world5m = super::town_5m_world::compiled_town_5m_world();
+            let co_present = working.actors.get(&speaker_aid).zip(working.actors.get(&target_aid)).is_some_and(|(sp, t)| {
+                super::town_5m_visibility::is_actor_in_talk_reach(world5m, doc, working, sp, t)
+            });
             if !co_present {
                 return Err("話音未落，對方已轉過街角走遠了。".to_string());
             }

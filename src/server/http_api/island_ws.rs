@@ -28,7 +28,7 @@ use crate::grid::outer_island::town_5m_visibility::{
 use crate::grid::outer_island::town_5m_world::compiled_town_5m_world;
 
 use super::island_ws_delta::VisibilityDeltaTracker;
-use super::rim_auth::resolve_viewer_pid;
+use super::rim_auth::resolve_viewer_pid_async;
 
 const DELTA_TICK_MS: u64 = 125;
 const WS_PING_INTERVAL_SECS: u64 = 20;
@@ -547,7 +547,7 @@ pub async fn island_ws_get(headers: HeaderMap, ws: WebSocketUpgrade) -> Response
                 .into_response();
         }
     }
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先向港務官核對通行身分。" })),

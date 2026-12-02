@@ -274,7 +274,11 @@ async fn require_player_session(
     let is_admin =
         http_api::is_admin_request_authorized(&state.cfg, req.headers(), req.uri().query());
     let is_creator = http_api::is_creator_token_authorized(req.headers(), req.uri().query());
-    let has_session = is_admin || is_creator || http_api::resolve_viewer_pid(req.headers()).is_some();
+    let has_session = is_admin
+        || is_creator
+        || http_api::resolve_viewer_pid_async(req.headers())
+            .await
+            .is_some();
     if !has_session {
         if is_browser_navigation(&req) {
             return Redirect::to("/").into_response();

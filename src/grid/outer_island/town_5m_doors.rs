@@ -508,7 +508,7 @@ pub fn dock_actor_with_door(
         });
     }
 
-    let bodies = collect_nearby_outdoor_bodies(doc, delta, aid, cur[0], cur[1], 4.5);
+    let bodies = collect_nearby_outdoor_bodies(world, doc, delta, aid, cur[0], cur[1], 4.5);
     let mut state = {
         let a = delta
             .actors
@@ -641,9 +641,13 @@ pub fn dispatch_actor_5m_intent(
         return dock_actor_with_door(world, doc, delta, clock, aid, target_node, run, now_ms);
     }
 
-    let cur_xy = delta.actors.get(aid).and_then(|a| a.world_5m_xy).map(|[x, y]| [f64::from(x), f64::from(y)]);
+    let cur_xy = delta.actors.get(aid).map(|a| {
+        a.world_5m_xy
+            .map(|[x, y]| [f64::from(x), f64::from(y)])
+            .unwrap_or_else(|| resolve_node_anchor_5m(world, doc, &a.node_id))
+    });
     let bodies = if let Some([cx, cy]) = cur_xy {
-        collect_nearby_outdoor_bodies(doc, delta, aid, cx, cy, 4.5)
+        collect_nearby_outdoor_bodies(world, doc, delta, aid, cx, cy, 4.5)
     } else {
         Vec::new()
     };

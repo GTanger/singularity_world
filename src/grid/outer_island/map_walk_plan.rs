@@ -1,9 +1,8 @@
 //! 全島 `860×930` 地格步行可通性判斷、無雜湊初次播種與 8 向防斜切 A* 尋路。
 
-use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::clock_and_lang::SolarClockSnapshot;
 use super::island_substrate::{
@@ -27,7 +26,7 @@ struct WalkScratch {
     parent: Vec<u32>,
     epoch: u32,
     seed_hash: String,
-    path_cache: HashMap<PathCacheKey, Option<Rc<[[u16; 2]]>>>,
+    path_cache: HashMap<PathCacheKey, Option<Arc<[[u16; 2]]>>>,
 }
 
 impl WalkScratch {
@@ -54,9 +53,8 @@ impl WalkScratch {
     }
 }
 
-thread_local! {
-    static WALK_SCRATCH: RefCell<WalkScratch> = RefCell::new(WalkScratch::new(GRID_W * GRID_H));
-}
+static WALK_SCRATCH: LazyLock<Mutex<WalkScratch>> =
+    LazyLock::new(|| Mutex::new(WalkScratch::new(GRID_W * GRID_H)));
 
 #[inline]
 pub fn cell_id_at_tile(sub: &CompiledIslandSubstrate, gx: isize, gy: isize) -> Option<u32> {
@@ -510,119 +508,117 @@ fn plan_grid_walk_path_ext(
         Some((pos, t, rd))
     };
 
-    WALK_SCRATCH.with(|cell| {
-        let mut s = cell.borrow_mut();
-        if s.seed_hash != sub.seed_hash {
-            s.seed_hash = sub.seed_hash.clone();
-            s.path_cache.clear();
+    let mut s = WALK_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    if s.seed_hash != sub.seed_hash {
+        s.seed_hash = sub.seed_hash.clone();
+        s.path_cache.clear();
+    }
+    if cacheable && let Some(hit) = s.path_cache.get(&cache_key) {
+        return hit.as_ref().map(|arc| arc.to_vec());
+    }
+    let epoch = s.begin();
+    s.stamp[start_pos] = epoch;
+    s.g_score[start_pos] = 0;
+    s.parent[start_pos] = u32::MAX;
+
+    let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+    let adx = (goal_ok.0 - start_ok.0).unsigned_abs() as u32;
+    let ady = (goal_ok.1 - start_ok.1).unsigned_abs() as u32;
+    let h0 = adx.min(ady) * 14 + adx.abs_diff(ady) * 10;
+    heap.push(Reverse((h0, start_pos)));
+
+    const DIRS: [(isize, isize, bool); 8] = [
+        (1, 0, false),
+        (-1, 0, false),
+        (0, 1, false),
+        (0, -1, false),
+        (1, 1, true),
+        (1, -1, true),
+        (-1, 1, true),
+        (-1, -1, true),
+    ];
+
+    let expand_cap = max_cap;
+    let mut expanded = 0usize;
+    let mut found = false;
+    while let Some(Reverse((_, cur))) = heap.pop() {
+        if s.closed[cur] == epoch {
+            continue;
         }
-        if cacheable && let Some(hit) = s.path_cache.get(&cache_key) {
-            return hit.as_ref().map(|rc| rc.to_vec());
+        s.closed[cur] = epoch;
+        if cur == goal_pos {
+            found = true;
+            break;
         }
-        let epoch = s.begin();
-        s.stamp[start_pos] = epoch;
-        s.g_score[start_pos] = 0;
-        s.parent[start_pos] = u32::MAX;
+        expanded += 1;
+        if expanded > expand_cap {
+            break;
+        }
+        let cx = (cur % GRID_W) as isize;
+        let cy = (cur / GRID_W) as isize;
+        let cur_g = s.g_score[cur];
 
-        let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
-        let adx = (goal_ok.0 - start_ok.0).unsigned_abs() as u32;
-        let ady = (goal_ok.1 - start_ok.1).unsigned_abs() as u32;
-        let h0 = adx.min(ady) * 14 + adx.abs_diff(ady) * 10;
-        heap.push(Reverse((h0, start_pos)));
-
-        const DIRS: [(isize, isize, bool); 8] = [
-            (1, 0, false),
-            (-1, 0, false),
-            (0, 1, false),
-            (0, -1, false),
-            (1, 1, true),
-            (1, -1, true),
-            (-1, 1, true),
-            (-1, -1, true),
-        ];
-
-        let expand_cap = max_cap;
-        let mut expanded = 0usize;
-        let mut found = false;
-        while let Some(Reverse((_, cur))) = heap.pop() {
-            if s.closed[cur] == epoch {
+        for (dx, dy, diag) in DIRS {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            let Some((npos, t, rd)) = fast_walk(nx, ny) else {
+                continue;
+            };
+            if diag && (fast_walk(cx + dx, cy).is_none() || fast_walk(cx, cy + dy).is_none()) {
                 continue;
             }
-            s.closed[cur] = epoch;
-            if cur == goal_pos {
-                found = true;
-                break;
+            if s.closed[npos] == epoch {
+                continue;
             }
-            expanded += 1;
-            if expanded > expand_cap {
-                break;
+            let factor: u32 = if matches!(rd, ROAD_TOWN_COBBLE | ROAD_BRIDGE_OR_PIER) {
+                10
+            } else if rd == ROAD_COUNTRY_TRACK {
+                12
+            } else if t == TERRAIN_TREE {
+                26
+            } else {
+                18
+            };
+            let step_cost = if diag { (factor * 14) / 10 } else { factor };
+            let ng = cur_g.saturating_add(step_cost);
+            if s.stamp[npos] != epoch || ng < s.g_score[npos] {
+                s.stamp[npos] = epoch;
+                s.g_score[npos] = ng;
+                s.parent[npos] = cur as u32;
+                let hx = (goal_ok.0 - nx).unsigned_abs() as u32;
+                let hy = (goal_ok.1 - ny).unsigned_abs() as u32;
+                let h = ((hx.min(hy) * 14 + hx.abs_diff(hy) * 10) * 13) / 10;
+                heap.push(Reverse((ng.saturating_add(h), npos)));
             }
-            let cx = (cur % GRID_W) as isize;
-            let cy = (cur / GRID_W) as isize;
-            let cur_g = s.g_score[cur];
+        }
+    }
 
-            for (dx, dy, diag) in DIRS {
-                let nx = cx + dx;
-                let ny = cy + dy;
-                let Some((npos, t, rd)) = fast_walk(nx, ny) else {
-                    continue;
-                };
-                if diag && (fast_walk(cx + dx, cy).is_none() || fast_walk(cx, cy + dy).is_none()) {
-                    continue;
-                }
-                if s.closed[npos] == epoch {
-                    continue;
-                }
-                let factor: u32 = if matches!(rd, ROAD_TOWN_COBBLE | ROAD_BRIDGE_OR_PIER) {
-                    10
-                } else if rd == ROAD_COUNTRY_TRACK {
-                    12
-                } else if t == TERRAIN_TREE {
-                    26
-                } else {
-                    18
-                };
-                let step_cost = if diag { (factor * 14) / 10 } else { factor };
-                let ng = cur_g.saturating_add(step_cost);
-                if s.stamp[npos] != epoch || ng < s.g_score[npos] {
-                    s.stamp[npos] = epoch;
-                    s.g_score[npos] = ng;
-                    s.parent[npos] = cur as u32;
-                    let hx = (goal_ok.0 - nx).unsigned_abs() as u32;
-                    let hy = (goal_ok.1 - ny).unsigned_abs() as u32;
-                    let h = ((hx.min(hy) * 14 + hx.abs_diff(hy) * 10) * 13) / 10;
-                    heap.push(Reverse((ng.saturating_add(h), npos)));
-                }
-            }
-        }
-
-        if !found {
-            if cacheable {
-                if s.path_cache.len() >= 16_384 {
-                    s.path_cache.clear();
-                }
-                s.path_cache.insert(cache_key, None);
-            }
-            return None;
-        }
-        let mut rev = Vec::new();
-        let mut cur = goal_pos;
-        while cur != start_pos {
-            rev.push([(cur % GRID_W) as u16, (cur / GRID_W) as u16]);
-            let p = s.parent[cur];
-            if p == u32::MAX {
-                return None;
-            }
-            cur = p as usize;
-        }
-        rev.reverse();
+    if !found {
         if cacheable {
             if s.path_cache.len() >= 16_384 {
                 s.path_cache.clear();
             }
-            s.path_cache
-                .insert(cache_key, Some(Rc::from(rev.as_slice())));
+            s.path_cache.insert(cache_key, None);
         }
-        Some(rev)
-    })
+        return None;
+    }
+    let mut rev = Vec::new();
+    let mut cur = goal_pos;
+    while cur != start_pos {
+        rev.push([(cur % GRID_W) as u16, (cur / GRID_W) as u16]);
+        let p = s.parent[cur];
+        if p == u32::MAX {
+            return None;
+        }
+        cur = p as usize;
+    }
+    rev.reverse();
+    if cacheable {
+        if s.path_cache.len() >= 16_384 {
+            s.path_cache.clear();
+        }
+        s.path_cache
+            .insert(cache_key, Some(Arc::from(rev.as_slice())));
+    }
+    Some(rev)
 }

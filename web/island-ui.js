@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r103';
+    var ver = window.__OI_ASSET_VER || '20261202r104';
     var files = [
       'vendor/pixi.min.js?v=' + ver,
       'island-5m-webgl.js?v=' + ver,
@@ -1695,7 +1695,7 @@
 
     if (appState.activeSheet === 'talk' && appState.talkNpc) {
       var npc = appState.talkNpc;
-      titleEl.textContent = npc.name + '（' + npc.role + '）';
+      titleEl.textContent = npc.role ? (npc.name + '（' + npc.role + '）') : npc.name;
       var hist = appState.talkHistory[npc.id] || [];
       var bubbles = hist.map(function (item) {
         var cls = 'oi-talk-bubble ' + (item.kind || 'npc');
@@ -2158,7 +2158,10 @@
     }).join('');
     setHtmlIfChanged(logEl, bubbles);
     logEl.scrollTop = logEl.scrollHeight;
-    setTextIfChanged(byId('oi-sheet-title'), appState.talkNpc.name + '（' + appState.talkNpc.role + '）');
+    setTextIfChanged(
+      byId('oi-sheet-title'),
+      appState.talkNpc.role ? (appState.talkNpc.name + '（' + appState.talkNpc.role + '）') : appState.talkNpc.name
+    );
     return true;
   }
 
@@ -2222,19 +2225,31 @@
   var indoorMap1m = null;
 
   function talkToPersonById(pid) {
+    var key = String(pid || '');
+    if (!key) return;
     var v = appState.view;
     var sc = (v && v.scene) || {};
-    var people = (Array.isArray(sc.npcs) ? sc.npcs : []).concat(Array.isArray(sc.crowd_overflow) ? sc.crowd_overflow : []);
-    var found = people.find(function (p) { return String(p.id || p.resident_id) === String(pid); });
+    var people = (Array.isArray(sc.npcs) ? sc.npcs : [])
+      .concat(Array.isArray(sc.crowd_overflow) ? sc.crowd_overflow : [])
+      .concat(Array.isArray(sc.visible_5m_actors) ? sc.visible_5m_actors : [])
+      .concat((sc.indoor_1m && Array.isArray(sc.indoor_1m.visible_actors)) ? sc.indoor_1m.visible_actors : []);
+    var found = people.find(function (p) {
+      return p && (String(p.id || '') === key || String(p.actor_id || '') === key || String(p.resident_id || '') === key);
+    });
     if (!found && indoorMap1m && typeof indoorMap1m.findVisibleActorById === 'function') {
-      found = indoorMap1m.findVisibleActorById(pid);
+      found = indoorMap1m.findVisibleActorById(key);
     }
     if (!found && outdoorMap5m && typeof outdoorMap5m.findVisibleActorById === 'function') {
-      found = outdoorMap5m.findVisibleActorById(pid);
+      found = outdoorMap5m.findVisibleActorById(key);
     }
     if (found) {
       var roleText = (found.race ? (found.race + '・') : '') + (found.role || '');
-      openTalkSheet(found.id || found.resident_id || String(pid), found.name || found.label || '旅人', roleText, !!found.is_player);
+      openTalkSheet(
+        found.id || found.actor_id || found.resident_id || key,
+        found.name || found.label || '旅人',
+        roleText,
+        !!(found.is_player || found.isPlayerPeer)
+      );
     }
   }
 

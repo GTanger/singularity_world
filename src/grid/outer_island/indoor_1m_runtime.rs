@@ -25,7 +25,8 @@ use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
 
 pub const INDOOR_WALK_MPS: f32 = 1.4;
 pub const INDOOR_RUN_MPS: f32 = 3.8;
-pub const MIN_INDOOR_ACTOR_SEP_M: f32 = 0.68;
+pub const MIN_INDOOR_ACTOR_SEP_M: f32 = 0.82;
+const INDOOR_SUBSTEP_M: f32 = 0.14;
 pub const INDOOR_DOOR_DOCK_RANGE_M: f32 = 1.45;
 
 #[derive(Debug, Clone, Serialize)]
@@ -896,22 +897,35 @@ pub fn dispatch_actor_1m_intent(
                     let uy = dy / len;
                     a.indoor_1m.angle = uy.atan2(ux);
                     let spd = if run { INDOOR_RUN_MPS } else { INDOOR_WALK_MPS };
-                    let nx = x + ux * spd * dt;
-                    let ny = y + uy * spd * dt;
-                    let mut moved = false;
-                    if can_stand_at_1m(&layout, nx, y)
-                        && !is_blocked_by_indoor_bodies(x, y, nx, y, &bodies)
-                    {
-                        x = nx;
-                        moved = true;
+                    let total_d = spd * dt;
+                    let sub_n = (total_d / INDOOR_SUBSTEP_M).ceil().max(1.0) as usize;
+                    let sub_d = total_d / (sub_n as f32);
+                    let mut any_moved = false;
+                    for _ in 0..sub_n {
+                        let nx = x + ux * sub_d;
+                        let ny = y + uy * sub_d;
+                        let mut sub_moved = false;
+                        if (nx - x).abs() > 1e-5
+                            && can_stand_at_1m(&layout, nx, y)
+                            && !is_blocked_by_indoor_bodies(x, y, nx, y, &bodies)
+                        {
+                            x = nx;
+                            sub_moved = true;
+                        }
+                        if (ny - y).abs() > 1e-5
+                            && can_stand_at_1m(&layout, x, ny)
+                            && !is_blocked_by_indoor_bodies(x, y, x, ny, &bodies)
+                        {
+                            y = ny;
+                            sub_moved = true;
+                        }
+                        if sub_moved {
+                            any_moved = true;
+                        } else {
+                            break;
+                        }
                     }
-                    if can_stand_at_1m(&layout, x, ny)
-                        && !is_blocked_by_indoor_bodies(x, y, x, ny, &bodies)
-                    {
-                        y = ny;
-                        moved = true;
-                    }
-                    blocked = !moved;
+                    blocked = !any_moved;
                 }
                 a.indoor_1m.xy = Some([x, y]);
             }
@@ -932,40 +946,41 @@ pub fn dispatch_actor_1m_intent(
                     if dist > 1e-4 {
                         a.indoor_1m.angle = dy.atan2(dx);
                     }
-                    if dist <= remain + 0.06 {
-                        if can_stand_at_1m(&layout, wp[0], wp[1])
-                            && !is_blocked_by_indoor_bodies(x, y, wp[0], wp[1], &bodies)
-                        {
-                            x = wp[0];
-                            y = wp[1];
-                            a.indoor_1m.path.pop_front();
-                            remain = (remain - dist).max(0.0);
-                        } else {
-                            blocked = true;
-                            a.indoor_1m.path.clear();
-                            break;
-                        }
-                    } else {
-                        let nx = x + (dx / dist) * remain;
-                        let ny = y + (dy / dist) * remain;
-                        if can_stand_at_1m(&layout, nx, ny)
-                            && !is_blocked_by_indoor_bodies(x, y, nx, ny, &bodies)
-                        {
-                            x = nx;
-                            y = ny;
-                        } else if can_stand_at_1m(&layout, nx, y)
-                            && !is_blocked_by_indoor_bodies(x, y, nx, y, &bodies)
-                        {
-                            x = nx;
-                        } else if can_stand_at_1m(&layout, x, ny)
-                            && !is_blocked_by_indoor_bodies(x, y, x, ny, &bodies)
-                        {
-                            y = ny;
-                        } else {
-                            blocked = true;
-                            a.indoor_1m.path.clear();
-                        }
+                    if dist <= 0.06 {
+                        a.indoor_1m.path.pop_front();
+                        continue;
+                    }
+                    let step_d = remain.min(dist).min(INDOOR_SUBSTEP_M);
+                    let nx = x + (dx / dist) * step_d;
+                    let ny = y + (dy / dist) * step_d;
+                    let mut moved_sub = false;
+                    if can_stand_at_1m(&layout, nx, ny)
+                        && !is_blocked_by_indoor_bodies(x, y, nx, ny, &bodies)
+                    {
+                        x = nx;
+                        y = ny;
+                        moved_sub = true;
+                    } else if (nx - x).abs() > 1e-5
+                        && can_stand_at_1m(&layout, nx, y)
+                        && !is_blocked_by_indoor_bodies(x, y, nx, y, &bodies)
+                    {
+                        x = nx;
+                        moved_sub = true;
+                    } else if (ny - y).abs() > 1e-5
+                        && can_stand_at_1m(&layout, x, ny)
+                        && !is_blocked_by_indoor_bodies(x, y, x, ny, &bodies)
+                    {
+                        y = ny;
+                        moved_sub = true;
+                    }
+                    if !moved_sub {
+                        blocked = true;
+                        a.indoor_1m.path.clear();
                         break;
+                    }
+                    remain = (remain - step_d).max(0.0);
+                    if (wp[0] - x).hypot(wp[1] - y) <= 0.08 {
+                        a.indoor_1m.path.pop_front();
                     }
                 }
                 a.indoor_1m.xy = Some([x, y]);

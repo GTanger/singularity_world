@@ -18,7 +18,7 @@ use crate::grid::substrate::rim_sim::{ActorFaction, RimActor, RimWorldState, glo
 use crate::grid::substrate::rim_world::RimItemKind;
 
 use super::rim_api::{item_code_str, parse_item_code, zone_for_micro};
-use super::rim_auth::{build_sky_time_payload, resolve_viewer_pid};
+use super::rim_auth::{build_sky_time_payload, resolve_viewer_pid_async};
 
 const LOCAL_TALK_BASE_URL: &str = "http://127.0.0.1:11436/v1";
 const LOCAL_TALK_MODEL: &str = "/home/tanger/Models/Qwen3-4B-Instruct-2507-Q8_0.gguf";
@@ -252,7 +252,7 @@ fn fallback_natural_reply(
 }
 
 pub async fn rim_talk_post(headers: HeaderMap, Json(body): Json<RimTalkBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先登入角色" })),
@@ -373,7 +373,7 @@ pub async fn rim_talk_post(headers: HeaderMap, Json(body): Json<RimTalkBody>) ->
 }
 
 pub async fn rim_trade_post(headers: HeaderMap, Json(body): Json<RimTradeBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先登入角色" })),

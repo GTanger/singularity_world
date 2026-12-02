@@ -9,8 +9,12 @@ use crate::{config, model, store};
 
 use super::types::{RoomEditorExit, RoomEditorPos, RoomEditorRoomFile};
 
-pub(super) fn is_admin_authorized(cfg: &config::Server, query: &AdminQuery) -> bool {
-    crate::server::http_api::is_admin_authorized(cfg, query)
+pub(super) fn is_admin_authorized(
+    cfg: &config::Server,
+    headers: &axum::http::HeaderMap,
+    query: &AdminQuery,
+) -> bool {
+    crate::server::http_api::is_admin_headers_or_query_authorized(cfg, headers, query)
 }
 
 // ── 路徑常數 ──

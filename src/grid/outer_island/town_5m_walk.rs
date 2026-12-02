@@ -15,8 +15,8 @@ use super::types::{UnifiedMindBody, WorldStaticDoc};
 pub const WALK_SPEED_MPS: f64 = 1.4;
 pub const RUN_SPEED_MPS: f64 = 3.8;
 const SUBSTEP_TILES: f64 = 0.12;
-/// 人物實體最小中心間距（`0.22` 格 = `1.1m`，略大於雙人肩寬 `1.0m`，玩家與 NPC 共用同一實體碰撞半徑）。
-pub const MIN_ACTOR_SEP_TILES: f64 = 0.22;
+/// 人物實體最小中心間距（`0.24` 格 = `1.20m`，大於雙人肩寬 `1.0m` 並留出清晰碰撞間距，玩家與 NPC 共用同一實體碰撞半徑）。
+pub const MIN_ACTOR_SEP_TILES: f64 = 0.24;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Walk5mStatePayload {
@@ -270,18 +270,13 @@ pub fn step_5m_dir_with_bodies(
             let blocked_by_person = !bodies.is_empty()
                 && can_stand_at_5m(world, nx, ny)
                 && is_blocked_by_actor_bodies(nx, ny, cur_x, cur_y, bodies);
-            if allow_sidestep || blocked_by_person {
+            if allow_sidestep {
                 let base_ang = my.atan2(mx);
-                let offsets: &[f64] = if allow_sidestep {
-                    &[0.55, -0.55, 1.05, -1.05, 1.50, -1.50]
-                } else {
-                    &[0.65, -0.65, 1.15, -1.15, 1.50, -1.50]
-                };
-                let slide_d = if allow_sidestep { sub_d } else { sub_d * 0.78 };
+                let offsets: &[f64] = &[0.55, -0.55, 1.05, -1.05, 1.50, -1.50];
                 for &off in offsets {
                     let sa = base_ang + off;
-                    let sx2 = cur_x + sa.cos() * slide_d;
-                    let sy2 = cur_y + sa.sin() * slide_d;
+                    let sx2 = cur_x + sa.cos() * sub_d;
+                    let sy2 = cur_y + sa.sin() * sub_d;
                     if can_stand_at_5m(world, sx2, sy2)
                         && !is_blocked_by_actor_bodies(sx2, sy2, cur_x, cur_y, bodies)
                     {
@@ -293,14 +288,21 @@ pub fn step_5m_dir_with_bodies(
                         break;
                     }
                 }
-                // 多人密集包圍（如港務北棧早晚高峰人潮）無縫可繞時，允許降速 0.45x 側身借過（仍嚴守地形碰撞、單人擋路不觸發）
-                if !moved && blocked_by_person && bodies.len() >= 2 {
-                    let sq_x = cur_x + mx * (sub_d * 0.45);
-                    let sq_y = cur_y + my * (sub_d * 0.45);
-                    if can_stand_at_5m(world, sq_x, sq_y) {
-                        cur_x = sq_x;
-                        cur_y = sq_y;
-                        moved = true;
+                // 僅在四面緊貼包圍（半徑 1.75m 內 >= 4 名近身人物完全鎖死去路）時允許 0.45x 脫困，絕不在 1~3 人正常相遇時穿身！
+                if !moved && blocked_by_person {
+                    let tight_r2 = (MIN_ACTOR_SEP_TILES * 1.45).powi(2);
+                    let tight_blockers = bodies
+                        .iter()
+                        .filter(|&&[bx, by]| (bx - cur_x).powi(2) + (by - cur_y).powi(2) <= tight_r2)
+                        .count();
+                    if tight_blockers >= 4 {
+                        let sq_x = cur_x + mx * (sub_d * 0.45);
+                        let sq_y = cur_y + my * (sub_d * 0.45);
+                        if can_stand_at_5m(world, sq_x, sq_y) {
+                            cur_x = sq_x;
+                            cur_y = sq_y;
+                            moved = true;
+                        }
                     }
                 }
             }

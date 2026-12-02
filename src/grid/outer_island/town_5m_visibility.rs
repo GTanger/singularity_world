@@ -111,8 +111,10 @@ pub fn compute_5m_sight_alpha(
     smooth.clamp(0.0, 1.0) as f32
 }
 
-/// 收集指定 5m 座標周圍 `radius_tiles` 內其他所有存活戶外人物（含玩家與 NPC）的真實實體位置。
+/// 收集指定 5m 座標周圍 `radius_tiles` 內其他所有存活戶外人物（含玩家與 NPC，無論是否已落盤 `world_5m_xy`）的真實實體位置，
+/// 與 `build_visible_5m_actors` 100% 同步座標，徹底根治未進氣泡 NPC 可穿身之幽靈碰撞缺陷。
 pub fn collect_nearby_outdoor_bodies(
+    world: &CompiledTown5mWorld,
     doc: &WorldStaticDoc,
     delta: &IslandWorldDelta,
     exclude_actor_id: &str,
@@ -121,30 +123,90 @@ pub fn collect_nearby_outdoor_bodies(
     radius_tiles: f64,
 ) -> Vec<[f64; 2]> {
     let r2 = radius_tiles * radius_tiles;
+    let exclude_slug = delta
+        .actors
+        .get(exclude_actor_id)
+        .and_then(|a| doc.nodes.get(&a.node_id))
+        .and_then(|n| settlement_slug_for_node(doc, n));
     let mut out = Vec::new();
     for a in delta.actors.values() {
         if a.actor_id == exclude_actor_id || !a.alive || !a.setup_done || a.active_transit.is_some()
         {
             continue;
         }
-        let Some([ax, ay]) = a.world_5m_xy else {
+        let Some(o_node) = doc.nodes.get(&a.node_id) else {
             continue;
         };
-        if doc
-            .nodes
-            .get(&a.node_id)
-            .is_some_and(|n| n.indoor || n.dungeon)
-        {
+        if o_node.indoor || o_node.dungeon {
             continue;
         }
-        let fx = f64::from(ax);
-        let fy = f64::from(ay);
+        let [fx, fy] = if let Some([ax, ay]) = a.world_5m_xy {
+            [f64::from(ax), f64::from(ay)]
+        } else {
+            if let (Some(es), Some(os)) = (
+                exclude_slug.as_deref(),
+                settlement_slug_for_node(doc, o_node).as_deref(),
+            ) && os != es
+            {
+                continue;
+            }
+            deterministic_street_spot(world, doc, a, &[])
+        };
         let d2 = (fx - cx).powi(2) + (fy - cy).powi(2);
         if d2 <= r2 {
             out.push([fx, fy]);
         }
     }
     out
+}
+
+/// 判斷發話者與目標人物是否處於合法當面交談距離（室內嚴守同室且無隔牆，室外支援同節點或連續 5m 街區 <= 22.5m 且視線無遮蔽）。
+pub fn is_actor_in_talk_reach(
+    world: &CompiledTown5mWorld,
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    speaker: &UnifiedMindBody,
+    target: &UnifiedMindBody,
+) -> bool {
+    if !speaker.alive
+        || !speaker.setup_done
+        || !target.alive
+        || !target.setup_done
+        || target.active_transit.is_some()
+    {
+        return false;
+    }
+    let (Some(sp_node), Some(t_node)) =
+        (doc.nodes.get(&speaker.node_id), doc.nodes.get(&target.node_id))
+    else {
+        return false;
+    };
+    let same_node = target.node_id == speaker.node_id
+        && delta
+            .node_occupants
+            .get(&speaker.node_id)
+            .is_some_and(|occ| occ.contains(&target.actor_id));
+    if sp_node.indoor || sp_node.dungeon || t_node.indoor || t_node.dungeon {
+        return same_node
+            && super::indoor_1m_runtime::is_actor_visible_to_viewer_1m(
+                doc,
+                delta,
+                speaker,
+                &target.actor_id,
+            );
+    }
+    if same_node {
+        return true;
+    }
+    let [sx, sy] = speaker
+        .world_5m_xy
+        .map(|[x, y]| [f64::from(x), f64::from(y)])
+        .unwrap_or_else(|| resolve_node_anchor_5m(world, doc, &speaker.node_id));
+    let [tx, ty] = target
+        .world_5m_xy
+        .map(|[x, y]| [f64::from(x), f64::from(y)])
+        .unwrap_or_else(|| deterministic_street_spot(world, doc, target, &[]));
+    (tx - sx).hypot(ty - sy) <= 4.5 && has_5m_sight_line(world, sx, sy, tx, ty)
 }
 
 fn actor_seed(actor_id: &str) -> u64 {
@@ -636,7 +698,7 @@ pub fn tick_active_5m_bubble(
             }
         }
 
-        let bodies = collect_nearby_outdoor_bodies(doc, delta, &aid, cur[0], cur[1], 4.0);
+        let bodies = collect_nearby_outdoor_bodies(world, doc, delta, &aid, cur[0], cur[1], 4.0);
         let (still_moving, blocked, dt_s) = {
             let Some(a) = delta.actors.get_mut(&aid) else {
                 continue;
@@ -949,6 +1011,7 @@ mod tests {
                 .world_5m_xy
                 .unwrap();
             let bodies = collect_nearby_outdoor_bodies(
+                world,
                 &doc,
                 &delta,
                 "pl:dock_hero",
@@ -1021,6 +1084,99 @@ mod tests {
         assert_eq!(
             delta.actors.get("npc:dock_patron").unwrap().node_id,
             tavern_id
+        );
+    }
+
+    #[test]
+    fn r104_unseeded_outdoor_bodies_two_person_solid_collision_and_continuous_talk_reach() {
+        let doc = load_static_world_doc();
+        let world = compiled_town_5m_world();
+        let mut delta = IslandWorldDelta::default();
+        let plaza = "oi:white_gull_harbor:plaza";
+        let mkt = "oi:white_gull_harbor:market_avenue";
+        let [px, py] = resolve_node_anchor_5m(world, &doc, plaza);
+
+        // 1. Unseeded outdoor NPC (world_5m_xy == None) MUST be collected as a solid body matching its visible spot.
+        let unseeded = UnifiedMindBody {
+            actor_id: "npc:unseeded_sailor".to_string(),
+            display_name: "老水手".to_string(),
+            alive: true,
+            setup_done: true,
+            node_id: plaza.to_string(),
+            world_5m_xy: None,
+            ..Default::default()
+        };
+        let expected_spot = deterministic_street_spot(world, &doc, &unseeded, &[]);
+        delta.actors.insert(unseeded.actor_id.clone(), unseeded);
+        delta.rebuild_indexes();
+
+        let bodies = collect_nearby_outdoor_bodies(world, &doc, &delta, "pl:hero", px, py, 6.0);
+        assert!(
+            bodies
+                .iter()
+                .any(|&[bx, by]| (bx - expected_spot[0]).hypot(by - expected_spot[1]) < 1e-4),
+            "unseeded outdoor NPC must appear in solid collision bodies at exact visible coordinate"
+        );
+
+        // 2. Two people within 22.5m (not surrounding on 4 sides) must NEVER trigger ghost phase-through!
+        let two_bodies = [[px + 0.25, py], [px + 2.0, py]];
+        let ([nx, ny], _, blk) =
+            step_5m_dir_with_bodies(world, px, py, 1.0, 0.0, 0.40, false, &two_bodies);
+        assert!(blk, "head-on WASD push into solid person must stop cleanly");
+        assert!(
+            (nx - two_bodies[0][0]).hypot(ny - two_bodies[0][1]) >= MIN_ACTOR_SEP_TILES - 1e-4,
+            "must never phase through person when >= 2 bodies exist nearby"
+        );
+
+        // 3. Continuous 5m outdoor talk reach allows talking across adjacent street nodes within 22.5m & clear LOS,
+        //    and rejects distant (> 22.5m) outdoor actors.
+        let hero = UnifiedMindBody {
+            actor_id: "pl:hero".to_string(),
+            controller_id: Some("hero".to_string()),
+            display_name: "旅人".to_string(),
+            alive: true,
+            setup_done: true,
+            node_id: plaza.to_string(),
+            world_5m_xy: Some([px as f32, py as f32]),
+            ..Default::default()
+        };
+        let near_other_node = UnifiedMindBody {
+            actor_id: "npc:mkt_peddler".to_string(),
+            display_name: "商販".to_string(),
+            alive: true,
+            setup_done: true,
+            node_id: mkt.to_string(),
+            world_5m_xy: Some([(px + 1.8) as f32, py as f32]),
+            ..Default::default()
+        };
+        let far_other_node = UnifiedMindBody {
+            actor_id: "npc:far_dock".to_string(),
+            display_name: "遠方水手".to_string(),
+            alive: true,
+            setup_done: true,
+            node_id: "oi:white_gull_harbor:dock".to_string(),
+            world_5m_xy: Some([(px + 10.5) as f32, py as f32]),
+            ..Default::default()
+        };
+        delta.actors.insert(hero.actor_id.clone(), hero);
+        delta
+            .actors
+            .insert(near_other_node.actor_id.clone(), near_other_node);
+        delta
+            .actors
+            .insert(far_other_node.actor_id.clone(), far_other_node);
+        delta.rebuild_indexes();
+
+        let sp = delta.actors.get("pl:hero").unwrap();
+        let near = delta.actors.get("npc:mkt_peddler").unwrap();
+        let far = delta.actors.get("npc:far_dock").unwrap();
+        assert!(
+            is_actor_in_talk_reach(world, &doc, &delta, sp, near),
+            "adjacent outdoor street NPC within 9m + LOS must be talkable"
+        );
+        assert!(
+            !is_actor_in_talk_reach(world, &doc, &delta, sp, far),
+            "distant outdoor NPC > 22.5m away must not be talkable"
         );
     }
 }

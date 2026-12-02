@@ -213,7 +213,9 @@ pub(super) fn extract_sid_from_headers(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-pub(crate) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
+const UNIFIED_LOGIN_ERR: &str = "帳號或密碼不正確，請重新確認。";
+
+pub(crate) async fn resolve_viewer_pid_async(headers: &HeaderMap) -> Option<String> {
     let sid = extract_sid_from_headers(headers)?;
     let now = now_unix();
     let cached = RIM_SESSIONS.read().ok().and_then(|g| g.get(&sid).cloned());
@@ -223,13 +225,17 @@ pub(crate) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
                 guard.remove(&sid);
             }
             if let Some(pool) = pg::pool() {
-                let _ = rim_persist::delete_session(&pool, &sid);
+                let sid_del = sid.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = rim_persist::delete_session(&pool, &sid_del);
+                });
             }
             return None;
         }
         let pid = rec.player_id.clone();
         if now.saturating_sub(rec.last_active_unix) >= 60 {
-            let need_db_touch = now.saturating_sub(rec.last_db_touch_unix) >= SESSION_DB_TOUCH_INTERVAL_SECS;
+            let need_db_touch =
+                now.saturating_sub(rec.last_db_touch_unix) >= SESSION_DB_TOUCH_INTERVAL_SECS;
             rec.last_active_unix = now;
             if need_db_touch {
                 rec.last_db_touch_unix = now;
@@ -238,15 +244,24 @@ pub(crate) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
                 guard.insert(sid.clone(), rec);
             }
             if need_db_touch && let Some(pool) = pg::pool() {
-                let _ = rim_persist::touch_session(&pool, &sid);
+                let sid_touch = sid.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = rim_persist::touch_session(&pool, &sid_touch);
+                });
             }
         }
         return Some(pid);
     }
 
     let pool = pg::pool()?;
-    let (pid, created_unix, updated_unix) =
-        rim_persist::resolve_session(&pool, &sid, SESSION_IDLE_TTL_SECS, SESSION_HARD_TTL_SECS)?;
+    let sid_q = sid.clone();
+    let db_row = tokio::task::spawn_blocking(move || {
+        rim_persist::resolve_session(&pool, &sid_q, SESSION_IDLE_TTL_SECS, SESSION_HARD_TTL_SECS)
+    })
+    .await
+    .ok()
+    .flatten()?;
+    let (pid, created_unix, updated_unix) = db_row;
     let rec = RimSessionRecord {
         player_id: pid.clone(),
         created_unix,
@@ -254,7 +269,12 @@ pub(crate) fn resolve_viewer_pid(headers: &HeaderMap) -> Option<String> {
         last_db_touch_unix: updated_unix,
     };
     if rec.is_expired(now) {
-        let _ = rim_persist::delete_session(&pool, &sid);
+        if let Some(pool2) = pg::pool() {
+            let sid_del = sid.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = rim_persist::delete_session(&pool2, &sid_del);
+            });
+        }
         return None;
     }
     if let Ok(mut guard) = RIM_SESSIONS.write() {
@@ -364,19 +384,13 @@ fn authenticate_or_create_entity(
             )
         })?;
         let Some(ent) = ent else {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                gametext::client("login_not_found"),
-            ));
+            return Err((StatusCode::UNAUTHORIZED, UNIFIED_LOGIN_ERR.to_string()));
         };
         if !matches!(ent.kind, EntityKind::Player) {
-            return Err((StatusCode::FORBIDDEN, gametext::client("login_not_player")));
+            return Err((StatusCode::UNAUTHORIZED, UNIFIED_LOGIN_ERR.to_string()));
         }
         if !db::has_password_for_entity(&pid) {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                gametext::client("login_no_password"),
-            ));
+            return Err((StatusCode::UNAUTHORIZED, UNIFIED_LOGIN_ERR.to_string()));
         }
         let ok = db::verify_password(&pid, &password).map_err(|_| {
             (
@@ -385,10 +399,7 @@ fn authenticate_or_create_entity(
             )
         })?;
         if !ok {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                gametext::client("login_wrong_password"),
-            ));
+            return Err((StatusCode::UNAUTHORIZED, UNIFIED_LOGIN_ERR.to_string()));
         }
     }
 
@@ -442,9 +453,17 @@ pub async fn rim_auth_post(headers: HeaderMap, Json(body): Json<RimAuthBody>) ->
         Err(_) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "認證執行逾時"),
     };
 
-    if let Ok(mut world) = global_rim().lock() {
-        world.ensure_player_actor(&pid, &glyph, &gender, soul_seed);
-        world.persist_if_needed(true);
+    {
+        let pid_rim = pid.clone();
+        let glyph_rim = glyph.clone();
+        let gender_rim = gender.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut world) = global_rim().lock() {
+                world.ensure_player_actor(&pid_rim, &glyph_rim, &gender_rim, soul_seed);
+                world.persist_if_needed(true);
+            }
+        })
+        .await;
     }
 
     let sid = Uuid::new_v4().simple().to_string();
@@ -497,7 +516,7 @@ pub async fn rim_auth_post(headers: HeaderMap, Json(body): Json<RimAuthBody>) ->
 
 pub async fn rim_auth_me(headers: HeaderMap) -> Response {
     let (world_clock, sky_time) = build_sky_time_payload();
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({
@@ -538,8 +557,16 @@ pub async fn rim_auth_me(headers: HeaderMap) -> Response {
         _ => "M".to_string(),
     };
     let soul_seed = ent.soul_seed.unwrap_or(0);
-    if let Ok(mut world) = global_rim().lock() {
-        world.ensure_player_actor(&pid, &glyph, &gender, soul_seed);
+    {
+        let pid_rim = pid.clone();
+        let glyph_rim = glyph.clone();
+        let gender_rim = gender.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(mut world) = global_rim().lock() {
+                world.ensure_player_actor(&pid_rim, &glyph_rim, &gender_rim, soul_seed);
+            }
+        })
+        .await;
     }
 
     Json(json!({
@@ -555,7 +582,7 @@ pub async fn rim_auth_me(headers: HeaderMap) -> Response {
 }
 
 pub async fn rim_auth_logout(headers: HeaderMap) -> Response {
-    if let Some(pid) = resolve_viewer_pid(&headers) {
+    if let Some(pid) = resolve_viewer_pid_async(&headers).await {
         crate::grid::outer_island::live_tide::revoke_client_lease(&pid);
     }
     if let Some(sid) = extract_sid_from_headers(&headers) {

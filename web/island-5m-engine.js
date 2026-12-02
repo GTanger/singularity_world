@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r103';
+  var VER = '20261202r104';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -79,6 +79,7 @@
     townBySlug: new Map(),
     townByCellId: new Map(),
     townBlueprints: new Map(),
+    nodeAnchors5m: new Map(),
     roadBuckets: new Map(),
     passBuckets: new Map(),
     treadTraces: [],
@@ -151,6 +152,7 @@
     pendingMoveNode: null,
     pendingEnterDoor: null,
     pendingInspectProp: null,
+    pendingTalkNpcId: null,
     walkPhase: 0,
     clickRun: false,
     playerChar: '我',
@@ -173,66 +175,8 @@
     lastView: null,
   };
 
-  // True East-Coast White Gull Harbor layout relative to town center [28256, 18199]:
-  // East (+X): Eastern Harbor Bay & Piers (dock -> north_lighthouse, linjin_bridge, south_dock)
-  // Center (0,0): Compact 3x3 Market Plaza (-1..+1) -> houses & streets immediately visible at 160px!
-  // North (-Y): craft_south_st (-5) -> smithy_st (-10) -> north_gate (-15)
-  // South (+Y): white_gull_bridge (+5 over Zeon River) -> river_tavern_st (+9) -> tavern_st (+13) -> south_gate (+16)
-  // West (-X): citadel_gate (-5) -> rope_ln (-9) -> west_watergate_bridge (-10, +5)
-  var WGH_NODE_OFFSETS = {
-    'oi:white_gull_harbor:plaza': [0, 0],
-    'oi:white_gull_harbor:market_avenue': [5, 0],
-    'oi:white_gull_harbor:dock': [11, 0],
-    'oi:white_gull_harbor:north_lighthouse': [14, 0],
-    'oi:white_gull_harbor:linjin_bridge': [10, 5],
-    'oi:white_gull_harbor:south_dock': [11, 10],
-    'oi:white_gull_harbor:south_beacon': [14, 10],
-    'oi:white_gull_harbor:craft_south_st': [0, -5],
-    'oi:white_gull_harbor:smithy_st': [0, -10],
-    'oi:white_gull_harbor:north_gate': [0, -15],
-    'oi:white_gull_harbor:white_gull_bridge': [0, 5],
-    'oi:white_gull_harbor:river_tavern_st': [0, 9],
-    'oi:white_gull_harbor:tavern_st': [0, 13],
-    'oi:white_gull_harbor:south_gate': [0, 16],
-    'oi:white_gull_harbor:citadel_gate': [-5, 0],
-    'oi:white_gull_harbor:west_watergate_bridge': [-9, 5],
-    'oi:white_gull_harbor:cooper_ln': [5, -5],
-    'oi:white_gull_harbor:copper_ln': [5, -8],
-    'oi:white_gull_harbor:iron_anvil_ln': [5, -10],
-    'oi:white_gull_harbor:lantern_ln': [5, 9],
-    'oi:white_gull_harbor:old_well_ln': [5, 13],
-    'oi:white_gull_harbor:sail_ln': [-5, -10],
-    'oi:white_gull_harbor:salted_fish_ln': [-5, -5],
-    'oi:white_gull_harbor:rope_ln': [-9, 0],
-    'oi:white_gull_harbor:seabreeze_ln': [-5, 9],
-    'oi:white_gull_harbor:south_wall_ln': [-5, 13],
-    'oi:white_gull_harbor:saltwave_shack': [11, 2],
-    'oi:white_gull_harbor:grain_market_hall': [7, -1],
-    'oi:white_gull_harbor:tidewatch_teahouse': [-1, -4],
-    // Population v6: White Gull Harbor outer suburbs (strictly OUTSIDE the 2.32 ha stone walls, dy = 18..34!)
-    'oi:white_gull_harbor:south_suburb_st': [0, 21],
-    'oi:white_gull_harbor:wagon_wright_ln': [-8, 23],
-    'oi:white_gull_harbor:south_gate_inn': [1, 20],
-    'oi:white_gull_harbor:outer_shipyard_ln': [11, 21],
-    'oi:white_gull_harbor:salt_kiln_ln': [11, 25],
-    'oi:white_gull_harbor:shipyard_canteen': [9, 19],
-  };
-
-  // Population v6 outer-town expansion lanes (strictly on real paved outer roads, ZERO wall/sea overlap!)
-  var OUTER_TOWN_EXPANSION_OFFSETS = {
-    'oi:gull_tail_port:outer_fishmarket_ln': [0, -15],
-    'oi:gull_tail_port:hull_repair_ln': [-8, -19],
-    'oi:gull_tail_port:salt_pan_ln': [8, -19],
-    'oi:gull_tail_port:south_cape_fishery_ln': [11, -15],
-    'oi:west_strait_ferry:north_barge_ln': [1, -15],
-    'oi:west_strait_ferry:shallow_ferry_ln': [1, 15],
-    'oi:west_strait_ferry:strait_warehouse_ln': [13, 0],
-    'oi:greypine_post:relay_stable_ln': [0, 16],
-    'oi:greypine_post:greypine_lumber_ln': [0, -16],
-    'oi:greypine_post:warm_slope_herb_ln': [-16, 4],
-    'oi:north_cape_beacon:leeward_cliff_ln': [-5, 12],
-    'oi:north_cape_beacon:whale_oil_store_ln': [5, 12],
-  };
+  // Node 5m anchors are 100% server-authoritative via GET /api/island/town_blueprints (node_anchors_5m)
+  // and scene.anchor_5m_xy / scene.exits[].to_5m_xy (ZERO client-side town offset tables!).
 
   function hash2(x, y, seed) {
     var h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul((seed || 1337) | 0, 1442695041);
@@ -428,8 +372,19 @@
   // 前端僅做唯讀還原供顯卡渲染使用（零本地藍圖生成大腦）。
   function hydrateServerTownBlueprints(payload) {
     shared.townBlueprints.clear();
+    shared.nodeAnchors5m.clear();
     if (!payload || !Array.isArray(payload.blueprints)) return;
     shared.townBlueprintsVersion = payload.version || '';
+    if (payload.node_anchors_5m && typeof payload.node_anchors_5m === 'object') {
+      var aKeys = Object.keys(payload.node_anchors_5m);
+      for (var ak = 0; ak < aKeys.length; ak++) {
+        var nid = aKeys[ak];
+        var xy = payload.node_anchors_5m[nid];
+        if (Array.isArray(xy) && xy.length >= 2 && isFinite(xy[0]) && isFinite(xy[1])) {
+          shared.nodeAnchors5m.set(nid, [Number(xy[0]), Number(xy[1])]);
+        }
+      }
+    }
     for (var i = 0; i < payload.blueprints.length; i++) {
       var raw = payload.blueprints[i];
       if (!raw || !raw.slug) continue;
@@ -927,24 +882,6 @@
     return { g: g, ov: ov, bld: bld, door: door, cellId: ch.cellIds[idx] };
   }
 
-  function isSolidAtWorldPoint(wx, wy) {
-    var tx = Math.floor(wx), ty = Math.floor(wy);
-    var t = sampleTileFull(tx, ty);
-    if (t.ov & (OV_BRIDGE | OV_PIER)) return false;
-    if (t.g === G_SEA || t.g === G_SHALLOW || (t.ov & OV_RIVER)) return true;
-    // Buildings are solid; mountain & cliff ground is hikeable at slower slope footing while granite peak spires & boulders enforce real circular collision in canStandAt!
-    if (t.bld !== BLD_NONE) return true;
-    if (t.ov & OV_WALL) {
-      var fx = wx - tx, fy = wy - ty;
-      return fx > 0.25 && fx < 0.75 && fy > 0.25 && fy < 0.75;
-    }
-    if (t.ov & OV_FENCE) {
-      var fx2 = wx - tx, fy2 = wy - ty;
-      return fx2 > 0.34 && fx2 < 0.66 && fy2 > 0.34 && fy2 < 0.66;
-    }
-    return false;
-  }
-
   function queryPropsInRect(minTx, minTy, maxTx, maxTy) {
     if (shared.propBuckets.size === 0) return [];
     var bx0 = Math.floor(minTx / PROP_BUCKET_SIZE);
@@ -1148,30 +1085,6 @@
     return shared.tiles[prop.kind] || null;
   }
 
-  // Authoritative island-wide solid collision hulls for ALL architectural decor landmarks, towers, warehouses, cranes & site huts
-  // (Pass-through archways such as city gates & watergate wheel are intentionally omitted so roads/rivers pass cleanly through!)
-  var DECOR_COLLISION_RULES = {
-    wgh_lm_lighthouse: { shape: 'circle', r: 0.50 },
-    wgh_lm_south_beacon: { shape: 'circle', r: 0.50 },
-    lighthouse_tower: { shape: 'circle', r: 0.80 },
-    north_watch_tower: { shape: 'circle', r: 0.62 },
-    wgh_lm_clocktower: { shape: 'circle', r: 0.46 },
-    wgh_lm_harbor_warehouse: { shape: 'box', hx: 1.02, hy: 0.48 },
-    well_plaza_fountain: { shape: 'circle', r: 0.36 },
-    well_stone: { shape: 'circle', r: 0.34 },
-    barrels_crates: { shape: 'circle', r: 0.32 },
-    campfire_ring: { shape: 'circle', r: 0.36 },
-    harbor_crane_crates: { shape: 'circle', r: 0.44 },
-    boat_drydock: { shape: 'circle', r: 0.48 },
-    farm_windmill_silo: { shape: 'circle', r: 0.56 },
-    market_tea_pavilion: { shape: 'circle', r: 0.52 },
-    strait_canopy_stall: { shape: 'circle', r: 0.46 },
-    fish_rack_yard: { shape: 'circle', r: 0.42 },
-    campfire_wagon_yard: { shape: 'circle', r: 0.54 },
-    ruin_house: { shape: 'circle', r: 0.60 },
-    pine_charcoal_hut: { shape: 'circle', r: 0.54 },
-  };
-
   function getSpecialSiteDecorItems(site) {
     if (!site) return [];
     if (site.kind === 'coal_pit') {
@@ -1208,37 +1121,6 @@
     return [];
   }
 
-  function hitsDecorHull(wx, wy, dp, padR) {
-    var rule = dp && DECOR_COLLISION_RULES[dp.key];
-    if (!rule) return false;
-    if (rule.shape === 'box') {
-      return Math.abs(wx - dp.tx) < (rule.hx + padR) && Math.abs(wy - dp.ty) < (rule.hy + padR);
-    }
-    return Math.hypot(wx - dp.tx, wy - dp.ty) < (rule.r + padR);
-  }
-
-  function isBlockedByDecor(wx, wy, padR) {
-    var nearTowns = findNearbyTowns(Math.floor(wx), Math.floor(wy));
-    for (var ti = 0; ti < nearTowns.length; ti++) {
-      var tw = nearTowns[ti];
-      var dbp = shared.townBlueprints.get(tw.slug);
-      if (!dbp || !Array.isArray(dbp.decorProps)) continue;
-      for (var di = 0; di < dbp.decorProps.length; di++) {
-        if (hitsDecorHull(wx, wy, dbp.decorProps[di], padR)) return true;
-      }
-    }
-    var sites = getSpecialSitesList();
-    for (var si = 0; si < sites.length; si++) {
-      var site = sites[si];
-      if (Math.abs(wx - site.tx) > 6 || Math.abs(wy - site.ty) > 6) continue;
-      var sitems = getSpecialSiteDecorItems(site);
-      for (var sj = 0; sj < sitems.length; sj++) {
-        if (hitsDecorHull(wx, wy, sitems[sj], padR)) return true;
-      }
-    }
-    return false;
-  }
-
   function findTowerDoorAtWorldPoint(wx, wy) {
     var nearTowns = findNearbyTowns(Math.floor(wx), Math.floor(wy));
     for (var ti = 0; ti < nearTowns.length; ti++) {
@@ -1255,59 +1137,6 @@
       }
     }
     return null;
-  }
-
-  function canStandAt(wx, wy) {
-    var r = (PERSON_DIAM_M * 0.5) / TILE_M;
-    if (isSolidAtWorldPoint(wx - r, wy - r) ||
-        isSolidAtWorldPoint(wx + r, wy - r) ||
-        isSolidAtWorldPoint(wx - r, wy + r) ||
-        isSolidAtWorldPoint(wx + r, wy + r)) {
-      return false;
-    }
-    // Universal solid architectural collision for ALL town landmarks, lighthouses, beacon towers, warehouses, cranes & wilderness ruins!
-    if (isBlockedByDecor(wx, wy, r)) return false;
-    // Real circular collision against persistent world props (stone pillars, steles, wells, etc.)
-    if (shared.propBuckets.size > 0) {
-      var nearProps = queryPropsInRect(wx - 2, wy - 2, wx + 2, wy + 2);
-      for (var i = 0; i < nearProps.length; i++) {
-        var p = nearProps[i];
-        if (!p.collide_m || p.collide_m <= 0) continue;
-        var minDist = (p.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
-        if (Math.hypot(wx - p.tx, wy - p.ty) < minDist) return false;
-      }
-    }
-    // Real circular tree-trunk collision (small trunk hull lets player weave smoothly under wide canopies!)
-    var nearTrees = queryTreesInRect(wx - 1.2, wy - 1.2, wx + 1.2, wy + 1.2);
-    for (var ti = 0; ti < nearTrees.length; ti++) {
-      var tr = nearTrees[ti];
-      if (!tr.collide_m || tr.collide_m <= 0) continue;
-      var minTrunk = (tr.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
-      if (Math.hypot(wx - tr.tx, wy - tr.ty) < minTrunk) return false;
-    }
-    // Real circular mountain-peak, crag & foothill-boulder collision
-    var nearRocks = queryRocksInRect(wx - 3.6, wy - 3.6, wx + 3.6, wy + 3.6);
-    for (var ri = 0; ri < nearRocks.length; ri++) {
-      var rk = nearRocks[ri];
-      if (!rk.collide_m || rk.collide_m <= 0) continue;
-      var minRk = (rk.collide_m + PERSON_DIAM_M * 0.5) / TILE_M;
-      if (Math.hypot(wx - rk.tx, wy - rk.ty) < minRk) return false;
-    }
-    return true;
-  }
-
-  function findNearestWalkable(wx, wy) {
-    if (canStandAt(wx, wy)) return [wx, wy];
-    var bx = Math.floor(wx), by = Math.floor(wy);
-    for (var r = 1; r <= 12; r++) {
-      for (var dy = -r; dy <= r; dy++) {
-        for (var dx = -r; dx <= r; dx++) {
-          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-          if (canStandAt(bx + dx + 0.5, by + dy + 0.5)) return [bx + dx + 0.5, by + dy + 0.5];
-        }
-      }
-    }
-    return [wx, wy];
   }
 
   function tileImageForGround(g) {
@@ -3976,62 +3805,15 @@
   }
 
   function resolveNodeAnchor(nodeId, pos, noWghFallback) {
-    var wgh = shared.townBySlug.get('white_gull_harbor');
-    if (wgh && nodeId && WGH_NODE_OFFSETS[nodeId]) {
-      var off = WGH_NODE_OFFSETS[nodeId];
-      return [wgh.tile[0] + off[0] + 0.5, wgh.tile[1] + off[1] + 0.5];
-    }
-    var mTown = nodeId && /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon):(.+)$/.exec(nodeId);
-    if (mTown) {
-      var tObj = shared.townBySlug.get(mTown[1]);
-      if (tObj) {
-        if (OUTER_TOWN_EXPANSION_OFFSETS[nodeId]) {
-          var eOff = OUTER_TOWN_EXPANSION_OFFSETS[nodeId];
-          return findNearestWalkable(tObj.tile[0] + eOff[0] + 0.5, tObj.tile[1] + eOff[1] + 0.5);
-        }
-        var bp = shared.townBlueprints.get(mTown[1]);
-        if (bp && bp.shopCoords && bp.shopCoords.has(mTown[2])) {
-          var tPt = bp.shopCoords.get(mTown[2]);
-          if (bp.shopDoorsByKey && bp.shopDoorsByKey.has(mTown[2])) return tPt;
-          return findNearestWalkable(tPt[0], tPt[1]);
-        }
-      }
-    }
-    var mBurg = nodeId && /^oi:burg_(\d+):(.+)$/.exec(nodeId);
-    if (mBurg) {
-      var bTown = shared.townByCellId.get(Number(mBurg[1]));
-      if (bTown && Array.isArray(bTown.tile)) {
-        return findNearestWalkable(bTown.tile[0] + 0.5, bTown.tile[1] + 0.5);
-      }
-    }
-    var mRuralCell = nodeId && /^oi:cell(\d+):(0|skirt_a|skirt_b)$/.exec(nodeId);
-    if (mRuralCell) {
-      var rTown = shared.townByCellId.get(Number(mRuralCell[1]));
-      if (rTown && Array.isArray(rTown.tile) && !rTown.major) {
-        var rcx = rTown.tile[0] + 0.5, rcy = rTown.tile[1] + 0.5;
-        var flipX = (rTown.cell_id % 2 === 0) ? 1 : -1;
-        var flipY = (rTown.cell_id % 3 === 0) ? 1 : -1;
-        var kindPart = mRuralCell[2];
-        if (kindPart === '0') {
-          // Village gate sits cleanly on the entrance road (~28–32m from center yard)
-          var isKeep = !!(rTown.walled || /[堡寨哨崖石]/.test(rTown.name || ''));
-          var gdx = isKeep ? 0 : (rTown.coast_dir === 'east' ? -5.5 : (rTown.coast_dir === 'west' ? 5.5 : -5.5 * flipX));
-          var gdy = isKeep ? 6.5 : (rTown.coast_dir === 'south' ? -5.5 : (rTown.coast_dir === 'north' ? 5.5 : 1.5 * flipY));
-          return findNearestWalkable(rcx + gdx, rcy + gdy);
-        }
-        // Outskirts skirt_a / skirt_b (~55–60m outside village perimeter on dry land)
-        var sSign = kindPart === 'skirt_a' ? 1 : -1;
-        var sdx = (rTown.coast_dir === 'east' ? -9.5 : (rTown.coast_dir === 'west' ? 9.5 : 10.5 * sSign * flipX));
-        var sdy = (rTown.coast_dir === 'south' ? -9.5 : (rTown.coast_dir === 'north' ? 9.5 : 6.5 * sSign * flipY));
-        if (rTown.coast_dir === 'east' || rTown.coast_dir === 'west') sdy = 7.5 * sSign;
-        if (rTown.coast_dir === 'north' || rTown.coast_dir === 'south') sdx = 7.5 * sSign;
-        return findNearestWalkable(rcx + sdx, rcy + sdy);
-      }
+    if (nodeId && shared.nodeAnchors5m.has(nodeId)) {
+      var sPt = shared.nodeAnchors5m.get(nodeId);
+      return [sPt[0], sPt[1]];
     }
     if (pos && pos.length >= 2) return azToTile(pos);
     if (noWghFallback) return null;
+    var wgh = shared.townBySlug.get('white_gull_harbor');
     if (wgh) return [wgh.tile[0] + 0.5, wgh.tile[1] + 0.5];
-    return [28256.5, 18199.5];
+    return [28558.5, 18199.5];
   }
 
   // Sync live backend scene (`v`) WITHOUT teleporting player if they just walked into the new node,
@@ -4051,6 +3833,7 @@
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
       liveState.pendingInspectProp = null;
+      liveState.pendingTalkNpcId = null;
       liveState.clickRun = false;
       liveState.activeDoor = null;
     }
@@ -4059,7 +3842,9 @@
     var pName = String(me.display_name || me.name || '我').trim();
     liveState.playerChar = pName ? pName.charAt(0) : '我';
 
-    var anchor = findNearestWalkable.apply(null, resolveNodeAnchor(sc.node_id, sc.pos));
+    var anchor = (Array.isArray(sc.anchor_5m_xy) && sc.anchor_5m_xy.length >= 2 && isFinite(sc.anchor_5m_xy[0]) && isFinite(sc.anchor_5m_xy[1]))
+      ? [Number(sc.anchor_5m_xy[0]), Number(sc.anchor_5m_xy[1])]
+      : resolveNodeAnchor(sc.node_id, sc.pos);
     var nodeChanged = !!(sc.node_id && sc.node_id !== liveState.nodeId);
     liveState.anchorX = anchor[0];
     liveState.anchorY = anchor[1];
@@ -4202,7 +3987,9 @@
       //    Walking on foot strictly traverses real ground at 1.4~3.8 m/s; long inter-town routes use carriages/barges!
       liveState.sceneExits = [];
       outdoorExits.forEach(function (oex, idx) {
-        var trueDst = resolveNodeAnchor(oex.to, oex.to_pos);
+        var trueDst = (Array.isArray(oex.to_5m_xy) && oex.to_5m_xy.length >= 2 && isFinite(oex.to_5m_xy[0]) && isFinite(oex.to_5m_xy[1]))
+          ? [Number(oex.to_5m_xy[0]), Number(oex.to_5m_xy[1])]
+          : resolveNodeAnchor(oex.to, oex.to_pos);
         if (!trueDst) {
           var fbVec = cleanDirVec(oex.dir) || [Math.cos(idx * 1.5), Math.sin(idx * 1.5)];
           trueDst = [anchor[0] + fbVec[0] * 10, anchor[1] + fbVec[1] * 10];
@@ -4210,7 +3997,7 @@
         var rawDistTiles = Math.hypot(trueDst[0] - anchor[0], trueDst[1] - anchor[1]);
         var rawDistM = Math.round(rawDistTiles * TILE_M);
         var isFar = rawDistTiles > 28;
-        var safeEx = isFar ? trueDst : findNearestWalkable(trueDst[0], trueDst[1]);
+        var safeEx = trueDst;
         var distSuffix = '';
         if (rawDistM >= 800) {
           distSuffix = ' · ' + (rawDistM / 1000).toFixed(1) + 'km';
@@ -4337,8 +4124,12 @@
       if (ex) {
         ex.name = pname;
         ex.glyph = glyph;
+        ex.role = a.role || ex.role || '';
+        ex.race = a.race || ex.race || '';
+        ex.node_id = a.node_id || ex.node_id || '';
         ex.color = col;
         ex.isPlayerPeer = !!a.is_player;
+        ex.is_player = !!a.is_player;
         ex.serverX = a.x;
         ex.serverY = a.y;
         ex.serverAngle = Number.isFinite(a.angle) ? a.angle : ex.serverAngle;
@@ -4351,8 +4142,12 @@
           actorId: a.actor_id || pid,
           name: pname,
           glyph: glyph,
+          role: a.role || '',
+          race: a.race || '',
+          node_id: a.node_id || '',
           color: col,
           isPlayerPeer: !!a.is_player,
+          is_player: !!a.is_player,
           x: a.x,
           y: a.y,
           serverX: a.x,
@@ -4397,8 +4192,12 @@
       if (ex) {
         ex.name = pname;
         ex.glyph = glyph;
+        ex.role = a.role || ex.role || '';
+        ex.race = a.race || ex.race || '';
+        ex.node_id = a.node_id || ex.node_id || '';
         ex.color = col;
         ex.isPlayerPeer = !!a.is_player;
+        ex.is_player = !!a.is_player;
         ex.serverX = a.x;
         ex.serverY = a.y;
         ex.serverAngle = Number.isFinite(a.angle) ? a.angle : ex.serverAngle;
@@ -4411,8 +4210,12 @@
           actorId: a.actor_id || pid,
           name: pname,
           glyph: glyph,
+          role: a.role || '',
+          race: a.race || '',
+          node_id: a.node_id || '',
           color: col,
           isPlayerPeer: !!a.is_player,
+          is_player: !!a.is_player,
           x: a.x,
           y: a.y,
           serverX: a.x,
@@ -4602,8 +4405,29 @@
         liveState.pendingEnterDoor = null;
         liveState.pendingMoveNode = null;
         liveState.pendingInspectProp = null;
+        liveState.pendingTalkNpcId = null;
         liveState.activeDoor = null;
         return;
+      }
+
+      // Check pending outdoor NPC talk arrival against authoritative server feet
+      if (liveState.pendingTalkNpcId) {
+        var tNpc5 = liveState.npcMap.get(liveState.pendingTalkNpcId);
+        var tDist5 = tNpc5 ? Math.hypot(liveState.serverX - tNpc5.serverX, liveState.serverY - tNpc5.serverY) : Infinity;
+        var inTalkGrace = liveState.pendingIntentGraceUntil && now < liveState.pendingIntentGraceUntil;
+        if (tNpc5 && !tNpc5.leaving && (tDist5 <= 3.8 || (!liveState.serverMoving && !inTalkGrace && tDist5 <= 4.5))) {
+          var openTid = liveState.pendingTalkNpcId;
+          liveState.pendingTalkNpcId = null;
+          liveState.serverMoving = false;
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.clickRun = false;
+          sendIntentNow('stop_5m', null, null, false);
+          onTalkPerson(openTid);
+          return;
+        } else if (!liveState.serverMoving && !inTalkGrace) {
+          liveState.pendingTalkNpcId = null;
+        }
       }
 
       // Check pending prop inspection against authoritative server feet
@@ -4654,6 +4478,12 @@
           liveState.pendingMoveNode = null;
           liveState.pendingInspectProp = null;
           liveState.pendingMoveTargetXY = null;
+          if (liveState.pendingTalkNpcId) {
+            var blkNpc = liveState.npcMap.get(liveState.pendingTalkNpcId);
+            if (!blkNpc || Math.hypot(liveState.serverX - blkNpc.serverX, liveState.serverY - blkNpc.serverY) > 4.5) {
+              liveState.pendingTalkNpcId = null;
+            }
+          }
         } else if (!inPendingGrace && liveState.pendingMoveNode) {
           var goN = liveState.pendingMoveNode;
           var goXY = liveState.pendingMoveTargetXY;
@@ -4724,6 +4554,7 @@
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
       liveState.pendingInspectProp = null;
+      liveState.pendingTalkNpcId = null;
       sendIntentNow('door_dock', null, null, !!run, door.nodeId);
     }
 
@@ -4738,6 +4569,7 @@
     var drawnProps = [];
     var hoverPropId = null;
     var hoverHouseKey = null;
+    var hoverNpcId = null;
 
     container.innerHTML =
       '<div class="m5-root">' +
@@ -4934,6 +4766,16 @@
           cam.y = dragCamY - dy / cam.tilePx;
         }
       } else if (cam.tilePx >= MICRO_THRESHOLD_PX) {
+        var hitNpcHover = null;
+        var hitNpcHoverD = Math.max(22, cam.tilePx * 0.16);
+        for (var hni = 0; hni < liveState.scenePeople.length; hni++) {
+          var hnpc = liveState.scenePeople[hni];
+          if (hnpc.leaving || (typeof hnpc.alpha === 'number' && hnpc.alpha < 0.15)) continue;
+          var hnsp = w2s(hnpc.x, hnpc.y);
+          var hnd = Math.hypot(sx - hnsp[0], sy - hnsp[1]);
+          if (hnd <= hitNpcHoverD) { hitNpcHoverD = hnd; hitNpcHover = hnpc.id; }
+        }
+        hoverNpcId = hitNpcHover;
         var hitId = null;
         for (var hi = drawnProps.length - 1; hi >= 0; hi--) {
           var hp = drawnProps[hi];
@@ -4943,8 +4785,9 @@
         var hWorld = s2w(sx, sy);
         var hKey = Math.floor(hWorld[0]) + ',' + Math.floor(hWorld[1]);
         hoverHouseKey = liveState.sceneDoorsByKey.has(hKey) ? hKey : null;
-        canvas.style.cursor = (hitId || hoverHouseKey) ? 'pointer' : '';
-      } else if (hoverPropId || hoverHouseKey) {
+        canvas.style.cursor = (hoverNpcId || hitId || hoverHouseKey) ? 'pointer' : '';
+      } else if (hoverNpcId || hoverPropId || hoverHouseKey) {
+        hoverNpcId = null;
         hoverPropId = null;
         hoverHouseKey = null;
         canvas.style.cursor = '';
@@ -5032,15 +4875,43 @@
       var wp = s2w(sx, sy);
       var wx = wp[0], wy = wp[1];
 
-      // 1. Tap NPC 1m circle -> talk!
+      // 1. Tap NPC 1m circle -> immediately open talk sheet if within 19m, else walk over & auto-open!
+      var hitNpcTap = null;
+      var hitNpcTapDist = Math.max(22, cam.tilePx * 0.16);
       for (var pi = 0; pi < liveState.scenePeople.length; pi++) {
         var npc = liveState.scenePeople[pi];
         if (npc.leaving || (typeof npc.alpha === 'number' && npc.alpha < 0.15)) continue;
         var nsp = w2s(npc.x, npc.y);
-        if (Math.hypot(sx - nsp[0], sy - nsp[1]) <= Math.max(18, cam.tilePx * 0.14)) {
-          onTalkPerson(npc.id);
-          return;
+        var ndTap = Math.hypot(sx - nsp[0], sy - nsp[1]);
+        if (ndTap <= hitNpcTapDist) {
+          hitNpcTapDist = ndTap;
+          hitNpcTap = npc;
         }
+      }
+      if (hitNpcTap) {
+        liveState.pendingMoveNode = null;
+        liveState.pendingMoveTargetXY = null;
+        liveState.pendingEnterDoor = null;
+        liveState.pendingInspectProp = null;
+        var distNpcTiles = Math.hypot(liveState.serverX - hitNpcTap.serverX, liveState.serverY - hitNpcTap.serverY);
+        if (distNpcTiles <= 3.8) {
+          liveState.pendingTalkNpcId = null;
+          if (liveState.serverMoving) {
+            liveState.serverMoving = false;
+            liveState.targetX = null;
+            liveState.targetY = null;
+            sendIntentNow('stop_5m', null, null, false);
+          }
+          onTalkPerson(hitNpcTap.id);
+        } else {
+          liveState.clickRun = isDouble;
+          liveState.pendingTalkNpcId = hitNpcTap.id;
+          liveState.pendingIntentGraceUntil = performance.now() + 650;
+          setWalkGoal(hitNpcTap.serverX, hitNpcTap.serverY);
+          cam.follow = true;
+          updateBtns();
+        }
+        return;
       }
 
       // 1b. Tap persistent world prop (stone pillar, plaza stele, milestone...) -> inspect immediately if close, else walk right up beside it!
@@ -5052,7 +4923,7 @@
           var reachTiles = ((prop.collide_m || 0.6) + 2.8) / TILE_M;
           if (distProp <= reachTiles) {
             liveState.targetX = null; liveState.targetY = null;
-            liveState.pendingInspectProp = null; liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null;
+            liveState.pendingInspectProp = null; liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null; liveState.pendingTalkNpcId = null;
             onInspectProp(prop);
           } else {
             var vx = (liveState.x - prop.tx) / Math.max(0.001, distProp);
@@ -5063,6 +4934,7 @@
             liveState.pendingMoveTargetXY = null;
             liveState.pendingEnterDoor = null;
             liveState.pendingInspectProp = prop;
+            liveState.pendingTalkNpcId = null;
             liveState.pendingIntentGraceUntil = performance.now() + 650;
             setWalkGoal(prop.tx + vx * stopR, prop.ty + vy * stopR);
             cam.follow = true;
@@ -5083,6 +4955,7 @@
           liveState.pendingIntentGraceUntil = performance.now() + 650;
           liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
+          liveState.pendingTalkNpcId = null;
           cam.follow = true;
           updateBtns();
           return;
@@ -5094,6 +4967,7 @@
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
       liveState.pendingInspectProp = null;
+      liveState.pendingTalkNpcId = null;
       var htx = Math.floor(wx), hty = Math.floor(wy);
       var clickedDoor = liveState.sceneDoorsByKey.get(htx + ',' + hty) || null;
       if (!clickedDoor) {
@@ -5164,7 +5038,7 @@
     var ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     if (ro) ro.observe(root);
 
-    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase, alpha, fillHex) {
+    function drawHumanoidCircle(sx, sy, s, glyph, isPlayer, angle, walkPhase, alpha, fillHex, hoverLabel) {
       var effAlpha = (alpha === undefined || alpha === null) ? 1 : Math.max(0, Math.min(1, alpha));
       if (effAlpha <= 0.015) return;
       var rPx = (PERSON_DIAM_M * 0.5 / TILE_M) * s;
@@ -5173,6 +5047,13 @@
       if (s >= MICRO_THRESHOLD_PX) {
         var r = Math.max(5.5, rPx);
         var bob = (walkPhase && walkPhase > 0.001) ? Math.sin(walkPhase) * Math.min(1.4, r * 0.08) : 0;
+        if (hoverLabel) {
+          ctx.strokeStyle = 'rgba(255, 224, 146, 0.92)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(sx, sy + bob, r + 3.5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.fillStyle = 'rgba(18, 14, 10, 0.38)';
         ctx.beginPath();
         ctx.ellipse(sx + r * 0.16, sy + r * 0.24, r * 1.06, r * 0.88, 0, 0, Math.PI * 2);
@@ -5200,6 +5081,22 @@
           ctx.beginPath();
           ctx.arc(fx, fy, Math.max(2, r * 0.16), 0, Math.PI * 2);
           ctx.fill();
+        }
+        if (hoverLabel) {
+          ctx.font = '600 11px "Noto Sans TC", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'alphabetic';
+          var htw = ctx.measureText(hoverLabel).width + 12;
+          var hly = sy + bob - r - 24;
+          ctx.fillStyle = 'rgba(24, 20, 15, 0.88)';
+          ctx.strokeStyle = 'rgba(240, 196, 118, 0.85)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(sx - htw * 0.5, hly, htw, 19, 9);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#f8eed9';
+          ctx.fillText(hoverLabel, sx, hly + 13);
         }
       } else if (isPlayer) {
         ctx.fillStyle = '#f7f0e3';
@@ -5675,7 +5572,7 @@
             if (effNpcA <= 0.015) return;
             var np = w2s(npc.x, npc.y);
             if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, effNpcA, npc.color);
+            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, effNpcA, npc.color, hoverNpcId === npc.id ? npc.name : null);
           });
         }
         if (s >= 44 && !isAtlas && !liveState.transit) {
@@ -6828,7 +6725,7 @@
               if (npc.alpha <= 0.015) return;
               var np = w2s(npc.x, npc.y);
               if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, npc.alpha, npc.color);
+              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, npc.alpha, npc.color, hoverNpcId === npc.id ? npc.name : null);
             });
             drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase, 1);
           }
@@ -7259,7 +7156,7 @@
             if (mx !== 0 || my !== 0) {
               liveState.targetX = null; liveState.targetY = null; liveState.walkPath = [];
               liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null;
-              liveState.pendingInspectProp = null; liveState.clickRun = false;
+              liveState.pendingInspectProp = null; liveState.pendingTalkNpcId = null; liveState.clickRun = false;
               cam.follow = true;
               var l = Math.hypot(mx, my);
               mx /= l; my /= l;
@@ -7364,6 +7261,7 @@
           liveState.pendingMoveNode = null;
           liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
+          liveState.pendingTalkNpcId = null;
           liveState.clickRun = false;
           liveState.activeDoor = null;
           if (doorPrompt) doorPrompt.hidden = true;
@@ -7390,6 +7288,7 @@
         liveState.pendingMoveNode = null;
         liveState.pendingEnterDoor = null;
         liveState.pendingInspectProp = null;
+        liveState.pendingTalkNpcId = null;
         cam.follow = true;
         if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
         updateBtns();
@@ -7418,6 +7317,7 @@
             liveState.pendingMoveNode = ex.isFar ? null : ex.to;
             liveState.pendingEnterDoor = null;
             liveState.pendingInspectProp = null;
+            liveState.pendingTalkNpcId = null;
             cam.follow = true;
             if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
             updateBtns();
@@ -7434,7 +7334,7 @@
       jumpTo: function (tx, ty, tilePx, label) {
         ensureLoaded().then(function () {
           if (destroyed) return;
-          var safe = findNearestWalkable(tx, ty);
+          var safe = [tx, ty];
           liveState.x = safe[0];
           liveState.y = safe[1];
           liveState.serverX = safe[0];
@@ -7446,6 +7346,7 @@
           liveState.targetY = null;
           liveState.pendingMoveNode = null;
           liveState.pendingInspectProp = null;
+          liveState.pendingTalkNpcId = null;
           liveState.clickRun = false;
           if (label) liveState.nodeShortName = label;
           cam.follow = true;
@@ -7483,6 +7384,7 @@
         liveState.pendingMoveTargetXY = null;
         liveState.pendingInspectProp = null;
         liveState.pendingEnterDoor = null;
+        liveState.pendingTalkNpcId = null;
       },
       setCamera: function (tx, ty, tilePx) {
         ensureLoaded().then(function () {
@@ -7563,7 +7465,6 @@
     resolveVehicleAnchor: resolveVehicleAnchor,
     _debugState: function () { return liveState; },
     _webglStats: function () { return shared.activeWebGL && shared.activeWebGL.isReady() ? shared.activeWebGL.getStats() : null; },
-    _canStandAt: canStandAt,
     _queryProps: queryPropsInRect,
   };
 })();

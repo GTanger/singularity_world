@@ -3,7 +3,7 @@
 use std::fs;
 
 use axum::extract::{Json, Path as AxPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 
 use crate::server::http_api::AdminQuery;
@@ -23,9 +23,10 @@ use super::types::{
 // GET /api/room-editor/graph
 pub async fn graph(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -74,10 +75,11 @@ pub async fn graph(
 // POST /api/room-editor/room
 pub async fn create(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Json(req): Json<CreateReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -147,11 +149,12 @@ pub async fn create(
 // PUT /api/room-editor/room/:id
 pub async fn update(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     AxPath(id): AxPath<String>,
     Json(req): Json<UpdateReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -191,10 +194,11 @@ pub async fn update(
 // DELETE /api/room-editor/room/:id
 pub async fn delete(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     AxPath(id): AxPath<String>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -240,10 +244,11 @@ pub async fn delete(
 // POST /api/room-editor/link
 pub async fn link_create(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Json(req): Json<LinkReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -323,10 +328,11 @@ pub async fn link_create(
 // DELETE /api/room-editor/link
 pub async fn link_delete(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Json(req): Json<LinkReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -366,10 +372,11 @@ pub async fn link_delete(
 // PUT /api/room-editor/layout
 pub async fn layout(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Json(req): Json<LayoutReq>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -389,9 +396,10 @@ pub async fn layout(
 // POST /api/room-editor/reload
 pub async fn reload(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -419,9 +427,10 @@ pub async fn reload(
 // GET /api/room-editor/groups
 pub async fn groups_get(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),
@@ -434,10 +443,11 @@ pub async fn groups_get(
 // POST /api/room-editor/groups
 pub async fn groups_post(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<AdminQuery>,
     Json(groups): Json<Vec<Vec<String>>>,
 ) -> impl IntoResponse {
-    if !is_admin_authorized(&state.cfg, &q) {
+    if !is_admin_authorized(&state.cfg, &headers, &q) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error":"未經授權"})),

@@ -1,5 +1,6 @@
 //! 外海大島（`Feature 6`）奇幻百戶大世界 HTTP JSON 端點。
 
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -13,7 +14,7 @@ use crate::grid::outer_island::dialogue_llm::generate_npc_dialogue;
 use crate::grid::outer_island::gazetteer::build_in_world_scroll_bundle_json;
 use crate::grid::outer_island::global_island;
 
-use super::rim_auth::resolve_viewer_pid;
+use super::rim_auth::resolve_viewer_pid_async;
 
 #[derive(Deserialize)]
 pub struct IslandSetupBody {
@@ -71,7 +72,7 @@ pub struct IslandScrollQuery {
 }
 
 pub async fn island_scroll_get(headers: HeaderMap, Query(q): Query<IslandScrollQuery>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let eng = global_island();
@@ -121,7 +122,7 @@ fn now_unix_ms() -> u64 {
 }
 
 pub async fn island_state_get(headers: HeaderMap) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let payload =
@@ -132,21 +133,21 @@ pub async fn island_state_get(headers: HeaderMap) -> Response {
 }
 
 pub async fn island_pulse_get(headers: HeaderMap) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     Json(global_island().pulse_meta(&pid)).into_response()
 }
 
 pub async fn island_leave_post(headers: HeaderMap) -> Response {
-    if let Some(pid) = resolve_viewer_pid(&headers) {
+    if let Some(pid) = resolve_viewer_pid_async(&headers).await {
         crate::grid::outer_island::live_tide::revoke_client_lease(&pid);
     }
     Json(json!({ "ok": true })).into_response()
 }
 
 pub async fn island_tread_traces_get(headers: HeaderMap) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let payload =
@@ -156,8 +157,49 @@ pub async fn island_tread_traces_get(headers: HeaderMap) -> Response {
     Json(payload).into_response()
 }
 
-pub async fn island_town_blueprints_get() -> Response {
+static TOWN_BLUEPRINTS_WITH_ANCHORS_JSON: OnceLock<String> = OnceLock::new();
+
+fn build_town_blueprints_with_anchors_json() -> String {
     let world = crate::grid::outer_island::town_5m_world::compiled_town_5m_world();
+    let doc = &global_island().doc;
+    let mut anchors = serde_json::Map::with_capacity(doc.nodes.len());
+    for nid in doc.nodes.keys() {
+        let [ax, ay] =
+            crate::grid::outer_island::town_5m_walk::resolve_node_anchor_5m(world, doc, nid);
+        anchors.insert(
+            nid.clone(),
+            json!([(ax * 100.0).round() / 100.0, (ay * 100.0).round() / 100.0]),
+        );
+    }
+    if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&world.payload_json)
+        && let Some(obj) = root.as_object_mut()
+    {
+        obj.insert(
+            "node_anchors_5m".to_string(),
+            serde_json::Value::Object(anchors),
+        );
+        if let Ok(s) = serde_json::to_string(&root) {
+            return s;
+        }
+    }
+    world.payload_json.clone()
+}
+
+pub async fn island_town_blueprints_get() -> Response {
+    let body: &'static str = if let Some(cached) = TOWN_BLUEPRINTS_WITH_ANCHORS_JSON.get() {
+        cached.as_str()
+    } else {
+        let built = tokio::task::spawn_blocking(build_town_blueprints_with_anchors_json)
+            .await
+            .unwrap_or_else(|_| {
+                crate::grid::outer_island::town_5m_world::compiled_town_5m_world()
+                    .payload_json
+                    .clone()
+            });
+        TOWN_BLUEPRINTS_WITH_ANCHORS_JSON
+            .get_or_init(|| built)
+            .as_str()
+    };
     (
         [
             (
@@ -169,13 +211,13 @@ pub async fn island_town_blueprints_get() -> Response {
                 "private, max-age=86400",
             ),
         ],
-        world.payload_json.as_str(),
+        body,
     )
         .into_response()
 }
 
 pub async fn island_map_get(headers: HeaderMap) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let payload = tokio::task::spawn_blocking(move || global_island().build_map_view(&pid, &pid))
@@ -185,7 +227,7 @@ pub async fn island_map_get(headers: HeaderMap) -> Response {
 }
 
 pub async fn island_setup_post(headers: HeaderMap, Json(body): Json<IslandSetupBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let payload = tokio::task::spawn_blocking(move || {
@@ -211,7 +253,7 @@ pub async fn island_setup_post(headers: HeaderMap, Json(body): Json<IslandSetupB
 }
 
 pub async fn island_move_post(headers: HeaderMap, Json(body): Json<IslandMoveBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let ms = now_unix_ms();
@@ -330,7 +372,7 @@ pub async fn island_move_post(headers: HeaderMap, Json(body): Json<IslandMoveBod
 }
 
 pub async fn island_act_post(headers: HeaderMap, Json(body): Json<IslandActBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let payload = tokio::task::spawn_blocking(move || {
@@ -362,7 +404,7 @@ pub async fn island_act_post(headers: HeaderMap, Json(body): Json<IslandActBody>
 }
 
 pub async fn island_talk_post(headers: HeaderMap, Json(body): Json<IslandTalkBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     let ms = now_unix_ms();
@@ -430,7 +472,7 @@ pub async fn island_talk_post(headers: HeaderMap, Json(body): Json<IslandTalkBod
 }
 
 pub async fn island_qa_cleanup_post(headers: HeaderMap) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return unauth_resp();
     };
     if pid != "手機驗收員" {

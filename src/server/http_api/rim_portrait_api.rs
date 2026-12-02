@@ -15,7 +15,7 @@ use crate::grid::substrate::rim_portrait_gen::{
 };
 use crate::grid::substrate::rim_sim::global_rim;
 
-use super::rim_auth::resolve_viewer_pid;
+use super::rim_auth::resolve_viewer_pid_async;
 
 #[derive(Deserialize)]
 pub struct PortraitQuery {
@@ -40,8 +40,7 @@ pub struct RegenPostBody {
     pub reset_base: Option<bool>,
 }
 
-fn build_request_from_query(headers: &HeaderMap, q: &PortraitQuery) -> PortraitRequest {
-    let viewer_pid = resolve_viewer_pid(headers);
+fn build_request_from_query(viewer_pid: Option<String>, q: &PortraitQuery) -> PortraitRequest {
     let q_id = q.id.unwrap_or(1);
     let q_name = q.name.clone().unwrap_or_else(|| "角色".to_string());
 
@@ -126,7 +125,8 @@ fn sniff_image_mime(bytes: &[u8]) -> &'static str {
 }
 
 pub async fn rim_portrait_image(headers: HeaderMap, Query(q): Query<PortraitQuery>) -> Response {
-    let req = build_request_from_query(&headers, &q);
+    let viewer_pid = resolve_viewer_pid_async(&headers).await;
+    let req = build_request_from_query(viewer_pid, &q);
     match lookup_or_schedule(&req) {
         PortraitLookup::Ready { path, .. } => serve_image_file(&path, "ready"),
         PortraitLookup::Updating { base_path, .. } => serve_image_file(&base_path, "updating"),
@@ -156,7 +156,7 @@ fn serve_image_file(path: &std::path::Path, status: &str) -> Response {
 }
 
 pub async fn rim_portrait_regen(headers: HeaderMap, Json(body): Json<RegenPostBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先登入角色" })),
@@ -204,7 +204,7 @@ pub async fn rim_portrait_regen(headers: HeaderMap, Json(body): Json<RegenPostBo
 }
 
 pub async fn rim_byok_get(headers: HeaderMap) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先登入角色" })),
@@ -224,7 +224,7 @@ pub async fn rim_byok_get(headers: HeaderMap) -> Response {
 }
 
 pub async fn rim_byok_post(headers: HeaderMap, Json(body): Json<ByokPostBody>) -> Response {
-    let Some(pid) = resolve_viewer_pid(&headers) else {
+    let Some(pid) = resolve_viewer_pid_async(&headers).await else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "msg": "請先登入角色" })),
