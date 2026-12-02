@@ -621,7 +621,6 @@ pub fn advance_along_walk_5m_path_with_bodies(
 
     a.world_5m_xy = Some([cur_x as f32, cur_y as f32]);
     if now_ms > 0 {
-        a.last_step_unix_ms = now_ms;
         a.walk_5m_last_tick_ms = now_ms;
     }
     (!a.walk_5m_path.is_empty(), blocked)
@@ -839,7 +838,6 @@ pub fn handle_actor_move_5m_intent_with_bodies(
         a.world_5m_xy = Some([nx as f32, ny as f32]);
         a.walk_5m_angle = ang as f32;
         if now_ms > 0 && now_ms > a.walk_5m_last_tick_ms {
-            a.last_step_unix_ms = now_ms;
             a.walk_5m_last_tick_ms = now_ms;
         }
         let (wait_cancel, wait_msg) = check_waiting_transit_leave(a, nx as f32, ny as f32);

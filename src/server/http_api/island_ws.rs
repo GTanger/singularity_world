@@ -105,6 +105,15 @@ struct HeldVelocity {
     updated_ms: u64,
 }
 
+fn is_same_held_vel(prev: Option<HeldVelocity>, dx: f32, dy: f32, run: bool, now_ms: u64) -> bool {
+    prev.is_some_and(|hv| {
+        hv.run == run
+            && (hv.dx - dx).abs() < 0.02
+            && (hv.dy - dy).abs() < 0.02
+            && now_ms.saturating_sub(hv.updated_ms) < HELD_VEL_STALE_MS
+    })
+}
+
 #[derive(Debug, Clone)]
 struct LastSentPlayerFrame {
     x: f32,
@@ -705,12 +714,16 @@ async fn handle_client_cmd(
         }
         ClientWsCmd::Vel5m { dx, dy, run } => {
             if dx.is_finite() && dy.is_finite() && (dx.abs() > 1e-4 || dy.abs() > 1e-4) {
+                let same_vel = is_same_held_vel(sess.held_vel, dx, dy, run, now_ms);
                 sess.held_vel = Some(HeldVelocity {
                     dx,
                     dy,
                     run,
                     updated_ms: now_ms,
                 });
+                if same_vel {
+                    return true;
+                }
                 apply_intent_and_emit(
                     socket,
                     sess,
@@ -792,12 +805,16 @@ async fn handle_client_cmd(
         }
         ClientWsCmd::Vel1m { dx, dy, run } => {
             if dx.is_finite() && dy.is_finite() && (dx.abs() > 1e-4 || dy.abs() > 1e-4) {
+                let same_vel = is_same_held_vel(sess.held_vel_1m, dx, dy, run, now_ms);
                 sess.held_vel_1m = Some(HeldVelocity {
                     dx,
                     dy,
                     run,
                     updated_ms: now_ms,
                 });
+                if same_vel {
+                    return true;
+                }
                 apply_indoor_intent_and_emit(
                     socket,
                     sess,
@@ -872,6 +889,7 @@ async fn apply_intent_and_emit(
     sess: &mut IslandWsSession,
     args: WsIntentArgs,
 ) -> bool {
+    let prev_rev = sample_for_pid(&sess.pid).map(|s| s.actor_rev);
     let Some((res, view_opt)) = run_intent_on_engine(sess.pid.clone(), args).await else {
         return true;
     };
@@ -882,11 +900,19 @@ async fn apply_intent_and_emit(
                 let frame = build_snapshot_frame(sess, view_opt, Some(ps.msg), false);
                 return send_json(socket, &frame).await;
             }
-            if let Some(sample) = sample_for_pid(&sess.pid)
-                && let Some(delta) =
+            if let Some(sample) = sample_for_pid(&sess.pid) {
+                if prev_rev.is_some_and(|r| r == sess.last_actor_rev)
+                    && sample.node_id == sess.last_node_id
+                    && sample.indoor == sess.last_indoor
+                    && sample.in_transit == sess.last_in_transit
+                {
+                    sess.last_actor_rev = sample.actor_rev;
+                }
+                if let Some(delta) =
                     build_delta_if_needed(sess, &sample, ps.blocked, true, Some(ps.msg))
-            {
-                return send_json(socket, &delta).await;
+                {
+                    return send_json(socket, &delta).await;
+                }
             }
             true
         }
@@ -1057,6 +1083,7 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
         sess.held_vel_1m = None;
     }
 
+    let external_rev_changed = pre.actor_rev != sess.last_actor_rev;
     let post = if stepped_any {
         match sample_for_pid(&sess.pid) {
             Some(p) => p,
@@ -1065,9 +1092,17 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
     } else {
         pre
     };
+    if stepped_any
+        && !external_rev_changed
+        && post.node_id == sess.last_node_id
+        && post.indoor == sess.last_indoor
+        && post.in_transit == sess.last_in_transit
+    {
+        sess.last_actor_rev = post.actor_rev;
+    }
 
-    // 玩家自身結構變化（節點／室內外／上下車／角色修訂／時辰推進）立即送完整 snapshot；
-    // 全服例行 persist_seq 改為低頻背景同步（帶 background: true 防洗刷開啟中抽屜）
+    // 玩家自身結構變化（節點／室內外／上下車／非步行角色修訂／時辰推進）立即送完整 snapshot；
+    // 連續步行僅推輕量 8Hz delta，全服例行 persist_seq 改為低頻背景同步（帶 background: true 防洗刷開啟中抽屜）
     let structural_change = post.node_id != sess.last_node_id
         || post.indoor != sess.last_indoor
         || post.in_transit != sess.last_in_transit
@@ -1132,7 +1167,7 @@ async fn handle_server_tick(socket: &mut WebSocket, sess: &mut IslandWsSession) 
 
 #[cfg(test)]
 mod tests {
-    use super::ClientWsCmd;
+    use super::{ClientWsCmd, HeldVelocity, is_same_held_vel};
 
     #[test]
     fn client_ws_cmd_deserializes_all_wire_command_types() {
@@ -1152,6 +1187,11 @@ mod tests {
             let parsed = serde_json::from_str::<ClientWsCmd>(raw);
             assert!(parsed.is_ok(), "failed to parse WS wire command: {raw} -> {parsed:?}");
         }
+        let hv = Some(HeldVelocity { dx: 1.0, dy: 0.0, run: false, updated_ms: 1000 });
+        assert!(is_same_held_vel(hv, 1.0, 0.0, false, 1300));
+        assert!(!is_same_held_vel(hv, 1.0, 0.0, true, 1300));
+        assert!(!is_same_held_vel(hv, 0.0, 1.0, false, 1300));
+        assert!(!is_same_held_vel(hv, 1.0, 0.0, false, 1800));
     }
 }
 

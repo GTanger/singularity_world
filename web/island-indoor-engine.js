@@ -1030,7 +1030,8 @@
       }
       if (dragging && pointers.size === 1) {
         var dx = sx - dragStartX, dy = sy - dragStartY;
-        if (Math.hypot(dx, dy) > 8) {
+        var dragThresh = e.pointerType === 'touch' ? 14 : 8;
+        if (Math.hypot(dx, dy) > dragThresh) {
           dragMoved = true; cam.follow = false;
           cam.x = dragCamX - dx / cam.tilePx; cam.y = dragCamY - dy / cam.tilePx;
           btnCenter.classList.remove('active');
@@ -1427,9 +1428,6 @@
       setViewportInset: function (inset) {
         viewportInset.right = Math.max(0, Number(inset && inset.right) || 0);
         viewportInset.bottom = Math.max(0, Number(inset && inset.bottom) || 0);
-      },
-      findVisibleActorById: function (pid) {
-        return state.npcMap.get(String(pid)) || null;
       },
       walkToExit: function (nodeId, runFast) {
         if (!state.grid) return { ok: false };

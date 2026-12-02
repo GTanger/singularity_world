@@ -848,9 +848,6 @@ pub fn dispatch_actor_1m_intent(
             .get_mut(aid)
             .ok_or_else(|| "找不到角色資料。".to_string())?;
         a.last_active_unix = clock.real_unix;
-        if now_ms > a.last_step_unix_ms {
-            a.last_step_unix_ms = now_ms;
-        }
         let [mut x, mut y] = ensure_actor_indoor_xy_mut(&layout, a);
         let dt = if a.indoor_1m.last_tick_ms > 0 {
             if now_ms > a.indoor_1m.last_tick_ms {

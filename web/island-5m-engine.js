@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r104';
+  var VER = '20261202r105';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -3942,8 +3942,8 @@
       liveState.walkPath = [];
       liveState.clickRun = false;
     } else if (!liveState.transit && !sc.indoor && !sc.dungeon && !liveState.wasdActive && !liveState.serverIntentInFlight && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
-      // Reconcile display anchor strictly to Rust server authority (also recovers stale serverMoving after WS reconnect)!
-      if (liveState.serverMoving && Math.hypot(liveState.serverX - me.world_5m_xy[0], liveState.serverY - me.world_5m_xy[1]) > 0.25) {
+      // Reconcile display anchor strictly to Rust server authority (preserve active 8Hz delta walk unless truly desynced > 0.80 tiles)!
+      if (liveState.serverMoving && Math.hypot(liveState.serverX - me.world_5m_xy[0], liveState.serverY - me.world_5m_xy[1]) > 0.80) {
         liveState.serverMoving = false;
         liveState.targetX = null;
         liveState.targetY = null;
@@ -4758,7 +4758,8 @@
       }
       if (dragging) {
         var dx = sx - dragStartX, dy = sy - dragStartY;
-        if (Math.hypot(dx, dy) > 6) {
+        var dragThresh = e.pointerType === 'touch' ? 14 : 6;
+        if (Math.hypot(dx, dy) > dragThresh) {
           dragMoved = true;
           cam.follow = false;
           updateBtns();

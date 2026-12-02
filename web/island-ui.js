@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r104';
+    var ver = window.__OI_ASSET_VER || '20261202r105';
     var files = [
       'vendor/pixi.min.js?v=' + ver,
       'island-5m-webgl.js?v=' + ver,
