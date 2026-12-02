@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r88';
+  var VER = '20261202r89';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1194,14 +1194,15 @@
     var lm = town.landmarks || ['西峽渡口鐵匠鋪', '苦艾草藥堂', '西峽渡口木桶酒館', '西峽渡口車馬站'];
     for (var dy = -13; dy <= 13; dy++) {
       var shoreX = -7 + Math.round(Math.sin(dy * 0.20) * 1.4);
-      var minShoreX = shoreX - 13;
+      var minShoreX = shoreX - 18;
       for (var dx = minShoreX; dx <= 10; dx++) {
         if (dx < shoreX - 2) {
           // Extend beachfront smoothly to the real coastline without overwriting open sea water
           var scCls = sampleTerrainAtTile(cx + dx, cy + dy).cls;
           if (scCls === LUT_SHALLOW_SEA || scCls === LUT_DEEP_SEA) continue;
         }
-        b.setRec(cx + dx, cy + dy, { g: dx <= shoreX + 2 ? G_SAND : G_GRASS });
+        var inCoreCobble = dx >= -5 && dx <= 9 && dy >= -11 && dy <= 11 && dx > shoreX + 1;
+        b.setRec(cx + dx, cy + dy, { g: dx <= shoreX + 1 ? G_SAND : (inCoreCobble ? G_COBBLE : G_GRASS) });
       }
     }
     b.carvePath([[-5, -12], [-6, -6], [-6, 0], [-5, 6], [-4, 12]], OV_ROAD_STONE);
@@ -1217,37 +1218,58 @@
     for (var py = -1; py <= 1; py++) {
       for (var px = -2; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
-    // Intra-island coastal barge pier (north, compact T-head) + short fishing skiff jetty (south, straight)
-    [[-3, 19, true], [5, 18, false]].forEach(function (pr) {
-      // Stone harbor causeway across dry beachfront (dx=-6..-15) so wooden piers ONLY span over open strait water (dx<=-16)!
-      for (var cax = 6; cax <= 15; cax++) b.setRec(cx - cax, cy + pr[0], { ov: OV_ROAD_STONE });
-      for (var psx = 16; psx <= pr[1]; psx++) b.setRec(cx - psx, cy + pr[0], { ov: OV_PIER });
-      if (pr[2]) {
-        for (var pwy = -1; pwy <= 1; pwy++) b.setRec(cx - pr[1], cy + pr[0] + pwy, { ov: OV_PIER });
+    // Dynamic shoreline-aware stone harbor causeways + coastal seafront promenade + real over-water wooden piers!
+    // Scan actual LUT sea boundary so wooden piers ALWAYS span solidly into open strait water (NEVER stranded on dry sand).
+    var wsfPierTips = {};
+    [[-3, 4, true], [5, 3, false]].forEach(function (pr) {
+      var pdy = pr[0], seaLen = pr[1], isT = pr[2];
+      var waterStart = 20;
+      for (var sx = 8; sx <= 28; sx++) {
+        var sCls = sampleTerrainAtTile(cx - sx, cy + pdy).cls;
+        if (sCls === LUT_SHALLOW_SEA || sCls === LUT_DEEP_SEA) { waterStart = sx; break; }
+      }
+      var causewayEnd = Math.max(15, waterStart - 2);
+      var pierEnd = waterStart + seaLen;
+      wsfPierTips[pdy] = { waterStart: waterStart, causewayEnd: causewayEnd, pierEnd: pierEnd };
+      for (var cax = 6; cax <= causewayEnd; cax++) {
+        b.setRec(cx - cax, cy + pdy, { ov: OV_ROAD_STONE });
+      }
+      for (var psx = causewayEnd + 1; psx <= pierEnd; psx++) {
+        b.setRec(cx - psx, cy + pdy, { ov: OV_PIER });
+      }
+      if (isT) {
+        for (var pwy = -1; pwy <= 1; pwy++) {
+          b.setRec(cx - pierEnd, cy + pdy + pwy, { ov: OV_PIER });
+        }
       }
     });
+    // Seafront stone promenade linking the north barge causeway & south skiff causeway right along the beach edge
+    var promX = Math.min(wsfPierTips[-3].causewayEnd, wsfPierTips[5].causewayEnd) - 1;
+    for (var prmy = -3; prmy <= 5; prmy++) {
+      b.setRec(cx - promX, cy + prmy, { ov: OV_ROAD_STONE });
+    }
     b.placeShop('gale_carriage', -3, -3, DOOR_W, BLD_ROOF_SLATE, lm[3], 'strait_warehouse');
     b.placeShop('grain_market_hall', 1, -3, DOOR_S, BLD_ROOF_RED, '渡頭茶糧棧', 'wsf_lm_tea_grain_hall');
     b.placeShop('rusty_anchor_tavern', -3, 4, DOOR_W, BLD_ROOF_RED, lm[2], 'strait_guild_inn');
     b.placeShop('bal_forge', 5, -5, DOOR_W, BLD_ROOF_SLATE, lm[0], 'forge_shop');
     b.placeShop('herb_hall', 6, 3, DOOR_W, BLD_ROOF_RED, lm[1], 'strait_teal_manor');
-    b.placeShop('tally_house', -7, -2, DOOR_E, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
+    b.placeShop('tally_house', -7, -2, DOOR_N, BLD_ROOF_SLATE, '港務記籌寮屋', 'coast_fish_shed');
     b.shopCoords.set('plaza', [cx + 0.5, cy + 0.5]);
     b.shopCoords.set('north_gate', [cx - 4.5, cy - 11.5]);
     b.shopCoords.set('south_gate', [cx - 3.5, cy + 11.5]);
-    b.shopCoords.set('dock', [cx - 9.5, cy - 2.5]);
+    b.shopCoords.set('dock', [cx - promX - 0.5, cy - 2.5]);
     b.shopCoords.set('smithy_st', [cx + 4.5, cy - 4.5]);
     b.shopCoords.set('tavern_st', [cx - 5.5, cy + 4.5]);
     b.shopCoords.set('ferry_row', [cx - 5.5, cy - 5.5]);
     b.shopCoords.set('rope_shed_ln', [cx - 4.5, cy + 7.5]);
     b.shopCoords.set('star_watch_ln', [cx + 4.5, cy + 6.5]);
-    b.placeDecor(-14.2, -4.35, 'harbor_crane_crates', 1.15, 2.55);
-    b.placeDecor(-13.2, 6.55, 'fish_rack_yard', 1.32, 1.52);
-    b.placeDecor(-11.4, 3.65, 'barrels_crates', 0.92, 0.12);
-    b.placeDecor(-11.2, -1.55, 'barrels_crates', 0.92, -0.08);
+    b.placeDecor(-promX + 1.8, -4.55, 'harbor_crane_crates', 1.18, 2.55);
+    b.placeDecor(-promX + 2.6, 6.85, 'fish_rack_yard', 1.32, 1.52);
+    b.placeDecor(-promX + 1.5, 3.45, 'barrels_crates', 0.92, 0.12);
+    b.placeDecor(-promX + 1.5, -1.45, 'barrels_crates', 0.92, -0.08);
     b.placeDecor(-1.2, -1.2, 'strait_canopy_stall', 1.38, 0.05);
     b.placeDecor(1.0, 2.6, 'strait_canopy_stall', 1.30, -0.08);
-    b.placeDecor(-7.2, 10.2, 'boat_drydock', 1.30, 1.48);
+    b.placeDecor(-promX + 3.0, 9.8, 'boat_drydock', 1.30, 1.48);
     // 38 EXCLUSIVE West Strait Ferry continental trade roofs (exceeds 30 houses -> 0 duplicates!)
     var wsfPool = [
       'strait_warehouse', 'strait_guild_inn', 'strait_teal_manor', 'town_mansard_ochre',
@@ -4245,10 +4267,10 @@
     }
     var wsf = shared.townBySlug.get('west_strait_ferry');
     if (wsf) {
-      // West coast intra-island barge & fishing port ONLY (NO ocean-going ship_merchant)
+      // West coast intra-island barge & fishing port ONLY (moored right beside the over-water wooden piers)
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 19.8, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
-        { key: 'ship_barge', tx: wsf.tile[0] - 21.4, ty: wsf.tile[1] - 3.3, sizeTiles: 2.25, rot: 1.56 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 23.6, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
+        { key: 'ship_barge', tx: wsf.tile[0] - 26.0, ty: wsf.tile[1] - 3.0, sizeTiles: 2.25, rot: 1.56 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
@@ -4330,10 +4352,10 @@
     }
     var wsf = shared.townBySlug.get('west_strait_ferry');
     if (wsf) {
-      // West coast intra-island barge & fishing port ONLY (NO ocean-going ship_merchant)
+      // West coast intra-island barge & fishing port ONLY (moored right beside the over-water wooden piers)
       items.push(
-        { key: 'ship_barge', tx: wsf.tile[0] - 19.8, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
-        { key: 'ship_barge', tx: wsf.tile[0] - 21.4, ty: wsf.tile[1] - 3.3, sizeTiles: 2.25, rot: 1.56 }
+        { key: 'ship_barge', tx: wsf.tile[0] - 23.6, ty: wsf.tile[1] + 5.2, sizeTiles: 1.95, rot: 1.50 },
+        { key: 'ship_barge', tx: wsf.tile[0] - 26.0, ty: wsf.tile[1] - 3.0, sizeTiles: 2.25, rot: 1.56 }
       );
     }
     var ncb = shared.townBySlug.get('north_cape_beacon');
