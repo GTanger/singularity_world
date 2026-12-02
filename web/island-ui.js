@@ -70,10 +70,8 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r101';
+    var ver = window.__OI_ASSET_VER || '20261202r102';
     var files = [
-      'town-basemaps.js?v=' + ver,
-      'static-node-map.js?v=' + ver,
       'vendor/pixi.min.js?v=' + ver,
       'island-5m-webgl.js?v=' + ver,
       'island-5m-engine.js?v=' + ver,
@@ -81,16 +79,23 @@
     ];
     mapEnginesPromise = new Promise(function (resolve) {
       var remaining = files.length;
-      function doneOne() {
+      var hadError = false;
+      function doneOne(ok) {
+        if (!ok) hadError = true;
         remaining -= 1;
-        if (remaining <= 0) resolve(true);
+        if (remaining <= 0) {
+          if (hadError || !window.Island5mEngine || !window.IslandIndoorEngine) {
+            mapEnginesPromise = null;
+          }
+          resolve(!hadError);
+        }
       }
       files.forEach(function (src) {
         var s = document.createElement('script');
         s.src = src;
         s.async = false; // 並行下載、嚴格按宣告順序執行
-        s.onload = doneOne;
-        s.onerror = doneOne;
+        s.onload = function () { doneOne(true); };
+        s.onerror = function () { doneOne(false); };
         document.body.appendChild(s);
       });
     });
@@ -973,339 +978,6 @@
     });
   }
 
-  function fitIslandCameraBounds(m, boxW, boxH) {
-    var sub = m && m.substrate;
-    var b = (m && m.camera_bounds) || [1360, 628, 1506, 792];
-    if (!sub) return { cx: 430, cy: 465, pxPerTile: 0.7 };
-    var gx0 = (b[0] - sub.wx0) * sub.scale;
-    var gy0 = (b[1] - sub.wy0) * sub.scale;
-    var gx1 = (b[2] - sub.wx0) * sub.scale;
-    var gy1 = (b[3] - sub.wy0) * sub.scale;
-    var spanW = Math.max(40, gx1 - gx0);
-    var spanH = Math.max(40, gy1 - gy0);
-    var cw = Math.max(220, boxW || 380);
-    var ch = Math.max(220, boxH || 380);
-    var fitPx = Math.max(0.38, Math.min(3.4, Math.min(cw / spanW, ch / spanH) * 0.90));
-    return {
-      cx: Math.max(0, Math.min(sub.grid_w, (gx0 + gx1) * 0.5)),
-      cy: Math.max(0, Math.min(sub.grid_h, (gy0 + gy1) * 0.5)),
-      pxPerTile: fitPx
-    };
-  }
-
-  function pushUniquePathPt(pts, pt) {
-    if (!pt) return;
-    var last = pts.length ? pts[pts.length - 1] : null;
-    if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 0.04) {
-      pts.push([pt[0], pt[1]]);
-    }
-  }
-
-  function currentWalkProgress(wa) {
-    if (!wa.displayPos || !wa.fullPath || wa.segIdx + 1 >= wa.fullPath.length) {
-      return wa.segIdx;
-    }
-    var p0 = wa.fullPath[wa.segIdx];
-    var p1 = wa.fullPath[wa.segIdx + 1];
-    var segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-    var frac = segLen > 1e-4
-      ? Math.min(1.0, Math.hypot(wa.displayPos[0] - p0[0], wa.displayPos[1] - p0[1]) / segLen)
-      : 0.0;
-    return wa.segIdx + frac;
-  }
-
-  function applyWalkMapSync(sync, expectedSeq, isStepResponse) {
-    if (!sync || !appState.mapData || !appState.mapData.substrate) return;
-    var wa = appState.walkAnim;
-    if (typeof expectedSeq === 'number' && expectedSeq !== wa.walkSeq) return;
-    var m = appState.mapData;
-    var sub = m.substrate;
-    var prevInDungeon = !!m.in_dungeon;
-    if (typeof sync.current_cell_id === 'number') m.current_cell_id = sync.current_cell_id;
-    if (sync.current_node_id) m.current_node_id = sync.current_node_id;
-    if (sync.current_node_name != null) m.current_node_name = sync.current_node_name;
-    m.in_dungeon = !!sync.in_dungeon;
-    if (Array.isArray(sync.nearby_actors)) sub.nearby_actors = sync.nearby_actors;
-    if (Array.isArray(sync.proximity_capsules)) sub.proximity_capsules = sync.proximity_capsules;
-    if (Array.isArray(sync.pois)) sub.pois = sync.pois;
-    if (Array.isArray(sync.rumor_pins)) sub.rumor_pins = sync.rumor_pins;
-    if (Array.isArray(sync.building_hits)) sub.building_hits = sync.building_hits;
-    if (sync.terrain_digest) appState.terrainDigest = sync.terrain_digest;
-
-    var rawWps = sync.walk_waypoints || [];
-    sub.walk_waypoints = rawWps;
-    var mappedWps = rawWps.map(function (pt) { return [pt[0] + 0.5, pt[1] + 0.5]; });
-    var srvPos = sync.player_pos;
-    var largeNonStepJump = !isStepResponse && mappedWps.length === 0 && srvPos && wa.displayPos &&
-      Math.hypot(srvPos[0] - wa.displayPos[0], srvPos[1] - wa.displayPos[1]) > 12.0;
-
-    if (!wa.displayPos || m.in_dungeon !== prevInDungeon || largeNonStepJump) {
-      if (srvPos) wa.displayPos = [srvPos[0], srvPos[1]];
-      wa.fullPath = [];
-      wa.segIdx = 0;
-      wa.srvIndex = 0;
-      wa.srvDone = true;
-      wa.pendingIndoor = null;
-      wa.active = false;
-    } else if (!isStepResponse) {
-      var startPt = [wa.displayPos[0], wa.displayPos[1]];
-      var pts = [startPt];
-      var skipSrvHook = false;
-      if (srvPos && mappedWps.length > 0 && Math.hypot(srvPos[0] - startPt[0], srvPos[1] - startPt[1]) <= 2.2) {
-        var v1x = srvPos[0] - startPt[0], v1y = srvPos[1] - startPt[1];
-        var v2x = mappedWps[0][0] - srvPos[0], v2y = mappedWps[0][1] - srvPos[1];
-        if (v1x * v2x + v1y * v2y < -0.01) {
-          skipSrvHook = true;
-        }
-      }
-      if (!skipSrvHook && srvPos) pushUniquePathPt(pts, srvPos);
-      wa.srvIndex = pts.length - 1;
-      for (var mi = 0; mi < mappedWps.length; mi++) {
-        pushUniquePathPt(pts, mappedWps[mi]);
-      }
-      wa.fullPath = pts;
-      wa.segIdx = 0;
-      wa.srvDone = mappedWps.length === 0;
-    } else {
-      var matchIdx = -1;
-      if (srvPos) {
-        for (var k = Math.max(0, wa.srvIndex); k < wa.fullPath.length; k++) {
-          if (Math.hypot(wa.fullPath[k][0] - srvPos[0], wa.fullPath[k][1] - srvPos[1]) < 0.15) {
-            matchIdx = k;
-            break;
-          }
-        }
-      }
-      var ptsStep;
-      if (matchIdx >= 0) {
-        ptsStep = wa.fullPath.slice(0, matchIdx + 1);
-        wa.srvIndex = matchIdx;
-      } else {
-        var keepEnd = Math.max(wa.segIdx + 1, wa.srvIndex);
-        ptsStep = wa.fullPath.slice(0, Math.min(wa.fullPath.length, keepEnd + 1));
-        if (!ptsStep.length && wa.displayPos) ptsStep = [[wa.displayPos[0], wa.displayPos[1]]];
-        if (srvPos) pushUniquePathPt(ptsStep, srvPos);
-        wa.srvIndex = Math.max(0, ptsStep.length - 1);
-      }
-      for (var mj = 0; mj < mappedWps.length; mj++) {
-        pushUniquePathPt(ptsStep, mappedWps[mj]);
-      }
-      wa.fullPath = ptsStep;
-      wa.srvDone = mappedWps.length === 0;
-    }
-
-    var hasRemainPath = wa.segIdx + 1 < wa.fullPath.length && !m.in_dungeon;
-    if (sync.in_indoor && !m.in_dungeon && hasRemainPath) {
-      wa.pendingIndoor = {
-        in_indoor: true,
-        indoor_node_id: sync.indoor_node_id || null,
-        indoor_label: sync.indoor_label || null
-      };
-      sub.in_indoor = false;
-      sub.indoor_node_id = null;
-      sub.indoor_label = null;
-    } else {
-      wa.pendingIndoor = null;
-      sub.in_indoor = !!sync.in_indoor;
-      sub.indoor_node_id = sync.indoor_node_id || null;
-      sub.indoor_label = sync.indoor_label || null;
-    }
-
-    sub.player_pos = wa.displayPos ? [wa.displayPos[0], wa.displayPos[1]] : srvPos;
-    sub.render_waypoints = hasRemainPath ? wa.fullPath.slice(wa.segIdx + 1) : [];
-    wa.active = sub.render_waypoints.length > 0;
-    if (wa.active) ensureWalkAnimationLoop();
-
-    if (m.in_dungeon !== prevInDungeon || sync.terrain_dirty) {
-      if (!appState.terrainRefreshInFlight) {
-        refreshMapData(false);
-      }
-    }
-    renderMapStage();
-  }
-
-  function syncWalkStateFromMap(m, centerCamera) {
-    var sub = m && m.substrate;
-    var wa = appState.walkAnim;
-    if (sub && sub.terrain_digest) {
-      appState.terrainDigest = sub.terrain_digest;
-    }
-    if (!sub || !sub.player_pos) {
-      wa.active = false;
-      wa.fullPath = [];
-      wa.segIdx = 0;
-      wa.srvIndex = 0;
-      wa.srvDone = true;
-      wa.pendingIndoor = null;
-      return;
-    }
-    var srvPos = sub.player_pos;
-    var mappedWps = (sub.walk_waypoints || []).map(function (pt) { return [pt[0] + 0.5, pt[1] + 0.5]; });
-    if (
-      !wa.displayPos ||
-      centerCamera ||
-      m.in_dungeon ||
-      (mappedWps.length === 0 && Math.hypot(wa.displayPos[0] - srvPos[0], wa.displayPos[1] - srvPos[1]) > 12.0)
-    ) {
-      wa.displayPos = [srvPos[0], srvPos[1]];
-      if (centerCamera) appState.cam.followPlayer = true;
-      var pts = [[wa.displayPos[0], wa.displayPos[1]]];
-      wa.srvIndex = 0;
-      for (var i = 0; i < mappedWps.length; i++) pushUniquePathPt(pts, mappedWps[i]);
-      wa.fullPath = pts;
-      wa.segIdx = 0;
-      wa.srvDone = mappedWps.length === 0;
-    } else {
-      var pts2 = [[wa.displayPos[0], wa.displayPos[1]]];
-      pushUniquePathPt(pts2, srvPos);
-      wa.srvIndex = pts2.length - 1;
-      for (var j = 0; j < mappedWps.length; j++) pushUniquePathPt(pts2, mappedWps[j]);
-      wa.fullPath = pts2;
-      wa.segIdx = 0;
-      wa.srvDone = mappedWps.length === 0;
-      sub.player_pos = [wa.displayPos[0], wa.displayPos[1]];
-    }
-    wa.pendingIndoor = null;
-    sub.render_waypoints = (wa.segIdx + 1 < wa.fullPath.length && !m.in_dungeon)
-      ? wa.fullPath.slice(wa.segIdx + 1)
-      : [];
-    wa.active = sub.render_waypoints.length > 0;
-    if (wa.active) ensureWalkAnimationLoop();
-  }
-
-  function stepWalkAnimation(now) {
-    var wa = appState.walkAnim;
-    wa.rafId = 0;
-    if ((!wa.active && !wa.inFlight && !wa.planInFlight) || !appState.mapData || !appState.mapData.substrate) return;
-    var sub = appState.mapData.substrate;
-    var dt = wa.lastFrameTs > 0 ? Math.min(0.050, Math.max(0.004, (now - wa.lastFrameTs) / 1000)) : 0.016;
-    wa.lastFrameTs = now;
-
-    if (wa.active && wa.displayPos && wa.segIdx + 1 < wa.fullPath.length) {
-      var feProg = currentWalkProgress(wa);
-      var lead = feProg - wa.srvIndex;
-      var baseSpeed = 6.0;
-      var speed = baseSpeed;
-      if (!wa.srvDone && lead > 1.6) {
-        speed = baseSpeed * Math.max(0.0, (2.6 - lead) / 1.0);
-      } else if (lead < -1.2) {
-        speed = baseSpeed + Math.min(5.0, (-lead - 1.2) * 2.2);
-      }
-
-      var remain = speed * dt;
-      while (remain > 0 && wa.segIdx + 1 < wa.fullPath.length) {
-        var target = wa.fullPath[wa.segIdx + 1];
-        var dx = target[0] - wa.displayPos[0];
-        var dy = target[1] - wa.displayPos[1];
-        var dist = Math.hypot(dx, dy);
-        if (dist <= remain) {
-          wa.displayPos[0] = target[0];
-          wa.displayPos[1] = target[1];
-          wa.segIdx++;
-          remain -= dist;
-        } else {
-          wa.displayPos[0] += (dx / dist) * remain;
-          wa.displayPos[1] += (dy / dist) * remain;
-          remain = 0;
-        }
-      }
-      sub.player_pos = [wa.displayPos[0], wa.displayPos[1]];
-      sub.render_waypoints = wa.fullPath.slice(wa.segIdx + 1);
-
-      if (appState.mapOpen && appState.mapScaleMode !== 'island' && !appState.cam.dragging) {
-        if (appState.cam.followPlayer) {
-          var camAlpha = 1 - Math.exp(-10.0 * dt);
-          appState.cam.cx += (wa.displayPos[0] - appState.cam.cx) * camAlpha;
-          appState.cam.cy += (wa.displayPos[1] - appState.cam.cy) * camAlpha;
-        } else {
-          var mapWrap = byId('oi-map-canvas');
-          if (mapWrap) {
-            var z = appState.cam.pxPerTile || 13.0;
-            var halfW = (mapWrap.clientWidth * 0.36) / z;
-            var halfH = (mapWrap.clientHeight * 0.36) / z;
-            var offX = wa.displayPos[0] - appState.cam.cx;
-            var offY = wa.displayPos[1] - appState.cam.cy;
-            var edgeAlpha = 1 - Math.exp(-6.0 * dt);
-            if (Math.abs(offX) > halfW) {
-              var tgtCx = wa.displayPos[0] - Math.sign(offX) * halfW;
-              appState.cam.cx += (tgtCx - appState.cam.cx) * edgeAlpha;
-            }
-            if (Math.abs(offY) > halfH) {
-              var tgtCy = wa.displayPos[1] - Math.sign(offY) * halfH;
-              appState.cam.cy += (tgtCy - appState.cam.cy) * edgeAlpha;
-            }
-          }
-        }
-      }
-
-      if (wa.segIdx + 1 >= wa.fullPath.length && wa.srvDone) {
-        if (wa.pendingIndoor) {
-          sub.in_indoor = !!wa.pendingIndoor.in_indoor;
-          sub.indoor_node_id = wa.pendingIndoor.indoor_node_id;
-          sub.indoor_label = wa.pendingIndoor.indoor_label;
-          wa.pendingIndoor = null;
-        }
-        sub.render_waypoints = [];
-        wa.active = false;
-      }
-
-      renderMapStage();
-    } else if (wa.segIdx + 1 >= wa.fullPath.length && wa.srvDone) {
-      if (wa.pendingIndoor) {
-        sub.in_indoor = !!wa.pendingIndoor.in_indoor;
-        sub.indoor_node_id = wa.pendingIndoor.indoor_node_id;
-        sub.indoor_label = wa.pendingIndoor.indoor_label;
-        wa.pendingIndoor = null;
-      }
-      sub.render_waypoints = [];
-      wa.active = false;
-      renderMapStage();
-    }
-
-    if (!wa.srvDone && !wa.inFlight && !wa.planInFlight && now - wa.lastSyncTs >= 220) {
-      var postProg = currentWalkProgress(wa);
-      var need = Math.ceil(postProg + 1.0) - wa.srvIndex;
-      if (need >= 1) {
-        var reqSteps = Math.max(1, Math.min(4, need));
-        var mySeq = wa.walkSeq;
-        wa.inFlight = true;
-        wa.lastSyncTs = now;
-        apiJson('/api/island/move', 'POST', {
-          to: '',
-          mode: 'step',
-          steps: reqSteps,
-          prev_digest: appState.terrainDigest || undefined
-        }).then(function (res) {
-          if (mySeq !== wa.walkSeq) return;
-          wa.inFlight = false;
-          if (res && res.view) applyServerView(res.view, true);
-          if (res && res.msg && (!res.ok || /停步|沖斷|疫氣|變故|力竭|阻/.test(res.msg))) {
-            showToast(res.msg);
-          }
-          if (res && res.map_sync) {
-            applyWalkMapSync(res.map_sync, mySeq, true);
-          } else {
-            refreshMapData(false);
-          }
-        }).catch(function () {
-          if (mySeq === wa.walkSeq) wa.inFlight = false;
-        });
-      }
-    }
-
-    if (wa.active || wa.inFlight || wa.planInFlight) {
-      wa.rafId = requestAnimationFrame(stepWalkAnimation);
-    }
-  }
-
-  function ensureWalkAnimationLoop() {
-    var wa = appState.walkAnim;
-    if ((wa.active || wa.inFlight || wa.planInFlight) && !wa.rafId) {
-      wa.lastFrameTs = performance.now();
-      wa.rafId = requestAnimationFrame(stepWalkAnimation);
-    }
-  }
-
   function moveNodeTo(targetNid, w5x, w5y) {
     if (!targetNid || appState.moveInFlight) return;
     if (appState.view && appState.view.scene && appState.view.scene.node_id === targetNid) return;
@@ -1333,7 +1005,7 @@
   }
 
   function sendMove5mIntent(mode, gx, gy, run, toNode) {
-    if (!appState.authed || appState.moveInFlight) return Promise.resolve(null);
+    if (!appState.authed || (appState.moveInFlight && mode !== 'stop_5m')) return Promise.resolve(null);
     if (islandSocket.connected && islandSocket.ws && islandSocket.ws.readyState === 1) {
       var wsMsg = null;
       if (mode === 'intent_5m' && typeof gx === 'number' && isFinite(gx) && typeof gy === 'number' && isFinite(gy)) {
@@ -1368,7 +1040,7 @@
   }
 
   function sendMove1mIntent(mode, gx, gy, run, toNode, doorDir) {
-    if (!appState.authed || appState.moveInFlight) return Promise.resolve(null);
+    if (!appState.authed || (appState.moveInFlight && mode !== 'stop_1m')) return Promise.resolve(null);
     if (islandSocket.connected && islandSocket.ws && islandSocket.ws.readyState === 1) {
       var wsMsg = null;
       if (mode === 'intent_1m' && typeof gx === 'number' && isFinite(gx) && typeof gy === 'number' && isFinite(gy)) {
@@ -2711,6 +2383,7 @@
             islandSocket.attempt = 0;
             scheduleIslandSocketReconnect(true);
           } else if (Date.now() - islandSocket.lastRecvAt > 12000) {
+            islandSocket.lastRecvAt = Date.now() - 15000;
             sendIslandWsJson({ type: 'resync' });
           }
         }
@@ -3024,11 +2697,15 @@
       }
     });
 
-    // 手機虛擬鍵盤彈出時動態貼齊抽屜底部
+    // 手機虛擬鍵盤彈出時動態貼齊抽屜底部（僅小螢幕生效，避免桌機縮放推蓋頂欄）
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', function () {
         var sheet = byId('oi-bottom-sheet');
         if (!sheet) return;
+        if (window.innerWidth > 960) {
+          sheet.style.transform = '';
+          return;
+        }
         var offset = Math.max(0, window.innerHeight - window.visualViewport.height);
         sheet.style.transform = offset > 0 ? ('translateY(-' + offset + 'px)') : '';
       });

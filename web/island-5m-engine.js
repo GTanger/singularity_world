@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r101';
+  var VER = '20261202r102';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -1387,20 +1387,6 @@
       case G_MOUNTAIN: return shared.tiles.mountain;
       default: return shared.tiles.grass;
     }
-  }
-
-  // Raw 8-neighbor mask including direct diagonal neighbors (for organic 45° trails & continuous landforms)
-  function rawMask8(tx, ty, testFn) {
-    var m = 0;
-    if (testFn(tx, ty - 1)) m |= 1;      // N
-    if (testFn(tx + 1, ty)) m |= 2;      // E
-    if (testFn(tx, ty + 1)) m |= 4;      // S
-    if (testFn(tx - 1, ty)) m |= 8;      // W
-    if (testFn(tx + 1, ty - 1)) m |= 16; // NE
-    if (testFn(tx + 1, ty + 1)) m |= 32; // SE
-    if (testFn(tx - 1, ty + 1)) m |= 64; // SW
-    if (testFn(tx - 1, ty - 1)) m |= 128;// NW
-    return m;
   }
 
   // Build organic rounded road clip path supporting BOTH cardinal AND 45° diagonal seamless connections!
@@ -4094,6 +4080,16 @@
         // Hydrate all 34 server-authoritative 5m town blueprints from Rust backend
         hydrateServerTownBlueprints(res[res.length - 1]);
         shared.ready = true;
+        if (shared.pendingWsAmbient) {
+          var pendAmb = shared.pendingWsAmbient;
+          shared.pendingWsAmbient = null;
+          if (Array.isArray(pendAmb.treadTraces)) setTreadTraces(pendAmb.treadTraces);
+          if (Array.isArray(pendAmb.vehicles)) setLiveVehicles(pendAmb.vehicles);
+        }
+      })
+      .catch(function (err) {
+        shared.loading = null;
+        throw err;
       });
     return shared.loading;
   }
@@ -5134,14 +5130,6 @@
             return;
           }
         }
-      }
-
-      if (cam.tilePx < MICRO_THRESHOLD_PX) {
-        if (isDouble) {
-          cam.follow = false;
-          zoomAt(sx, sy, 3.0);
-        }
-        return;
       }
 
       if (frozen) return;
@@ -7689,6 +7677,10 @@
     stopLiveLayerPolling: stopLiveLayerPolling,
     applyWsAmbient: function (treadTraces, vehicles) {
       shared.wsAmbientReady = true;
+      if (!shared.ready) {
+        shared.pendingWsAmbient = { treadTraces: treadTraces, vehicles: vehicles };
+        return;
+      }
       if (Array.isArray(treadTraces)) setTreadTraces(treadTraces);
       if (Array.isArray(vehicles)) setLiveVehicles(vehicles);
     },

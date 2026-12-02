@@ -1,7 +1,7 @@
 # Singularity World — 當前交班狀態 (SESSION.md)
 
 - **更新日期**：2026-12-02
-- **當前狀態**：`active`（《銀鷗海領》已完成 **Step 2～6 Rust 伺服器空間／雙向 WS／1m 室內權威遷移** ＋ **`v=20261202r100`～`r101` 兩輪深度自檢閉環修復**（r101 根治過門 `Commit-Before-Publish` 與 `tick_live` 2.5s 覆寫／室內步行倒帶競態、真人帳號 `pl:*` 封包外洩、室內關閉 `ST_DOOR` 穿門與雙寬門左扇自遮擋、WS 8s 寫逾時／WASD `moving` 態／低頻背景 `snapshot` 防洗抽屜、同毫秒防加速與 5m 貼牆 LOS 收窄、前端 Canvas2D `effCam` 錯位／`resize` 防倒帶／`DOOR_N=0` 燈位／抄本切換頁籤誤關／手機室內雙指縮放誤點／`/world_atlas` 與 `/island-5m.html` 同步）；線上 PostgreSQL `3,000+` 活 NPC、總銅幣 `349,907`、`conservation_diff == 0`，`indoor_1m_tests` **7/7** ＋ `town_5m_visibility` **3/3** ＋ `island_ws` **3/3** 全綠、`tra-sw-gate --deploy` 6/6 全綠，已從首頁實機走通 5m 步行＋縮放零倒帶 → 推門入 1m 鹹浪碼頭酒寮 → 室內步行跨 3.2s `tick_live` 零倒帶 → 推門回 5m 門前驗收）
+- **當前狀態**：`active`（《銀鷗海領》已完成 **Step 2～6 Rust 伺服器空間／雙向 WS／1m 室內權威遷移** ＋ **`v=20261202r100`～`r102` 三輪深度自檢閉環修復**（r101 根治過門 `Commit-Before-Publish`、室內防倒帶、真人 `pl:*` 遮蔽、`ST_DOOR` 禁穿、WS 8s 逾時與前端防倒帶／Canvas2D `effCam`／抄本頁籤／雙指縮放；r102 鎖死 Service Worker 僅快取 Zone 1 公開外殼、移除 57KB 零呼叫舊地圖腳本與 333 行 `walkAnim` 死碼、修補首幀 WS `ambient` 緩衝／弱網重試／鳥瞰聚焦／`stop_*` 免受 `moveInFlight` 擋掉與手機鍵盤補償限定小螢幕）；線上 PostgreSQL `3,000` 活 NPC `starving=0 / hungry=0`、`VmRSS ≈ 1.43 GB`、總銅幣 `349,907`、`conservation_diff == 0`，`tra-sw-gate --deploy` 6/6 與實機端到端驗收全綠）
 
 ## 一、 近期完成里程碑摘要（2026-10-27 ～ 2026-11-12）
 
