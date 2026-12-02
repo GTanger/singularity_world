@@ -205,6 +205,10 @@ pub(crate) fn build_app_router(state: AppState) -> Router {
             "/api/island/tread_traces",
             get(http_api::island_tread_traces_get),
         )
+        .route(
+            "/api/island/town_blueprints",
+            get(http_api::island_town_blueprints_get),
+        )
         .route("/api/island/setup", post(http_api::island_setup_post))
         .route("/api/island/move", post(http_api::island_move_post))
         .route("/api/island/act", post(http_api::island_act_post))
@@ -569,6 +573,7 @@ mod security_router_tests {
             "/island-5m-engine.js",
             "/api/rim/state",
             "/api/island/tread_traces",
+            "/api/island/town_blueprints",
             "/api/world_atlas/snapshot",
             "/api/chronicle/index",
         ] {
@@ -623,6 +628,20 @@ mod security_router_tests {
             .await
             .expect("authed GET /island-5m-engine.js");
         assert_eq!(r.status(), reqwest::StatusCode::OK);
+
+        let r_bp = client
+            .get(format!("{base}/api/island/town_blueprints"))
+            .header("Cookie", &cookie_hdr)
+            .send()
+            .await
+            .expect("authed GET /api/island/town_blueprints");
+        assert_eq!(r_bp.status(), reqwest::StatusCode::OK);
+        let bp_body = r_bp.text().await.expect("read town_blueprints body");
+        let bp_json: serde_json::Value =
+            serde_json::from_str(&bp_body).expect("parse town_blueprints json");
+        assert_eq!(bp_json["ok"], true);
+        assert_eq!(bp_json["town_count"], 34);
+        assert_eq!(bp_json["version"], "93088cd75fe771c1");
 
         let r = client
             .get(format!("{base}/admin.html"))

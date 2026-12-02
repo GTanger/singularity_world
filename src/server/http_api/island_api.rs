@@ -152,6 +152,24 @@ pub async fn island_tread_traces_get(headers: HeaderMap) -> Response {
     Json(payload).into_response()
 }
 
+pub async fn island_town_blueprints_get() -> Response {
+    let world = crate::grid::outer_island::town_5m_world::compiled_town_5m_world();
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, max-age=86400",
+            ),
+        ],
+        world.payload_json.as_str(),
+    )
+        .into_response()
+}
+
 pub async fn island_map_get(headers: HeaderMap) -> Response {
     let Some(pid) = resolve_viewer_pid(&headers) else {
         return unauth_resp();
