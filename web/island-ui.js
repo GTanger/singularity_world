@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r98';
+    var ver = window.__OI_ASSET_VER || '20261202r99';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -502,6 +502,9 @@
     if (window.Island5mEngine && typeof window.Island5mEngine.setWsConnected === 'function') {
       window.Island5mEngine.setWsConnected(islandSocket.connected);
     }
+    if (window.IslandIndoorEngine && typeof window.IslandIndoorEngine.setWsConnected === 'function') {
+      window.IslandIndoorEngine.setWsConnected(islandSocket.connected);
+    }
   }
 
   function clearIslandSocketTimers() {
@@ -593,6 +596,15 @@
         outdoorMap5m.applyWsDelta(msg);
       }
       if (msg.msg && /取消候車|攔住|阻|對峙|無法/.test(msg.msg)) {
+        showToast(msg.msg);
+      }
+      return;
+    }
+    if (msg.type === 'indoor_delta') {
+      if (indoorMap1m && typeof indoorMap1m.applyWsIndoorDelta === 'function') {
+        indoorMap1m.applyWsIndoorDelta(msg);
+      }
+      if (msg.msg && /鎖|攔住|阻|對峙|無法|無權/.test(msg.msg)) {
         showToast(msg.msg);
       }
       return;
@@ -1316,6 +1328,42 @@
         applyServerView(res.view, false);
       }
       if (res && res.msg && (!res.ok || /推門走入|取消候車|攔住|阻|對峙|無法/.test(res.msg))) {
+        showToast(res.msg);
+      }
+      return res;
+    }).catch(function () { return null; });
+  }
+
+  function sendMove1mIntent(mode, gx, gy, run, toNode, doorDir) {
+    if (!appState.authed || appState.moveInFlight) return Promise.resolve(null);
+    if (islandSocket.connected && islandSocket.ws && islandSocket.ws.readyState === 1) {
+      var wsMsg = null;
+      if (mode === 'intent_1m' && typeof gx === 'number' && isFinite(gx) && typeof gy === 'number' && isFinite(gy)) {
+        wsMsg = { type: 'intent_1m', gx: gx, gy: gy, run: !!run };
+      } else if (mode === 'vel_1m' && typeof gx === 'number' && isFinite(gx) && typeof gy === 'number' && isFinite(gy)) {
+        wsMsg = { type: 'vel_1m', dx: gx, dy: gy, run: !!run };
+      } else if (mode === 'stop_1m') {
+        wsMsg = { type: 'stop_1m' };
+      } else if (mode === 'door_1m' && typeof toNode === 'string' && toNode) {
+        wsMsg = { type: 'door_1m', to: toNode, door_dir: (typeof doorDir === 'string') ? doorDir : '', run: !!run };
+      }
+      if (wsMsg && sendIslandWsJson(wsMsg)) {
+        return Promise.resolve({ ok: true, via_ws: true });
+      }
+    }
+    var payload = {
+      to: (typeof toNode === 'string') ? toNode : '',
+      door_dir: (typeof doorDir === 'string') ? doorDir : '',
+      mode: mode,
+      run: !!run
+    };
+    if (typeof gx === 'number' && isFinite(gx)) payload.gx = gx;
+    if (typeof gy === 'number' && isFinite(gy)) payload.gy = gy;
+    return apiJson('/api/island/move', 'POST', payload).then(function (res) {
+      if (res && res.view) {
+        applyServerView(res.view, false);
+      }
+      if (res && res.msg && (!res.ok || /鎖|攔住|阻|對峙|無法|無權|推門|步出|踏出/.test(res.msg))) {
         showToast(res.msg);
       }
       return res;
@@ -2560,10 +2608,13 @@
           indoorMap1m = window.IslandIndoorEngine.mount(inWrap, {
             initialView: v,
             onMoveNode: function (nid) { moveNodeTo(nid); },
+            onMoveIntent1m: sendMove1mIntent,
             onTalkPerson: talkToPersonById,
             onInspectObject: openObjectById
           });
+          syncEngineWsFlag();
         } else {
+          syncEngineWsFlag();
           if (indoorMap1m.setFrozen) indoorMap1m.setFrozen(false);
           indoorMap1m.updateView(v);
         }

@@ -10,8 +10,7 @@
 
   var TILE_M = 1.0;
   var PERSON_DIAM_M = 0.78;
-  var WALK_SPEED_MPS = 1.4;
-  var RUN_SPEED_MPS = 3.8;
+  var sharedWsConnected = false;
   var MIN_TILE_PX = 24;
   var MAX_TILE_PX = 96;
 
@@ -97,731 +96,6 @@
     ctx.restore();
   }
 
-  /* ═══ 1m×1m 室內空間建構器：地板格 ＋ 牆門結構 ＋ 地上物件列表（props） ═══ */
-  function createRoom(w, h, baseFloor, wallKind) {
-    var fl = new Uint8Array(w * h);
-    var st = new Uint8Array(w * h);
-    var solid = new Uint8Array(w * h);
-    for (var y = 0; y < h; y++) {
-      for (var x = 0; x < w; x++) {
-        var idx = y * w + x;
-        fl[idx] = baseFloor;
-        if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
-          st[idx] = wallKind;
-          solid[idx] = 1;
-        }
-      }
-    }
-    return {
-      w: w,
-      h: h,
-      fl: fl,
-      st: st,
-      solid: solid,
-      props: [],     // 地上物：{ kind, x, y, w, h, dir, color, solid, boundObjectId }
-      doors: [],     // 門戶／樓梯：{ x, y, w, to, label, isMainExit, isStairs, dir }
-      spawn: [Math.floor(w / 2) + 0.5, h - 2.5],
-      npcSpots: [],
-      objSpots: [],
-      theme: 'warm',
-      setFl: function (x, y, v) { if (x >= 0 && y >= 0 && x < w && y < h) fl[y * w + x] = v; },
-      fillFl: function (x0, y0, x1, y1, v) {
-        for (var yy = y0; yy <= y1; yy++) for (var xx = x0; xx <= x1; xx++) this.setFl(xx, yy, v);
-      },
-      setSt: function (x, y, v) {
-        if (x < 0 || y < 0 || x >= w || y >= h) return;
-        st[y * w + x] = v;
-        solid[y * w + x] = isWallStruct(v) ? 1 : 0;
-      },
-      fillSt: function (x0, y0, x1, y1, v) {
-        for (var yy = y0; yy <= y1; yy++) for (var xx = x0; xx <= x1; xx++) this.setSt(xx, yy, v);
-      },
-      addProp: function (p) {
-        var prop = {
-          kind: p.kind,
-          x: p.x,
-          y: p.y,
-          w: p.w || 1,
-          h: p.h || 1,
-          dir: p.dir || 'S',
-          color: p.color || null,
-          solid: p.solid !== false,
-          boundObjectId: null
-        };
-        this.props.push(prop);
-        if (prop.solid) {
-          for (var yy = Math.floor(prop.y); yy < Math.ceil(prop.y + prop.h); yy++) {
-            for (var xx = Math.floor(prop.x); xx < Math.ceil(prop.x + prop.w); xx++) {
-              if (xx >= 0 && yy >= 0 && xx < w && yy < h) solid[yy * w + xx] = 1;
-            }
-          }
-        }
-        return prop;
-      },
-      getFl: function (x, y) { return (x >= 0 && y >= 0 && x < w && y < h) ? fl[y * w + x] : FL_VOID; },
-      getSt: function (x, y) { return (x >= 0 && y >= 0 && x < w && y < h) ? st[y * w + x] : ST_WALL_STONE; },
-      isSolid: function (x, y) { return (x < 0 || y < 0 || x >= w || y >= h) ? true : solid[y * w + x] !== 0; }
-    };
-  }
-
-  function classifyIndoorArchetype(sc) {
-    var nid = String((sc && sc.node_id) || '');
-    var kind = String((sc && sc.kind) || '');
-    if ((sc && sc.dungeon) || kind === 'dungeon' || nid.indexOf('oi:dng_pit:') === 0) return 'dungeon';
-    if (nid.indexOf(':saltwave_shack') >= 0) return 'saltwave_shack';
-    if (nid.indexOf(':grain_market_hall') >= 0) return 'grain_market_hall';
-    if (nid.indexOf(':tidewatch_teahouse') >= 0) return 'tidewatch_teahouse';
-    if (nid.indexOf(':rusty_anchor_tavern') >= 0 || nid.indexOf(':tavern') >= 0) return 'tavern_1f';
-    if (nid.indexOf(':inn_upstairs') >= 0) return 'inn_upstairs';
-    if (kind === 'inn_room' || nid.indexOf(':inn_room_') >= 0) return 'inn_room';
-    if (nid.indexOf(':bal_forge') >= 0) return 'forge';
-    if (nid.indexOf(':gale_carriage') >= 0) return 'carriage';
-    if (nid.indexOf(':tally_house') >= 0) return 'tally_house';
-    if (nid.indexOf(':herb_hall') >= 0) return 'herb_hall';
-    if (nid.indexOf(':workshop') >= 0) return 'workshop';
-    if (kind === 'lighthouse' || nid.indexOf(':north_lighthouse') >= 0 || nid.indexOf(':lighthouse') >= 0) return 'lighthouse';
-    if (kind === 'beacon_tower' || nid.indexOf(':south_beacon') >= 0 || nid.indexOf(':watchtower') >= 0) return 'beacon_tower';
-    if (kind === 'civic' || nid.indexOf(':civic_hall') >= 0) return 'civic_hall';
-    if (kind === 'house_vacant') return 'house_vacant';
-    return 'house';
-  }
-
-  function buildIndoorRoom(sc, player) {
-    var nid = String((sc && sc.node_id) || 'indoor');
-    var h = hashStr(nid);
-    var arch = classifyIndoorArchetype(sc);
-    var exits = Array.isArray(sc && sc.exits) ? sc.exits : [];
-    var outdoorExits = exits.filter(function (e) { return e && e.to && !e.to_indoor; });
-    var indoorExits = exits.filter(function (e) { return e && e.to && e.to_indoor; });
-    var mainExit = outdoorExits[0] || exits[0] || null;
-    var g;
-
-    if (arch === 'tavern_1f') {
-      g = createRoom(16, 13, FL_PLANK, ST_WALL_STONE);
-      g.fillFl(1, 11, 14, 11, FL_STONE);
-      g.setSt(4, 0, ST_WINDOW); g.setSt(11, 0, ST_WINDOW);
-      // 地上物：壁爐前紅絨織毯（4×2）、北牆石壁爐（2×1）、公櫃掛牌實木大櫃（2×1）
-      g.addProp({ kind: 'rug', x: 6, y: 2.1, w: 4, h: 2, color: 'red', solid: false });
-      g.addProp({ kind: 'hearth', x: 7, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'cabinet', x: 3, y: 1, w: 2, h: 1, dir: 'S' });
-      // 西側一體成型 L 型橡木吧台（單一多邊形無接縫，南端 (2,8) 留酒保出入豁口）＋ 酒桶與圓凳
-      g.addProp({ kind: 'bar_l', x: 2, y: 4, w: 3, h: 5, solid: false });
-      for (var bx = 2; bx <= 4; bx++) { g.solid[4 * g.w + bx] = 1; }
-      g.solid[8 * g.w + 3] = 1; g.solid[8 * g.w + 4] = 1;
-      for (var by = 5; by <= 7; by++) { g.solid[by * g.w + 4] = 1; }
-      g.addProp({ kind: 'barrel', x: 1, y: 5 }); g.addProp({ kind: 'barrel', x: 1, y: 6 }); g.addProp({ kind: 'barrel', x: 1, y: 7 });
-      g.addProp({ kind: 'barrel', x: 1, y: 10 }); g.addProp({ kind: 'barrel', x: 2, y: 10 }); g.addProp({ kind: 'crate', x: 1, y: 11 });
-      g.addProp({ kind: 'stool', x: 5, y: 5, solid: false }); g.addProp({ kind: 'stool', x: 5, y: 6, solid: false }); g.addProp({ kind: 'stool', x: 5, y: 7, solid: false });
-      // 四張 2×1 實木長餐桌＋圓凳
-      [[7, 5], [11, 5], [7, 8], [11, 8]].forEach(function (tp) {
-        g.addProp({ kind: 'table', x: tp[0], y: tp[1], w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] + 1, solid: false });
-        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] + 1, solid: false });
-      });
-      // 東北角上二樓木梯（2×2 地上物，可走上）
-      g.addProp({ kind: 'stairs_up', x: 13, y: 1, w: 2, h: 2, solid: false });
-      var upEx = indoorExits.find(function (e) { return e.to.indexOf('inn_upstairs') >= 0 || e.to_kind === 'inn_room'; }) || indoorExits[0];
-      if (upEx) {
-        g.doors.push({ x: 13, y: 2, w: 2, to: upEx.to, label: '上樓 · ' + shortLabel(upEx.to_name), isStairs: true, dir: 'N' });
-      }
-      // 南牆大門
-      g.setSt(7, 12, ST_DOOR); g.setSt(8, 12, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 7, y: 12, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [7.8, 10.6];
-      g.npcSpots = [[2.6, 6.5], [6.5, 4.3], [9.5, 5.5], [10.5, 8.5], [6.5, 8.5], [13.5, 6.5], [9.5, 10.3], [5.5, 10.3]];
-      g.objSpots = [[3.5, 5.5], [5.5, 2.5], [10.5, 2.5], [13.5, 10.5]];
-    } else if (arch === 'saltwave_shack') {
-      // 碼頭熱湯酒寮／北岬避風暖湯灶房（15×12：大鍋湯灶、長桌翻桌客座；白鷗港開西門、外鎮開南雙門對齊大地圖門向）
-      var isSouthDoorShack = nid.indexOf(':white_gull_harbor:') < 0;
-      g = createRoom(15, 12, FL_PLANK, ST_WALL_STONE);
-      g.fillFl(1, 1, 13, 3, FL_STONE);
-      g.setSt(4, 0, ST_WINDOW); g.setSt(10, 0, ST_WINDOW);
-      g.setSt(14, 3, ST_WINDOW); g.setSt(14, 8, ST_WINDOW);
-      g.addProp({ kind: 'hearth', x: 6, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'counter', x: 4, y: 3, w: 6, h: 1 });
-      g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 });
-      g.addProp({ kind: 'barrel', x: 12, y: 1 }); g.addProp({ kind: 'barrel', x: 13, y: 1 });
-      g.addProp({ kind: 'crate', x: 13, y: 2 });
-      g.addProp({ kind: 'barrel', x: 1, y: 10 }); g.addProp({ kind: 'crate', x: 2, y: 10 });
-      g.addProp({ kind: 'crate', x: 13, y: 10 });
-      [[3, 6], [8, 6], [3, 9], [8, 9]].forEach(function (tp) {
-        g.addProp({ kind: 'table', x: tp[0], y: tp[1], w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] - 1, solid: false });
-        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] - 1, solid: false });
-        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] + 1, solid: false });
-        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] + 1, solid: false });
-      });
-      if (isSouthDoorShack) {
-        g.setSt(6, 11, ST_DOOR); g.setSt(7, 11, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 6, y: 11, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-        }
-        g.spawn = [6.8, 9.8];
-      } else {
-        g.setSt(0, 6, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 0, y: 6, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'W' });
-        }
-        g.spawn = [1.8, 6.5];
-      }
-      g.npcSpots = [
-        [6.5, 2.2], [4.5, 4.4], [8.5, 4.4],
-        [3.5, 5.4], [4.5, 7.4], [8.5, 5.4], [9.5, 7.4],
-        [3.5, 8.4], [4.5, 10.4], [8.5, 8.4], [9.5, 10.4],
-        [11.5, 6.5], [11.5, 9.5], [6.5, 7.5],
-      ];
-      g.objSpots = [[6.5, 4.4], [1.8, 8.4], [10.5, 4.4]];
-    } else if (arch === 'grain_market_hall') {
-      // 市集糧行／漁市鹽糧行／西峽渡頭茶糧棧（14×11：官核平價糧倉與秤米櫃台，西峽複合茶糧棧另附兩席茶座）
-      var isTeaGrainCombo = nid.indexOf(':west_strait_ferry:') >= 0;
-      g = createRoom(14, 11, FL_STONE, ST_WALL_STONE);
-      g.theme = 'stone';
-      g.setSt(4, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
-      g.addProp({ kind: 'cabinet', x: 5, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'chest', x: 8, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'counter', x: 4, y: 4, w: 6, h: 1 });
-      [[1, 1], [2, 1], [1, 2], [1, 4], [1, 5], [1, 7], [1, 8], [12, 1], [11, 1], [12, 2], [12, 4], [12, 5], [12, 7], [12, 8]].forEach(function (cp, idx) {
-        g.addProp({ kind: idx % 3 === 0 ? 'barrel' : 'crate', x: cp[0], y: cp[1] });
-      });
-      if (isTeaGrainCombo) {
-        g.addProp({ kind: 'hearth', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
-        [[3, 7], [9, 7]].forEach(function (tp) {
-          g.addProp({ kind: 'table', x: tp[0], y: tp[1], w: 2, h: 1 });
-          g.addProp({ kind: 'stool', x: tp[0], y: tp[1] + 1, solid: false });
-          g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] + 1, solid: false });
-        });
-      } else {
-        g.addProp({ kind: 'barrel', x: 2, y: 9 });
-        g.addProp({ kind: 'crate', x: 11, y: 9 });
-      }
-      g.setSt(6, 10, ST_DOOR); g.setSt(7, 10, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 6, y: 10, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [6.8, 8.8];
-      g.npcSpots = [
-        [6.5, 2.8], [5.5, 5.5], [7.5, 5.5], [9.0, 5.5],
-        [4.5, 7.2], [8.8, 7.2], [3.5, 6.2], [10.2, 6.2],
-      ];
-      g.objSpots = [[6.5, 5.5], [4.5, 5.5], [9.5, 5.5]];
-    } else if (arch === 'tidewatch_teahouse') {
-      // 望潮茶酒樓／灰松林驛・松香茶寮糧棧（15×12：紅絨／松木茶座、銅壺茶灶；白鷗港開東門、灰松林驛開西門對齊大地圖）
-      var isWestDoorTea = nid.indexOf(':greypine_post:') >= 0;
-      g = createRoom(15, 12, FL_PLANK, isWestDoorTea ? ST_WALL_WOOD : ST_WALL_STONE);
-      g.setSt(4, 0, ST_WINDOW); g.setSt(10, 0, ST_WINDOW);
-      g.setSt(14, 3, ST_WINDOW); g.setSt(14, 9, ST_WINDOW);
-      g.addProp({ kind: 'rug', x: 3, y: 4.5, w: 8, h: 5, color: isWestDoorTea ? 'ochre' : 'red', solid: false });
-      g.addProp({ kind: 'rug', x: 11, y: 5.5, w: 2.5, h: 2, color: 'ochre', solid: false });
-      g.addProp({ kind: 'counter', x: 2, y: 2, w: 5, h: 1 });
-      g.addProp({ kind: 'hearth', x: 8, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'cabinet', x: 11, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'chest', x: 1, y: 10, w: 2, h: 1, dir: 'N' });
-      if (isWestDoorTea) {
-        g.addProp({ kind: 'crate', x: 12, y: 10 });
-        g.addProp({ kind: 'barrel', x: 13, y: 10 });
-      }
-      g.addProp({ kind: 'pillar', x: 6, y: 4 }); g.addProp({ kind: 'pillar', x: 6, y: 10 });
-      [[2, 5], [8, 5], [2, 8], [8, 8]].forEach(function (tp) {
-        g.addProp({ kind: 'table', x: tp[0], y: tp[1], w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] + 1, solid: false });
-        g.addProp({ kind: 'stool', x: tp[0] + 1, y: tp[1] + 1, solid: false });
-        g.addProp({ kind: 'stool', x: tp[0], y: tp[1] - 1, solid: false });
-      });
-      if (isWestDoorTea) {
-        g.setSt(6, 11, ST_DOOR); g.setSt(7, 11, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 6, y: 11, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-        }
-        g.spawn = [6.8, 9.8];
-      } else {
-        g.setSt(14, 6, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 14, y: 6, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'E' });
-        }
-        g.spawn = [12.4, 6.5];
-      }
-      g.npcSpots = [
-        [4.5, 1.4], [4.5, 3.5], [2.5, 6.4], [3.5, 6.4],
-        [8.5, 6.4], [9.5, 6.4], [2.5, 9.4], [3.5, 9.4],
-        [8.5, 9.4], [9.5, 9.4], [11.5, 4.5], [11.5, 8.5],
-      ];
-      g.objSpots = [[4.5, 3.5], [9.5, 6.4], [8.5, 3.5]];
-    } else if (arch === 'inn_upstairs') {
-      g = createRoom(16, 13, FL_PLANK, ST_WALL_STONE);
-      // 走廊長條紅絨地毯（10×1 地上物）＋ 西牆 1×2 實木衣被長櫃
-      g.addProp({ kind: 'rug', x: 3, y: 6, w: 10, h: 1, color: 'red', solid: false });
-      g.addProp({ kind: 'cabinet', x: 1, y: 5, w: 1, h: 2, dir: 'E' });
-      // 北側（y=1..3，隔間牆 y=4）與南側（y=9..11，隔間牆 y=8）六間客房
-      g.fillSt(1, 4, 14, 4, ST_WALL_WOOD);
-      g.fillSt(1, 8, 14, 8, ST_WALL_WOOD);
-      g.fillSt(5, 1, 5, 4, ST_WALL_WOOD); g.fillSt(10, 1, 10, 4, ST_WALL_WOOD);
-      g.fillSt(5, 8, 5, 11, ST_WALL_WOOD); g.fillSt(10, 8, 10, 11, ST_WALL_WOOD);
-      // 每間客房皆擺放 1 張「佔 2 格的實木床（1×2）」＋ 1 座「佔 2 格的實木衣櫃／木箱（2×1）」
-      var roomSpecs = [
-        { door: [3, 4], bed: [1, 1, 1, 2, 'S'], cab: [3, 1, 2, 1, 'S'], dir: 'N' },
-        { door: [8, 4], bed: [6, 1, 1, 2, 'S'], cab: [8, 1, 2, 1, 'S'], dir: 'N' },
-        { door: [12, 4], bed: [11, 1, 1, 2, 'S'], cab: [13, 1, 2, 1, 'S'], dir: 'N' },
-        { door: [3, 8], bed: [1, 10, 1, 2, 'N'], cab: [3, 11, 2, 1, 'N'], dir: 'S' },
-        { door: [8, 8], bed: [6, 10, 1, 2, 'N'], cab: [8, 11, 2, 1, 'N'], dir: 'S' },
-        { door: [12, 8], bed: [11, 10, 1, 2, 'N'], cab: [13, 11, 2, 1, 'N'], dir: 'S' }
-      ];
-      var roomExits = exits.filter(function (e) { return e.to_kind === 'inn_room' || e.to.indexOf('inn_room_') >= 0; });
-      roomExits.sort(function (a, b) { return String(a.to).localeCompare(String(b.to)); });
-      for (var ri = 0; ri < 6; ri++) {
-        var rs = roomSpecs[ri];
-        g.setSt(rs.door[0], rs.door[1], ST_DOOR);
-        g.addProp({ kind: 'bed', x: rs.bed[0], y: rs.bed[1], w: rs.bed[2], h: rs.bed[3], dir: rs.bed[4] });
-        g.addProp({ kind: 'cabinet', x: rs.cab[0], y: rs.cab[1], w: rs.cab[2], h: rs.cab[3], dir: rs.cab[4] });
-        if (roomExits[ri]) {
-          g.doors.push({ x: rs.door[0], y: rs.door[1], w: 1, to: roomExits[ri].to, label: shortLabel(roomExits[ri].to_name), dir: rs.dir });
-        }
-      }
-      // 東端下樓木梯（1×2 地上物）
-      g.addProp({ kind: 'stairs_dn', x: 14, y: 6, w: 1, h: 2, solid: false });
-      var downEx = exits.find(function (e) { return e.to.indexOf('tavern') >= 0 || !e.to_indoor; }) || mainExit;
-      if (downEx) {
-        g.doors.push({ x: 14, y: 6, w: 1, to: downEx.to, label: '下樓 · ' + shortLabel(downEx.to_name), isMainExit: true, isStairs: true, dir: 'E' });
-      }
-      g.spawn = [12.5, 6.5];
-      g.npcSpots = [[9.5, 6.5], [6.5, 6.5], [4.5, 6.5], [11.5, 5.5]];
-      g.objSpots = [[2.5, 5.5], [2.5, 7.5], [12.5, 5.5]];
-    } else if (arch === 'inn_room') {
-      g = createRoom(9, 8, FL_PLANK, ST_WALL_STONE);
-      g.setSt(3, 0, ST_WINDOW); g.setSt(5, 0, ST_WINDOW);
-      g.addProp({ kind: 'rug', x: 3, y: 2, w: 3, h: 4, color: 'ochre', solid: false });
-      // 佔 2 格的乾燥木床（1×2）＋ 佔 2 格的宿房厚木箱櫃（2×1）＋ 佔 2 格的衣櫥櫃（2×1）
-      g.addProp({ kind: 'bed', x: 1, y: 1, w: 1, h: 2, dir: 'S' });
-      g.addProp({ kind: 'chest', x: 6, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'cabinet', x: 1, y: 6, w: 2, h: 1, dir: 'N' });
-      g.addProp({ kind: 'table', x: 6, y: 4, w: 2, h: 1 });
-      g.addProp({ kind: 'stool', x: 6, y: 5, solid: false });
-      g.setSt(4, 7, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 4, y: 7, w: 1, to: mainExit.to, label: '出房 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [4.5, 6.2];
-      g.npcSpots = [[3.5, 3.5], [4.5, 2.5]];
-      g.objSpots = [[5.5, 2.5], [2.5, 2.5], [5.5, 5.5]];
-    } else if (arch === 'forge') {
-      g = createRoom(14, 11, FL_COBBLE, ST_WALL_STONE);
-      g.theme = 'stone';
-      g.addProp({ kind: 'forge', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'barrel', x: 4, y: 1 });
-      g.addProp({ kind: 'anvil', x: 5, y: 4 }); g.addProp({ kind: 'anvil', x: 5, y: 7 });
-      g.addProp({ kind: 'trough', x: 1, y: 5, w: 1, h: 2 });
-      g.addProp({ kind: 'crate', x: 1, y: 9 }); g.addProp({ kind: 'crate', x: 2, y: 9 });
-      // 東北工匠臥室隔間：佔 2 格實木床（1×2）＋ 佔 2 格儲物木櫃（1×2）
-      g.fillSt(9, 1, 9, 5, ST_WALL_WOOD);
-      g.fillSt(9, 5, 12, 5, ST_WALL_WOOD);
-      g.setSt(10, 5, ST_DOOR);
-      g.fillFl(10, 1, 12, 4, FL_PLANK);
-      g.addProp({ kind: 'rug', x: 11, y: 2, w: 1, h: 3, color: 'red', solid: false });
-      g.addProp({ kind: 'bed', x: 10, y: 1, w: 1, h: 2, dir: 'S' });
-      g.addProp({ kind: 'cabinet', x: 12, y: 1, w: 1, h: 2, dir: 'W' });
-      // 東南兵器展櫃（2×1 櫃台離南牆留走道 ＋ 1×2 武器架櫃）
-      g.addProp({ kind: 'counter', x: 9, y: 8, w: 2, h: 1 });
-      g.addProp({ kind: 'cabinet', x: 12, y: 7, w: 1, h: 2, dir: 'W' });
-      g.setSt(7, 10, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 7, y: 10, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [7.5, 9.2];
-      g.npcSpots = [[6.5, 4.5], [6.5, 7.5], [9.5, 7.5], [3.5, 5.5]];
-      g.objSpots = [[4.5, 3.5], [9.5, 7.2], [8.5, 8.5]];
-    } else if (arch === 'carriage') {
-      g = createRoom(14, 10, FL_COBBLE, ST_WALL_STONE);
-      g.theme = 'stone';
-      g.fillFl(1, 1, 6, 4, FL_PLANK);
-      g.addProp({ kind: 'counter', x: 2, y: 3, w: 4, h: 1 });
-      g.addProp({ kind: 'cabinet', x: 1, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'chest', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'crate', x: 10, y: 1 }); g.addProp({ kind: 'crate', x: 11, y: 1 }); g.addProp({ kind: 'barrel', x: 12, y: 1 });
-      g.addProp({ kind: 'crate', x: 12, y: 2 }); g.addProp({ kind: 'barrel', x: 12, y: 3 });
-      g.addProp({ kind: 'table', x: 10, y: 6, w: 2, h: 1 });
-      g.addProp({ kind: 'stool', x: 2, y: 7, solid: false }); g.addProp({ kind: 'stool', x: 3, y: 7, solid: false }); g.addProp({ kind: 'stool', x: 4, y: 7, solid: false });
-      g.setSt(6, 9, ST_DOOR); g.setSt(7, 9, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 6, y: 9, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [6.8, 8.2];
-      g.npcSpots = [[3.5, 2.2], [4.5, 4.5], [8.5, 4.5], [9.5, 6.5]];
-      g.objSpots = [[5.5, 4.5], [9.5, 2.5], [10.5, 4.5]];
-    } else if (arch === 'tally_house') {
-      // 港務記籌寮屋：石磚貨坪、驗貨記籌長櫃、海港貨箱酒桶與鐵箍帳箱
-      g = createRoom(13, 10, FL_COBBLE, ST_WALL_STONE);
-      g.theme = 'stone';
-      g.fillFl(1, 1, 5, 4, FL_PLANK);
-      g.setSt(4, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
-      g.addProp({ kind: 'counter', x: 2, y: 3, w: 4, h: 1 });
-      g.addProp({ kind: 'cabinet', x: 1, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'chest', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'crate', x: 9, y: 1 }); g.addProp({ kind: 'crate', x: 10, y: 1 }); g.addProp({ kind: 'crate', x: 11, y: 1 });
-      g.addProp({ kind: 'barrel', x: 11, y: 2 }); g.addProp({ kind: 'barrel', x: 11, y: 3 });
-      g.addProp({ kind: 'crate', x: 1, y: 7 }); g.addProp({ kind: 'barrel', x: 1, y: 8 });
-      g.addProp({ kind: 'table', x: 9, y: 6, w: 2, h: 1 });
-      g.addProp({ kind: 'stool', x: 9, y: 7, solid: false });
-      g.setSt(6, 9, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 6, y: 9, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [6.5, 8.2];
-      g.npcSpots = [[3.5, 2.2], [5.5, 5.5], [8.5, 4.5], [7.5, 6.5]];
-      g.objSpots = [[4.5, 4.5], [8.5, 2.5], [10.5, 5.5]];
-    } else if (arch === 'herb_hall') {
-      g = createRoom(13, 10, FL_PLANK, ST_WALL_STONE);
-      g.setSt(3, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
-      g.addProp({ kind: 'rug', x: 6, y: 4, w: 4, h: 3, color: 'sage', solid: false });
-      g.fillSt(5, 1, 5, 3, ST_WALL_WOOD);
-      g.fillSt(5, 6, 5, 8, ST_WALL_WOOD);
-      g.addProp({ kind: 'cabinet', x: 1, y: 1, w: 2, h: 1, dir: 'S' });
-      g.addProp({ kind: 'table', x: 1, y: 4, w: 2, h: 1 });
-      g.addProp({ kind: 'crate', x: 1, y: 8 }); g.addProp({ kind: 'barrel', x: 2, y: 8 });
-      g.addProp({ kind: 'counter', x: 7, y: 2, w: 4, h: 1 });
-      g.addProp({ kind: 'cabinet', x: 11, y: 4, w: 1, h: 2, dir: 'W' });
-      g.addProp({ kind: 'chest', x: 11, y: 7, w: 1, h: 2, dir: 'W' });
-      g.addProp({ kind: 'table', x: 8, y: 7, w: 2, h: 1 });
-      g.setSt(7, 9, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 7, y: 9, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [7.5, 8.2];
-      g.npcSpots = [[8.5, 1.5], [7.5, 4.5], [3.5, 5.5], [9.5, 5.5]];
-      g.objSpots = [[7.5, 3.5], [3.5, 3.5], [10.5, 7.5]];
-    } else if (arch === 'workshop') {
-      // 百工農具集坊：左半石磚鍛修工位（鐵砧、冷卻水槽、木箱木桶）、右半實木交貨櫃檯與工具貨架
-      g = createRoom(13, 10, FL_COBBLE, ST_WALL_STONE);
-      g.theme = 'stone';
-      g.fillFl(6, 1, 11, 8, FL_PLANK);
-      g.setSt(3, 0, ST_WINDOW); g.setSt(9, 0, ST_WINDOW);
-      g.fillSt(5, 1, 5, 2, ST_WALL_WOOD);
-      g.fillSt(5, 7, 5, 8, ST_WALL_WOOD);
-      g.addProp({ kind: 'anvil', x: 2, y: 3 });
-      g.addProp({ kind: 'trough', x: 1, y: 1, w: 2, h: 1 });
-      g.addProp({ kind: 'crate', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
-      g.addProp({ kind: 'barrel', x: 2, y: 8 }); g.addProp({ kind: 'barrel', x: 3, y: 8 });
-      g.addProp({ kind: 'counter', x: 7, y: 2, w: 4, h: 1 });
-      g.addProp({ kind: 'cabinet', x: 11, y: 4, w: 1, h: 2, dir: 'W' });
-      g.addProp({ kind: 'chest', x: 11, y: 7, w: 1, h: 2, dir: 'W' });
-      g.addProp({ kind: 'crate', x: 10, y: 1 });
-      g.addProp({ kind: 'stool', x: 8, y: 4, solid: false });
-      g.setSt(7, 9, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 7, y: 9, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [7.5, 8.2];
-      g.npcSpots = [[8.5, 1.5], [3.5, 3.5], [7.5, 5.5], [9.5, 5.5]];
-      g.objSpots = [[3.5, 2.5], [7.5, 3.5], [10.5, 7.5]];
-    } else if (arch === 'civic_hall') {
-      g = createRoom(18, 14, FL_STONE, ST_WALL_STONE);
-      g.theme = 'stone';
-      g.addProp({ kind: 'rug', x: 7, y: 3, w: 4, h: 9, color: 'red', solid: false });
-      [4, 8, 11].forEach(function (py) {
-        g.addProp({ kind: 'pillar', x: 4, y: py });
-        g.addProp({ kind: 'pillar', x: 13, y: py });
-      });
-      g.addProp({ kind: 'counter', x: 5, y: 2, w: 8, h: 1 });
-      g.addProp({ kind: 'cabinet', x: 2, y: 2, w: 1, h: 2, dir: 'E' });
-      g.addProp({ kind: 'chest', x: 15, y: 2, w: 1, h: 2, dir: 'W' });
-      g.addProp({ kind: 'table', x: 2, y: 6, w: 1, h: 2 });
-      g.addProp({ kind: 'table', x: 15, y: 6, w: 1, h: 2 });
-      g.setSt(8, 13, ST_DOOR); g.setSt(9, 13, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 8, y: 13, w: 2, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [8.8, 12.0];
-      g.npcSpots = [[8.5, 1.5], [6.5, 4.5], [11.5, 4.5], [6.5, 8.5], [11.5, 8.5]];
-      g.objSpots = [[8.5, 3.5], [3.5, 6.5], [14.5, 6.5]];
-    } else if (arch === 'dungeon') {
-      g = createRoom(16, 13, FL_DUNGEON, ST_WALL_ROCK);
-      g.theme = 'dungeon';
-      [[1,1],[14,1],[1,11],[14,11],[2,1],[13,1],[1,2],[14,2]].forEach(function (p) { g.setSt(p[0], p[1], ST_WALL_ROCK); });
-      g.addProp({ kind: 'pillar', x: 4, y: 3 }); g.addProp({ kind: 'pillar', x: 11, y: 3 });
-      g.addProp({ kind: 'pillar', x: 4, y: 9 }); g.addProp({ kind: 'pillar', x: 11, y: 9 });
-      g.addProp({ kind: 'puddle', x: 3, y: 5, solid: false }); g.addProp({ kind: 'puddle', x: 12, y: 7, solid: false }); g.addProp({ kind: 'puddle', x: 6, y: 10, solid: false });
-      g.addProp({ kind: 'rubble', x: 2, y: 8 }); g.addProp({ kind: 'rubble', x: 13, y: 4 });
-      if (nid.indexOf(':altar') >= 0) {
-        g.addProp({ kind: 'altar', x: 7, y: 6, w: 2, h: 1 });
-      } else if (nid.indexOf(':stele') >= 0) {
-        g.addProp({ kind: 'stele', x: 7, y: 5, w: 2, h: 1 });
-      } else if (nid.indexOf(':side') >= 0) {
-        g.addProp({ kind: 'crate', x: 6, y: 4 }); g.addProp({ kind: 'barrel', x: 9, y: 4 }); g.addProp({ kind: 'chest', x: 7, y: 8, w: 2, h: 1 });
-      } else if (nid.indexOf(':lair') >= 0) {
-        g.addProp({ kind: 'rubble', x: 7, y: 6 }); g.addProp({ kind: 'rubble', x: 8, y: 5 });
-      }
-      var wallSlots = [
-        { dir: 'S', x: 7, y: 12, w: 2 },
-        { dir: 'N', x: 7, y: 0, w: 2 },
-        { dir: 'E', x: 15, y: 6, w: 1 },
-        { dir: 'W', x: 0, y: 6, w: 1 }
-      ];
-      exits.forEach(function (ex, idx) {
-        var dirHint = String(ex.dir || '');
-        var slot = null;
-        if (/北|上|入/.test(dirHint)) slot = wallSlots[1];
-        else if (/東|右/.test(dirHint)) slot = wallSlots[2];
-        else if (/西|左/.test(dirHint)) slot = wallSlots[3];
-        else if (/南|出|回/.test(dirHint)) slot = wallSlots[0];
-        if (!slot || g.doors.some(function (d) { return d.dir === slot.dir; })) {
-          slot = wallSlots.find(function (s) { return !g.doors.some(function (d) { return d.dir === s.dir; }); }) || wallSlots[idx % 4];
-        }
-        g.setSt(slot.x, slot.y, ST_ARCH);
-        if (slot.w === 2) g.setSt(slot.x + 1, slot.y, ST_ARCH);
-        if (!ex.to_indoor) {
-          g.addProp({ kind: 'stairs_up', x: slot.x, y: slot.y, w: slot.w, h: 1, solid: false });
-        }
-        g.doors.push({ x: slot.x, y: slot.y, w: slot.w, to: ex.to, label: shortLabel(ex.to_name), isMainExit: !ex.to_indoor || idx === 0, dir: slot.dir });
-      });
-      g.spawn = [7.8, 10.4];
-      g.npcSpots = [[6.5, 6.5], [9.5, 6.5], [7.5, 4.5], [8.5, 8.5]];
-      g.objSpots = [[7.5, 7.5], [6.5, 5.5], [9.5, 5.5], [5.5, 7.5]];
-    } else if (arch === 'lighthouse') {
-      // 長明燈塔塔室（11×11 八角切角厚石圓塔底層；白鷗港北燈塔為東西雙門穿行港關塔樓：西通城內港坪、東出北木棧碼頭）
-      var isWghNorthTower = (nid === 'oi:white_gull_harbor:north_lighthouse');
-      g = createRoom(11, 11, FL_STONE, ST_WALL_STONE);
-      // 四角切角厚石垛（形塑八角形石燈塔內壁）
-      g.setSt(1, 1, ST_WALL_STONE); g.setSt(9, 1, ST_WALL_STONE);
-      g.setSt(1, 9, ST_WALL_STONE); g.setSt(9, 9, ST_WALL_STONE);
-      if (isWghNorthTower) {
-        g.setSt(5, 0, ST_WINDOW); g.setSt(5, 10, ST_WINDOW);
-        g.addProp({ kind: 'rug', x: 2.5, y: 4.5, w: 6, h: 2, color: 'red', solid: false });
-        g.addProp({ kind: 'hearth', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
-        g.addProp({ kind: 'stairs_up', x: 5, y: 1, w: 2, h: 2, solid: false });
-        g.addProp({ kind: 'barrel', x: 1, y: 3 }); g.addProp({ kind: 'barrel', x: 2, y: 3 });
-        g.addProp({ kind: 'barrel', x: 1, y: 7 }); g.addProp({ kind: 'crate', x: 2, y: 7 });
-        g.addProp({ kind: 'table', x: 7, y: 3, w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: 7, y: 4, solid: false });
-        g.addProp({ kind: 'cabinet', x: 7, y: 8, w: 2, h: 1, dir: 'N' });
-        g.addProp({ kind: 'chest', x: 3, y: 8, w: 2, h: 1, dir: 'N' });
-        g.setSt(0, 5, ST_DOOR); g.setSt(10, 5, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 0, y: 5, w: 1, to: mainExit.to, label: '西門 · 城內港坪', isMainExit: true, dir: 'W' });
-          g.doors.push({ x: 10, y: 5, w: 1, to: mainExit.to, label: '東門 · 北木棧碼頭', isMainExit: false, dir: 'E' });
-        }
-        g.spawn = (window.__OI_LAST_ENTER_SIDE === 'E') ? [8.8, 5.5] : [2.2, 5.5];
-        g.npcSpots = [[5.5, 4.5], [4.5, 6.5], [6.5, 6.5]];
-        g.objSpots = [[3.5, 6.5], [7.5, 6.5], [4.5, 3.5]];
-      } else {
-        g.setSt(5, 0, ST_WINDOW); g.setSt(0, 5, ST_WINDOW); g.setSt(10, 5, ST_WINDOW);
-        g.addProp({ kind: 'rug', x: 3.5, y: 4.5, w: 3, h: 2, color: 'red', solid: false });
-        g.addProp({ kind: 'hearth', x: 2, y: 1, w: 2, h: 1, dir: 'S' });
-        g.addProp({ kind: 'stairs_up', x: 5, y: 1, w: 2, h: 2, solid: false });
-        g.addProp({ kind: 'barrel', x: 1, y: 3 }); g.addProp({ kind: 'barrel', x: 1, y: 4 });
-        g.addProp({ kind: 'barrel', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
-        g.addProp({ kind: 'table', x: 7, y: 4, w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: 7, y: 5, solid: false });
-        g.addProp({ kind: 'cabinet', x: 7, y: 7, w: 2, h: 1, dir: 'N' });
-        g.addProp({ kind: 'chest', x: 2, y: 8, w: 2, h: 1, dir: 'N' });
-        g.setSt(5, 10, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 5, y: 10, w: 1, to: mainExit.to, label: '出塔 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-        }
-        g.spawn = [5.5, 8.6];
-        g.npcSpots = [[5.5, 5.5], [3.5, 4.5], [6.5, 6.5]];
-        g.objSpots = [[3.5, 6.5], [7.5, 3.5], [4.5, 3.5]];
-      }
-    } else if (arch === 'beacon_tower') {
-      // 引航烽火台／烽火望樓室（11×10 方石要塞哨室；白鷗港南烽火台為東西雙門穿行港關塔樓：西通城內港坪、東出南木棧碼頭）
-      var isWghSouthTower = (nid === 'oi:white_gull_harbor:south_beacon');
-      g = createRoom(11, 10, FL_STONE, ST_WALL_STONE);
-      if (isWghSouthTower) {
-        g.setSt(3, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
-        g.setSt(5, 9, ST_WINDOW);
-        g.addProp({ kind: 'rug', x: 2.5, y: 3.5, w: 6, h: 2, color: 'red', solid: false });
-        g.addProp({ kind: 'hearth', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
-        g.addProp({ kind: 'stairs_up', x: 8, y: 1, w: 2, h: 2, solid: false });
-        g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 }); g.addProp({ kind: 'barrel', x: 1, y: 2 });
-        g.addProp({ kind: 'crate', x: 1, y: 7 }); g.addProp({ kind: 'crate', x: 2, y: 7 });
-        g.addProp({ kind: 'table', x: 4, y: 6, w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: 4, y: 7, solid: false });
-        g.addProp({ kind: 'bed', x: 9, y: 6, w: 1, h: 2, dir: 'W' });
-        g.addProp({ kind: 'cabinet', x: 6, y: 8, w: 2, h: 1, dir: 'N' });
-        g.setSt(0, 4, ST_DOOR); g.setSt(10, 4, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 0, y: 4, w: 1, to: mainExit.to, label: '西門 · 城內港坪', isMainExit: true, dir: 'W' });
-          g.doors.push({ x: 10, y: 4, w: 1, to: mainExit.to, label: '東門 · 南木棧碼頭', isMainExit: false, dir: 'E' });
-        }
-        g.spawn = (window.__OI_LAST_ENTER_SIDE === 'E') ? [8.8, 4.5] : [2.2, 4.5];
-        g.npcSpots = [[5.5, 4.5], [6.5, 3.5], [3.5, 5.5]];
-        g.objSpots = [[3.5, 3.5], [7.5, 5.5], [3.5, 7.5]];
-      } else {
-        g.setSt(3, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
-        g.setSt(0, 4, ST_WINDOW); g.setSt(10, 4, ST_WINDOW);
-        g.addProp({ kind: 'rug', x: 3, y: 3, w: 4, h: 2, color: 'red', solid: false });
-        g.addProp({ kind: 'hearth', x: 4, y: 1, w: 2, h: 1, dir: 'S' });
-        g.addProp({ kind: 'stairs_up', x: 8, y: 1, w: 2, h: 2, solid: false });
-        g.addProp({ kind: 'barrel', x: 1, y: 1 }); g.addProp({ kind: 'barrel', x: 2, y: 1 }); g.addProp({ kind: 'barrel', x: 1, y: 2 });
-        g.addProp({ kind: 'crate', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
-        g.addProp({ kind: 'table', x: 3, y: 5, w: 2, h: 1 });
-        g.addProp({ kind: 'stool', x: 3, y: 6, solid: false });
-        g.addProp({ kind: 'bed', x: 9, y: 5, w: 1, h: 2, dir: 'W' });
-        g.addProp({ kind: 'cabinet', x: 7, y: 8, w: 2, h: 1, dir: 'N' });
-        g.setSt(5, 9, ST_DOOR);
-        if (mainExit) {
-          g.doors.push({ x: 5, y: 9, w: 1, to: mainExit.to, label: '出塔 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-        }
-        g.spawn = [5.5, 7.8];
-        g.npcSpots = [[5.5, 5.5], [6.5, 3.5], [2.5, 4.5]];
-        g.objSpots = [[3.5, 3.5], [7.5, 4.5], [2.5, 7.5]];
-      }
-    } else if (arch === 'house_vacant') {
-      g = createRoom(10, 8, FL_PLANK_DUSTY, ST_WALL_STONE);
-      g.setSt(4, 0, ST_WINDOW); g.setSt(7, 0, ST_WINDOW);
-      g.addProp({ kind: 'hearth_cold', x: 1, y: 1, w: 2, h: 1 });
-      g.addProp({ kind: 'crate', x: 8, y: 1 }); g.addProp({ kind: 'crate', x: 8, y: 2 }); g.addProp({ kind: 'barrel', x: 1, y: 5 });
-      g.setSt(5, 7, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: 5, y: 7, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [5.5, 6.2];
-      g.npcSpots = [[4.5, 4.5], [6.5, 3.5]];
-      g.objSpots = [[3.5, 3.5], [6.5, 5.5]];
-    } else {
-      // 民宅（314 戶）：地板 1m×1m，臥室佔 2 格實木床（1×2）＋ 佔 2 格木櫃／衣櫥（2×1 或 1×2）＋ 客廳壁爐與長桌
-      var big = (h % 3 === 0);
-      var rw = big ? 12 : 11;
-      var rh = 9;
-      g = createRoom(rw, rh, FL_PLANK, ST_WALL_STONE);
-      var rugColor = (h % 3 === 0) ? 'red' : ((h % 3 === 1) ? 'ochre' : 'sage');
-      g.addProp({ kind: 'rug', x: 2, y: 3, w: 4, h: 3, color: rugColor, solid: false });
-      var px = rw - 5;
-      g.fillSt(px, 1, px, 3, ST_WALL_WOOD);
-      g.fillSt(px, 6, px, rh - 2, ST_WALL_WOOD);
-      g.setSt(3, 0, ST_WINDOW); g.setSt(rw - 3, 0, ST_WINDOW);
-      g.addProp({ kind: 'hearth', x: 1, y: 1, w: 2, h: 1 });
-      g.addProp({ kind: 'table', x: 3, y: 4, w: 2, h: 1 });
-      g.addProp({ kind: 'stool', x: 3, y: 3, solid: false }); g.addProp({ kind: 'stool', x: 4, y: 5, solid: false });
-      g.addProp({ kind: 'barrel', x: 1, y: 6 }); g.addProp({ kind: 'crate', x: 1, y: 7 });
-      // 臥室地上物：1×2 實木床 ＋ 1×2 儲物大櫃（大戶再配第 2 張 1×2 床，小戶配 2×1 衣櫥）
-      g.addProp({ kind: 'bed', x: rw - 2, y: 1, w: 1, h: 2, dir: 'S' });
-      if (big) {
-        g.addProp({ kind: 'bed', x: px + 1, y: 1, w: 1, h: 2, dir: 'S' });
-      } else {
-        g.addProp({ kind: 'cabinet', x: px + 1, y: 1, w: 2, h: 1, dir: 'S' });
-      }
-      g.addProp({ kind: 'chest', x: rw - 2, y: 5, w: 1, h: 2, dir: 'W' });
-      if (player && player.owned_house_node === nid && player.lifestyle && Array.isArray(player.lifestyle.furnishings) && player.lifestyle.furnishings.length > 0) {
-        g.addProp({ kind: 'rug', x: px + 1, y: 3, w: 2, h: 4, color: 'sage', solid: false });
-        g.addProp({ kind: 'cabinet', x: 3, y: 1, w: 2, h: 1, dir: 'S' });
-      }
-      var doorX = Math.max(2, px - 2);
-      g.setSt(doorX, rh - 1, ST_DOOR);
-      if (mainExit) {
-        g.doors.push({ x: doorX, y: rh - 1, w: 1, to: mainExit.to, label: '出門 · ' + shortLabel(mainExit.to_name), isMainExit: true, dir: 'S' });
-      }
-      g.spawn = [doorX + 0.5, rh - 1.8];
-      g.npcSpots = [[2.5, 4.5], [5.5, 4.5], [px + 1.5, 4.5], [3.5, 6.5]];
-      g.objSpots = [[2.5, 2.5], [px + 1.5, 6.5], [4.5, 6.5]];
-    }
-
-    // 補齊未映射出口
-    var mappedTo = {};
-    g.doors.forEach(function (d) { mappedTo[d.to] = true; });
-    exits.forEach(function (ex) {
-      if (!ex || !ex.to || mappedTo[ex.to]) return;
-      for (var dx = 2; dx < g.w - 2; dx++) {
-        if (g.getSt(dx, g.h - 1) !== ST_DOOR && !g.isSolid(dx, g.h - 2)) {
-          g.setSt(dx, g.h - 1, ST_DOOR);
-          g.doors.push({ x: dx, y: g.h - 1, w: 1, to: ex.to, label: shortLabel(ex.to_name), dir: 'S' });
-          mappedTo[ex.to] = true;
-          break;
-        }
-      }
-    });
-
-    return g;
-  }
-
-  /* ═══ 1m×1m 逐格尋路與碰撞檢查 ═══ */
-  function isTileWalkable(g, tx, ty) {
-    if (!g || tx < 0 || ty < 0 || tx >= g.w || ty >= g.h) return false;
-    if (g.getFl(tx, ty) === FL_VOID) return false;
-    return !g.isSolid(tx, ty);
-  }
-
-  function canStandAt(g, x, y) {
-    var r = PERSON_DIAM_M * 0.36;
-    var pts = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
-    for (var i = 0; i < pts.length; i++) {
-      if (!isTileWalkable(g, Math.floor(pts[i][0]), Math.floor(pts[i][1]))) return false;
-    }
-    return true;
-  }
-
-  function findNearestWalkableTile(g, sx, sy) {
-    var bx = Math.max(0, Math.min(g.w - 1, Math.floor(sx)));
-    var by = Math.max(0, Math.min(g.h - 1, Math.floor(sy)));
-    if (isTileWalkable(g, bx, by)) return [bx + 0.5, by + 0.5];
-    for (var rad = 1; rad <= Math.max(g.w, g.h); rad++) {
-      for (var dy = -rad; dy <= rad; dy++) {
-        for (var dx = -rad; dx <= rad; dx++) {
-          if (Math.abs(dx) !== rad && Math.abs(dy) !== rad) continue;
-          if (isTileWalkable(g, bx + dx, by + dy)) return [bx + dx + 0.5, by + dy + 0.5];
-        }
-      }
-    }
-    return [g.w * 0.5, g.h * 0.5];
-  }
-
-  function findPathAStar(g, sx, sy, gx, gy) {
-    var start = findNearestWalkableTile(g, sx, sy);
-    var goal = findNearestWalkableTile(g, gx, gy);
-    var stx = Math.floor(start[0]), sty = Math.floor(start[1]);
-    var gtx = Math.floor(goal[0]), gty = Math.floor(goal[1]);
-    if (stx === gtx && sty === gty) return [[goal[0], goal[1]]];
-
-    var W = g.w, H = g.h, total = W * H;
-    var gScore = new Float32Array(total);
-    var fScore = new Float32Array(total);
-    var came = new Int32Array(total);
-    var closed = new Uint8Array(total);
-    var inOpen = new Uint8Array(total);
-    for (var i = 0; i < total; i++) { gScore[i] = 1e9; fScore[i] = 1e9; came[i] = -1; }
-
-    var sIdx = sty * W + stx, eIdx = gty * W + gtx;
-    gScore[sIdx] = 0;
-    fScore[sIdx] = Math.hypot(gtx - stx, gty - sty);
-    var open = [sIdx];
-    inOpen[sIdx] = 1;
-
-    var dirs = [[1,0,1],[-1,0,1],[0,1,1],[0,-1,1],[1,1,1.414],[-1,1,1.414],[1,-1,1.414],[-1,-1,1.414]];
-    while (open.length > 0) {
-      var bestPos = 0, bestF = fScore[open[0]];
-      for (var oi = 1; oi < open.length; oi++) {
-        if (fScore[open[oi]] < bestF) { bestF = fScore[open[oi]]; bestPos = oi; }
-      }
-      var cur = open.splice(bestPos, 1)[0];
-      inOpen[cur] = 0;
-      if (cur === eIdx) break;
-      closed[cur] = 1;
-      var cx = cur % W, cy = (cur / W) | 0;
-      for (var di = 0; di < dirs.length; di++) {
-        var nx = cx + dirs[di][0], ny = cy + dirs[di][1];
-        if (!isTileWalkable(g, nx, ny)) continue;
-        if (di >= 4 && (!isTileWalkable(g, cx + dirs[di][0], cy) || !isTileWalkable(g, cx, cy + dirs[di][1]))) continue;
-        var nIdx = ny * W + nx;
-        if (closed[nIdx]) continue;
-        var ng = gScore[cur] + dirs[di][2];
-        if (ng < gScore[nIdx]) {
-          came[nIdx] = cur;
-          gScore[nIdx] = ng;
-          fScore[nIdx] = ng + Math.hypot(gtx - nx, gty - ny);
-          if (!inOpen[nIdx]) { open.push(nIdx); inOpen[nIdx] = 1; }
-        }
-      }
-    }
-
-    if (came[eIdx] < 0) return [];
-    var rev = [];
-    var node = eIdx;
-    while (node !== sIdx && node >= 0) {
-      rev.push([(node % W) + 0.5, ((node / W) | 0) + 0.5]);
-      node = came[node];
-    }
-    rev.reverse();
-    return rev;
-  }
 
   /* ═══ 1) 地板層逐格繪製（1m×1m 格子） ═══ */
   function drawFloorTile(ctx, g, fl, px, py, s, tx, ty) {
@@ -1298,10 +572,35 @@
     return { x0: x0, y0: y0, x1: x0 + pw, y1: y0 + ph };
   }
 
-  /* ═══ 掛載 1m×1m 室內地圖實例 ═══ */
+
+  /* ═══ 純伺服器權威 1m×1m 室內顯示與遙控引擎（零前端幾何生成／零前端碰撞與尋路／零全域門向變數） ═══ */
+  function wrapServerGrid(in1m) {
+    if (!in1m || typeof in1m.w !== 'number' || typeof in1m.h !== 'number') return null;
+    var w = in1m.w | 0;
+    var h = in1m.h | 0;
+    var fl = Array.isArray(in1m.fl) ? in1m.fl : [];
+    var st = Array.isArray(in1m.st) ? in1m.st : [];
+    var props = Array.isArray(in1m.props) ? in1m.props : [];
+    var doors = Array.isArray(in1m.doors) ? in1m.doors : [];
+    return {
+      nodeId: String(in1m.node_id || ''),
+      archetype: String(in1m.archetype || 'house'),
+      theme: String(in1m.theme || 'warm'),
+      w: w,
+      h: h,
+      fl: fl,
+      st: st,
+      props: props,
+      doors: doors,
+      getFl: function (x, y) { return (x >= 0 && y >= 0 && x < w && y < h) ? (fl[y * w + x] || 0) : FL_VOID; },
+      getSt: function (x, y) { return (x >= 0 && y >= 0 && x < w && y < h) ? (st[y * w + x] || 0) : ST_WALL_STONE; }
+    };
+  }
+
   function mount(container, opts) {
     opts = opts || {};
     var onMoveNode = opts.onMoveNode || function () {};
+    var onMoveIntent1m = typeof opts.onMoveIntent1m === 'function' ? opts.onMoveIntent1m : null;
     var onTalkPerson = opts.onTalkPerson || function () {};
     var onInspectObject = opts.onInspectObject || function () {};
 
@@ -1339,14 +638,22 @@
       nodeId: null,
       grid: null,
       x: 5.5, y: 5.5,
+      serverX: 5.5, serverY: 5.5,
+      serverAngle: 0,
+      serverMoving: false,
+      serverGoal: null,
+      serverIntentInFlight: false,
+      serverLastReqTs: 0,
+      serverPendingIntent: null,
+      wasdActive: false,
+      lastVelKey: '',
       playerChar: '我',
       walkPhase: 0,
-      path: [],
       runFast: false,
-      pendingDoor: null,
       pendingTalkId: null,
       pendingObjectId: null,
       activeDoor: null,
+      npcMap: new Map(),
       npcs: [],
       objects: [],
       drawnDoors: [],
@@ -1378,159 +685,284 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function collectReachableFloor(g) {
-      var reach = new Set();
-      if (!g) return reach;
-      var sp = findNearestWalkableTile(g, g.spawn[0], g.spawn[1]);
-      var sx = Math.floor(sp[0]), sy = Math.floor(sp[1]);
-      var q = [[sx, sy]];
-      reach.add(sx + ',' + sy);
-      var dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-      while (q.length) {
-        var cur = q.shift();
-        for (var i = 0; i < 4; i++) {
-          var nx = cur[0] + dirs[i][0], ny = cur[1] + dirs[i][1];
-          var nk = nx + ',' + ny;
-          if (reach.has(nk) || !isTileWalkable(g, nx, ny)) continue;
-          // Do not flood through closed partition doors (e.g. guestroom doors in inn_upstairs)
-          if (g.getSt(nx, ny) === ST_DOOR) continue;
-          reach.add(nk);
-          q.push([nx, ny]);
+    function syncVisibleActors(list) {
+      var raw = Array.isArray(list) ? list : [];
+      var seen = new Set();
+      for (var i = 0; i < raw.length; i++) {
+        var a = raw[i];
+        if (!a) continue;
+        var pid = String(a.id || a.actor_id || '');
+        if (!pid || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+        seen.add(pid);
+        var nm = String(a.name || a.role || '旅人').trim();
+        var gl = a.glyph || nm.replace(/^陌生的/, '').charAt(0) || '人';
+        var ex = state.npcMap.get(pid);
+        if (ex) {
+          ex.name = nm;
+          ex.glyph = gl;
+          ex.serverX = a.x;
+          ex.serverY = a.y;
+          ex.serverMoving = !!a.moving;
+          ex.leaving = false;
+          ex.targetAlpha = 1.0;
+        } else {
+          state.npcMap.set(pid, {
+            id: pid,
+            actorId: a.actor_id || pid,
+            name: nm,
+            glyph: gl,
+            x: a.x,
+            y: a.y,
+            serverX: a.x,
+            serverY: a.y,
+            serverMoving: !!a.moving,
+            alpha: 0.15,
+            targetAlpha: 1.0,
+            leaving: false
+          });
         }
       }
-      return reach;
+      state.npcMap.forEach(function (npc, pid) {
+        if (!seen.has(pid)) {
+          npc.leaving = true;
+          npc.targetAlpha = 0;
+          npc.serverMoving = false;
+        }
+      });
+      state.npcs = Array.from(state.npcMap.values());
     }
 
-    function isPropReachable(g, pr, reach) {
-      if (!reach || !reach.size) return true;
-      var x0 = Math.floor(pr.x), y0 = Math.floor(pr.y);
-      var x1 = Math.ceil(pr.x + (pr.w || 1)) - 1, y1 = Math.ceil(pr.y + (pr.h || 1)) - 1;
-      for (var yy = y0 - 1; yy <= y1 + 1; yy++) {
-        for (var xx = x0 - 1; xx <= x1 + 1; xx++) {
-          var inside = (xx >= x0 && xx <= x1 && yy >= y0 && yy <= y1);
-          var orthAdj = (xx >= x0 && xx <= x1 && (yy === y0 - 1 || yy === y1 + 1)) ||
-                        (yy >= y0 && yy <= y1 && (xx === x0 - 1 || xx === x1 + 1));
-          if ((inside || orthAdj) && reach.has(xx + ',' + yy)) return true;
+    function applyActorsDelta(delta) {
+      if (!delta || typeof delta !== 'object') return;
+      var changed = false;
+      var sp = Array.isArray(delta.spawn) ? delta.spawn : [];
+      for (var i = 0; i < sp.length; i++) {
+        var a = sp[i];
+        if (!a) continue;
+        var pid = String(a.id || a.actor_id || '');
+        if (!pid || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+        var nm = String(a.name || a.role || '旅人').trim();
+        var gl = a.glyph || nm.replace(/^陌生的/, '').charAt(0) || '人';
+        var ex = state.npcMap.get(pid);
+        if (ex) {
+          ex.name = nm; ex.glyph = gl;
+          ex.serverX = a.x; ex.serverY = a.y;
+          ex.serverMoving = !!a.moving;
+          ex.leaving = false; ex.targetAlpha = 1.0;
+        } else {
+          state.npcMap.set(pid, {
+            id: pid, actorId: a.actor_id || pid, name: nm, glyph: gl,
+            x: a.x, y: a.y, serverX: a.x, serverY: a.y,
+            serverMoving: !!a.moving, alpha: 0.15, targetAlpha: 1.0, leaving: false
+          });
+        }
+        changed = true;
+      }
+      var mv = Array.isArray(delta.move) ? delta.move : [];
+      for (var j = 0; j < mv.length; j++) {
+        var m = mv[j];
+        if (!m || !m.id) continue;
+        var mEx = state.npcMap.get(String(m.id));
+        if (!mEx) continue;
+        if (Number.isFinite(m.x)) mEx.serverX = m.x;
+        if (Number.isFinite(m.y)) mEx.serverY = m.y;
+        mEx.serverMoving = !!m.moving;
+        mEx.leaving = false; mEx.targetAlpha = 1.0;
+        changed = true;
+      }
+      var ds = Array.isArray(delta.despawn) ? delta.despawn : [];
+      for (var k = 0; k < ds.length; k++) {
+        var dEx = state.npcMap.get(String(ds[k]));
+        if (!dEx) continue;
+        dEx.leaving = true; dEx.targetAlpha = 0; dEx.serverMoving = false;
+        changed = true;
+      }
+      if (changed) state.npcs = Array.from(state.npcMap.values());
+    }
+
+    function checkPendingArrival() {
+      if (state.pendingTalkId) {
+        var tNpc = state.npcMap.get(state.pendingTalkId);
+        if (tNpc && Math.hypot(state.serverX - tNpc.serverX, state.serverY - tNpc.serverY) <= 1.95) {
+          var tid = state.pendingTalkId;
+          state.pendingTalkId = null;
+          sendIntentNow('stop_1m', null, null, false, '', '');
+          onTalkPerson(tid);
+        } else if (!state.serverMoving) {
+          state.pendingTalkId = null;
         }
       }
-      return false;
+      if (state.pendingObjectId) {
+        var tObj = state.objects.find(function (o) { return o.id === state.pendingObjectId; });
+        if (tObj && (Math.hypot(state.serverX - tObj.standX, state.serverY - tObj.standY) <= 1.35 || Math.hypot(state.serverX - tObj.x, state.serverY - tObj.y) <= 1.95)) {
+          var oid = state.pendingObjectId;
+          state.pendingObjectId = null;
+          sendIntentNow('stop_1m', null, null, false, '', '');
+          onInspectObject(oid);
+        } else if (!state.serverMoving) {
+          state.pendingObjectId = null;
+        }
+      }
     }
 
-    function bindPropForObject(g, obName, reach) {
-      if (!g) return null;
-      var nm = String(obName || '');
-      var kinds = null;
-      if (/床|臥|歇/.test(nm)) kinds = ['bed'];
-      else if (/砧/.test(nm)) kinds = ['anvil'];
-      else if (/櫃台|茶櫃/.test(nm)) kinds = ['counter', 'cabinet', 'table'];
-      else if (/木箱|公櫃|櫃|櫥|架|藥|藏/.test(nm)) kinds = ['chest', 'cabinet'];
-      else if (/灶|爐|火|鍛|鍋|浴/.test(nm)) kinds = ['hearth', 'forge', 'trough'];
-      else if (/牌/.test(nm)) kinds = ['cabinet', 'counter', 'table'];
-      else if (/桌|案|帳|抄本|木欄|茶席/.test(nm)) kinds = ['table', 'counter', 'cabinet'];
-      else if (/長椅|木凳/.test(nm)) kinds = ['stool', 'table'];
-      else if (/碑|壇|祭/.test(nm)) kinds = ['stele', 'altar'];
-      if (!kinds) return null;
+    function applyServerPos1m(res) {
+      if (!res || !res.ok || !res.pos_1m) return;
+      var ps = res.pos_1m;
+      if (typeof ps.x === 'number' && isFinite(ps.x) && typeof ps.y === 'number' && isFinite(ps.y)) {
+        state.serverX = ps.x;
+        state.serverY = ps.y;
+      }
+      if (typeof ps.angle === 'number' && isFinite(ps.angle)) {
+        state.serverAngle = ps.angle;
+      }
+      state.serverMoving = !!ps.moving;
+      state.serverGoal = (Array.isArray(ps.goal) && ps.goal.length >= 2) ? [ps.goal[0], ps.goal[1]] : null;
+      if (Object.prototype.hasOwnProperty.call(ps, 'active_door')) {
+        state.activeDoor = ps.active_door || null;
+      } else if (Object.prototype.hasOwnProperty.call(res, 'active_door')) {
+        state.activeDoor = res.active_door || null;
+      }
+      if (Array.isArray(ps.visible_actors)) {
+        syncVisibleActors(ps.visible_actors);
+      }
+      if (res.actors && typeof res.actors === 'object') {
+        applyActorsDelta(res.actors);
+      }
+      if (ps.transitioned) {
+        state.serverMoving = false;
+        state.serverGoal = null;
+        state.pendingTalkId = null;
+        state.pendingObjectId = null;
+        state.activeDoor = null;
+        return;
+      }
+      checkPendingArrival();
+    }
 
-      var cands = g.props.filter(function (pr) {
-        return !pr.boundObjectId && kinds.indexOf(pr.kind) >= 0 && isPropReachable(g, pr, reach);
+    function sendIntentNow(mode, gx, gy, run, toNode, doorDir) {
+      if (!onMoveIntent1m) {
+        if (mode === 'door_1m' && toNode) onMoveNode(toNode);
+        return;
+      }
+      if (sharedWsConnected) {
+        state.serverLastReqTs = performance.now();
+        state.serverIntentInFlight = false;
+        state.serverPendingIntent = null;
+        Promise.resolve(onMoveIntent1m(mode, gx, gy, !!run, toNode || '', doorDir || '')).then(function (res) {
+          if (res && res.via_ws) return;
+          if (res) applyServerPos1m(res);
+        }).catch(function () {});
+        return;
+      }
+      if (state.serverIntentInFlight) {
+        if (mode === 'intent_1m' || mode === 'stop_1m' || mode === 'door_1m') {
+          state.serverPendingIntent = { mode: mode, gx: gx, gy: gy, run: !!run, toNode: toNode || '', doorDir: doorDir || '' };
+        }
+        return;
+      }
+      state.serverIntentInFlight = true;
+      state.serverLastReqTs = performance.now();
+      Promise.resolve(onMoveIntent1m(mode, gx, gy, !!run, toNode || '', doorDir || '')).then(function (res) {
+        state.serverIntentInFlight = false;
+        if (res && res.via_ws) return;
+        applyServerPos1m(res);
+        if (state.serverPendingIntent) {
+          var nxt = state.serverPendingIntent;
+          state.serverPendingIntent = null;
+          sendIntentNow(nxt.mode, nxt.gx, nxt.gy, nxt.run, nxt.toNode, nxt.doorDir);
+        }
+      }).catch(function () {
+        state.serverIntentInFlight = false;
       });
-      if (!cands.length) return null;
-      cands.sort(function (a, b) {
-        var pa = kinds.indexOf(a.kind), pb = kinds.indexOf(b.kind);
-        if (pa !== pb) return pa - pb;
-        var da = Math.hypot((a.x + a.w * 0.5) - g.spawn[0], (a.y + a.h * 0.5) - g.spawn[1]);
-        var db = Math.hypot((b.x + b.w * 0.5) - g.spawn[0], (b.y + b.h * 0.5) - g.spawn[1]);
-        return da - db;
-      });
-      return cands[0];
     }
 
     function syncFromView(v) {
-      if (!v || !v.scene) return;
+      if (!v || !v.scene || !v.scene.indoor_1m) return;
       var sc = v.scene;
+      var in1m = sc.indoor_1m;
       var me = v.player || {};
       var pName = String(me.display_name || me.name || '我').trim();
       state.playerChar = pName ? pName.charAt(0) : '我';
 
-      if (sc.node_id !== state.nodeId) {
+      var roomChanged = (sc.node_id !== state.nodeId) || !state.grid;
+      state.grid = wrapServerGrid(in1m);
+      var pl = in1m.player || {};
+      if (roomChanged) {
         state.nodeId = sc.node_id;
-        state.grid = buildIndoorRoom(sc, me);
-        var sp = findNearestWalkableTile(state.grid, state.grid.spawn[0], state.grid.spawn[1]);
-        state.x = sp[0]; state.y = sp[1];
-        state.path = [];
-        state.pendingDoor = null; state.pendingTalkId = null; state.pendingObjectId = null; state.activeDoor = null;
+        state.npcMap.clear();
+        state.npcs = [];
+        var px = Number.isFinite(pl.x) ? pl.x : (state.grid.w * 0.5);
+        var py = Number.isFinite(pl.y) ? pl.y : (state.grid.h * 0.5);
+        state.x = px; state.y = py;
+        state.serverX = px; state.serverY = py;
+        state.serverAngle = Number.isFinite(pl.angle) ? pl.angle : 0;
+        state.serverMoving = !!pl.moving;
+        state.serverGoal = Array.isArray(pl.goal) ? pl.goal : null;
+        state.pendingTalkId = null;
+        state.pendingObjectId = null;
         resize();
         cam.tilePx = fitRoomZoom();
-        cam.x = state.grid.w * 0.5; cam.y = state.grid.h * 0.5;
+        cam.x = state.grid.w * 0.5;
+        cam.y = state.grid.h * 0.5;
         cam.follow = true;
+      } else if (!state.serverMoving && !state.wasdActive && !state.serverIntentInFlight) {
+        if (Number.isFinite(pl.x) && Number.isFinite(pl.y)) {
+          state.serverX = pl.x;
+          state.serverY = pl.y;
+        }
       }
 
-      // Sync NPCs onto walkable 1m tiles
-      var rawNpcs = (Array.isArray(sc.npcs) ? sc.npcs : []).slice(0, 14);
-      var spots = state.grid ? state.grid.npcSpots : [];
-      var used = new Set();
-      state.npcs = rawNpcs.map(function (n, idx) {
-        var spot = spots[idx % Math.max(1, spots.length)] || [state.grid.w * 0.5, state.grid.h * 0.5];
-        var ox = idx >= spots.length ? ((idx % 3) - 1) * 1.1 : 0;
-        var oy = idx >= spots.length ? (Math.floor(idx / 3) * 0.9) : 0;
-        var pos = findNearestWalkableTile(state.grid, spot[0] + ox, spot[1] + oy);
-        var key = Math.floor(pos[0]) + ',' + Math.floor(pos[1]);
-        if (used.has(key)) pos = findNearestWalkableTile(state.grid, pos[0] + 1, pos[1]);
-        used.add(Math.floor(pos[0]) + ',' + Math.floor(pos[1]));
-        var nm = String(n.name || '旅人').trim();
-        return { id: n.id, name: nm, glyph: nm.replace(/^陌生的/, '').charAt(0) || '人', x: pos[0], y: pos[1] };
-      });
+      state.activeDoor = in1m.active_door || null;
+      syncVisibleActors(in1m.visible_actors);
 
-      // Reset prop bindings and bind live scene.objects directly onto reachable physical floor props!
-      if (state.grid) state.grid.props.forEach(function (pr) { pr.boundObjectId = null; });
-      var rawObjs = Array.isArray(sc.objects) ? sc.objects : [];
-      var oSpots = state.grid ? state.grid.objSpots : [];
-      var reachFloor = collectReachableFloor(state.grid);
-      state.objects = rawObjs.slice(0, 6).map(function (ob, idx) {
-        var matchedProp = bindPropForObject(state.grid, ob.name, reachFloor);
-        if (matchedProp) {
-          matchedProp.boundObjectId = ob.object_id;
-          var cx = matchedProp.x + matchedProp.w * 0.5;
-          var cy = matchedProp.y + matchedProp.h * 0.5;
-          var stand = findNearestWalkableTile(state.grid, cx, cy);
-          return { id: ob.object_id, name: shortLabel(ob.name || '物件'), x: cx, y: cy, standX: stand[0], standY: stand[1], prop: matchedProp };
-        }
-        var sp2 = oSpots[idx % Math.max(1, oSpots.length)] || [state.grid.w * 0.5, state.grid.h * 0.5];
-        var p2 = findNearestWalkableTile(state.grid, sp2[0], sp2[1]);
-        return { id: ob.object_id, name: shortLabel(ob.name || '物件'), x: p2[0], y: p2[1], standX: p2[0], standY: p2[1], prop: null };
+      var rawObjs = Array.isArray(in1m.objects) ? in1m.objects : [];
+      state.objects = rawObjs.map(function (ob) {
+        var pr = (typeof ob.prop_idx === 'number' && state.grid && state.grid.props[ob.prop_idx])
+          ? state.grid.props[ob.prop_idx]
+          : null;
+        return {
+          id: ob.id,
+          name: ob.name || '物件',
+          x: ob.x,
+          y: ob.y,
+          standX: Number.isFinite(ob.stand_x) ? ob.stand_x : ob.x,
+          standY: Number.isFinite(ob.stand_y) ? ob.stand_y : ob.y,
+          prop: pr
+        };
       });
     }
 
-    function walkToDoor(door, runFast) {
-      if (!state.grid || !door) return { ok: false };
-      var gx = door.x + (door.w === 2 ? 1.0 : 0.5), gy = door.y + 0.5;
-      var p = findPathAStar(state.grid, state.x, state.y, gx, gy);
-      state.path = p.length ? p : [[gx, gy]];
+    function dockDoorNow(door, runFast) {
+      if (!state.grid || !door || !door.to) return { ok: false };
       state.runFast = !!runFast;
-      state.pendingDoor = door; state.pendingTalkId = null; state.pendingObjectId = null;
+      state.pendingTalkId = null;
+      state.pendingObjectId = null;
       cam.follow = true;
       btnCenter.classList.add('active');
+      sendIntentNow('door_1m', null, null, !!runFast, door.to, door.dir || '');
       return { ok: true, label: door.label };
     }
 
     function walkToObject(obj, runFast) {
-      var sx2 = typeof obj.standX === 'number' ? obj.standX : obj.x;
-      var sy2 = typeof obj.standY === 'number' ? obj.standY : obj.y;
-      if (Math.hypot(state.x - sx2, state.y - sy2) <= 1.5 || Math.hypot(state.x - obj.x, state.y - obj.y) <= 1.9) {
-        state.path = [];
+      if (!obj) return;
+      var sx2 = Number.isFinite(obj.standX) ? obj.standX : obj.x;
+      var sy2 = Number.isFinite(obj.standY) ? obj.standY : obj.y;
+      if (Math.hypot(state.serverX - sx2, state.serverY - sy2) <= 1.5 || Math.hypot(state.serverX - obj.x, state.serverY - obj.y) <= 1.9) {
+        state.pendingObjectId = null;
         onInspectObject(obj.id);
       } else {
-        state.path = findPathAStar(state.grid, state.x, state.y, sx2, sy2);
         state.runFast = !!runFast;
-        state.pendingObjectId = obj.id; state.pendingDoor = null; state.pendingTalkId = null;
+        state.pendingObjectId = obj.id;
+        state.pendingTalkId = null;
+        sendIntentNow('intent_1m', sx2, sy2, !!runFast, '', '');
       }
     }
 
     btnExit.addEventListener('click', function (e) {
       e.stopPropagation();
       if (!state.grid || !state.grid.doors.length) return;
-      var mainD = state.grid.doors.find(function (d) { return d.isMainExit; }) || state.grid.doors[0];
-      walkToDoor(mainD, false);
+      var mainD = state.grid.doors.find(function (d) { return d.is_main_exit; }) || state.grid.doors[0];
+      dockDoorNow(mainD, false);
     });
     btnCenter.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -1540,8 +972,7 @@
     doorPrompt.addEventListener('click', function (e) {
       e.stopPropagation();
       if (state.activeDoor && state.activeDoor.to) {
-        window.__OI_LAST_EXIT_DIR = state.activeDoor.dir || null;
-        onMoveNode(state.activeDoor.to);
+        dockDoorNow(state.activeDoor, false);
       }
     });
 
@@ -1598,27 +1029,29 @@
       var isDouble = (now - lastTapTime < 340) && Math.hypot(sx - lastTapX, sy - lastTapY) < 28;
       lastTapTime = now; lastTapX = sx; lastTapY = sy;
 
-      // 1. 點門戶標籤 -> 實步走到門前切換
+      // 1. 點門戶標籤 -> 送 door_1m 給伺服器裁決步行＋過門
       for (var di = 0; di < state.drawnDoors.length; di++) {
         var dd = state.drawnDoors[di];
         if (sx >= dd.x0 - 6 && sx <= dd.x1 + 6 && sy >= dd.y0 - 6 && sy <= dd.y1 + 6) {
-          walkToDoor(dd.door, isDouble);
+          dockDoorNow(dd.door, isDouble);
           return;
         }
       }
 
-      // 2. 點 NPC 圓牌 -> 走到身旁交談
+      // 2. 點 NPC 圓牌 -> 遙控走到身旁交談
       for (var ni = 0; ni < state.npcs.length; ni++) {
         var npc = state.npcs[ni];
+        if (npc.leaving) continue;
         var nsp = w2s(npc.x, npc.y);
         if (Math.hypot(sx - nsp[0], sy - nsp[1]) <= Math.max(20, cam.tilePx * 0.48)) {
-          if (Math.hypot(state.x - npc.x, state.y - npc.y) <= 1.9) {
-            state.path = [];
+          if (Math.hypot(state.serverX - npc.serverX, state.serverY - npc.serverY) <= 1.9) {
+            state.pendingTalkId = null;
             onTalkPerson(npc.id);
           } else {
-            state.path = findPathAStar(state.grid, state.x, state.y, npc.x, npc.y);
             state.runFast = isDouble;
-            state.pendingTalkId = npc.id; state.pendingDoor = null; state.pendingObjectId = null;
+            state.pendingTalkId = npc.id;
+            state.pendingObjectId = null;
+            sendIntentNow('intent_1m', npc.serverX, npc.serverY, isDouble, '', '');
           }
           return;
         }
@@ -1633,7 +1066,7 @@
         }
       }
 
-      // 4. 直接點擊 2 格床、2 格櫃子等實體地上物件本體 -> 走到旁邊檢視
+      // 4. 點實體家具本體 -> 走到旁邊檢視
       var wp = s2w(sx, sy);
       var wx = wp[0], wy = wp[1];
       for (var foi = 0; foi < state.objects.length; foi++) {
@@ -1644,15 +1077,16 @@
         }
       }
 
-      // 5. 點門格或地板 -> A* 實步沿 1m 格前往
+      // 5. 點門格或地板 -> 送純遙控意圖給 Rust 伺服器
       var tx = Math.floor(wx), ty = Math.floor(wy);
       var tappedDoor = state.grid.doors.find(function (d) { return ty === d.y && tx >= d.x && tx < d.x + (d.w || 1); });
-      if (tappedDoor) { walkToDoor(tappedDoor, isDouble); return; }
-      state.path = findPathAStar(state.grid, state.x, state.y, wx, wy);
+      if (tappedDoor) { dockDoorNow(tappedDoor, isDouble); return; }
       state.runFast = isDouble;
-      state.pendingDoor = null; state.pendingTalkId = null; state.pendingObjectId = null;
+      state.pendingTalkId = null;
+      state.pendingObjectId = null;
       cam.follow = true;
       btnCenter.classList.add('active');
+      sendIntentNow('intent_1m', wx, wy, isDouble, '', '');
     }
     canvas.addEventListener('pointerup', onPtrEnd);
     canvas.addEventListener('pointercancel', onPtrEnd);
@@ -1671,8 +1105,7 @@
       var k = e.key.toLowerCase();
       if ((k === 'e' || k === 'enter') && state.activeDoor && state.activeDoor.to) {
         e.preventDefault();
-        window.__OI_LAST_EXIT_DIR = state.activeDoor.dir || null;
-        onMoveNode(state.activeDoor.to);
+        dockDoorNow(state.activeDoor, false);
         return;
       }
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) keys.add(k);
@@ -1692,7 +1125,6 @@
       ctx.fillRect(0, 0, viewW, viewH);
 
       var s = cam.tilePx;
-      // Pass 1: 1m×1m 地板格子
       for (var y = 0; y < g.h; y++) {
         for (var x = 0; x < g.w; x++) {
           var p = w2s(x, y);
@@ -1700,7 +1132,6 @@
           drawFloorTile(ctx, g, g.getFl(x, y), p[0], p[1], s, x, y);
         }
       }
-      // 微細 1m 格線
       ctx.save();
       ctx.strokeStyle = g.theme === 'dungeon' ? 'rgba(255,255,255,0.04)' : 'rgba(54,38,22,0.065)';
       ctx.lineWidth = 1;
@@ -1714,12 +1145,10 @@
       }
       ctx.restore();
 
-      // Pass 2: 平鋪地上物（織毯、水窪、樓梯）
       for (var pi0 = 0; pi0 < g.props.length; pi0++) {
         if (!g.props[pi0].solid && g.props[pi0].kind !== 'bar_l') drawFloorProp(ctx, g.props[pi0], w2s, s, now);
       }
 
-      // Pass 3: 牆體與門窗
       for (var oy = 0; oy < g.h; oy++) {
         for (var ox = 0; ox < g.w; ox++) {
           var stv = g.getSt(ox, oy);
@@ -1730,28 +1159,20 @@
         }
       }
 
-      // Pass 4: 實體地上物件（2 格床、2 格櫃子／木箱、ㄇ型吧台、餐桌、壁爐、鍛爐、鐵砧、酒桶等）
       for (var pi1 = 0; pi1 < g.props.length; pi1++) {
         if (g.props[pi1].solid || g.props[pi1].kind === 'bar_l') drawFloorProp(ctx, g.props[pi1], w2s, s, now);
       }
 
-      // 步行路徑虛線
-      if (state.path.length > 0) {
+      if (state.serverGoal && state.serverMoving) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(181, 63, 36, 0.58)';
-        ctx.lineWidth = 2.2; ctx.setLineDash([4, 5]);
-        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(181, 63, 36, 0.55)';
+        ctx.lineWidth = 2.0; ctx.setLineDash([4, 5]);
         var p0 = w2s(state.x, state.y);
-        ctx.moveTo(p0[0], p0[1]);
-        for (var pi = 0; pi < state.path.length; pi++) {
-          var pp = w2s(state.path[pi][0], state.path[pi][1]);
-          ctx.lineTo(pp[0], pp[1]);
-        }
-        ctx.stroke();
+        var pg = w2s(state.serverGoal[0], state.serverGoal[1]);
+        ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(pg[0], pg[1]); ctx.stroke();
         ctx.restore();
       }
 
-      // 實體地上物件互動標籤（統一古羊皮紙風格）
       var isDarkLbl = (g.theme === 'dungeon' || isNight);
       state.drawnObjects = [];
       for (var bi = 0; bi < state.objects.length; bi++) {
@@ -1762,7 +1183,6 @@
         state.drawnObjects.push(oBox);
       }
 
-      // 門戶與樓梯標籤（統一古羊皮紙門牌風格；若底部 [E] 互動膠囊已接管此門則免重複疊字，且邊緣門牌不衝出外牆）
       state.drawnDoors = [];
       var roomL = w2s(0, 0)[0], roomR = w2s(g.w, 0)[0];
       for (var di = 0; di < g.doors.length; di++) {
@@ -1773,26 +1193,26 @@
         var estHalfW = Math.ceil(ctx.measureText(d.label).width + 18) * 0.5;
         ctx.restore();
         var drawX = Math.max(roomL + estHalfW + 4, Math.min(roomR - estHalfW - 4, dsp[0]));
-        var promptCovers = !!(state.activeDoor === d && doorPrompt && !doorPrompt.hidden);
-        var dBox;
-        if (promptCovers) {
-          dBox = { x0: drawX - estHalfW, y0: dsp[1] - 11, x1: drawX + estHalfW, y1: dsp[1] + 11 };
-        } else {
-          dBox = drawPill(ctx, drawX, dsp[1], d.label, true, isDarkLbl);
-        }
+        var isActive = !!(state.activeDoor && state.activeDoor.to === d.to && state.activeDoor.dir === d.dir);
+        var promptCovers = isActive && doorPrompt && !doorPrompt.hidden;
+        var dBox = promptCovers
+          ? { x0: drawX - estHalfW, y0: dsp[1] - 11, x1: drawX + estHalfW, y1: dsp[1] + 11 }
+          : drawPill(ctx, drawX, dsp[1], d.label, true, isDarkLbl);
         dBox.door = d;
         state.drawnDoors.push(dBox);
       }
 
-      // NPC 圓牌
       for (var ni = 0; ni < state.npcs.length; ni++) {
         var npc = state.npcs[ni];
+        if (npc.alpha <= 0.02) continue;
         var nsp = w2s(npc.x, npc.y);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, npc.alpha));
         drawHumanoidCircle(ctx, nsp[0], nsp[1], s, npc.glyph, false, now * 0.002 + ni);
         drawPill(ctx, nsp[0], nsp[1] + s * 0.44 + 10, npc.name, false, isDarkLbl);
+        ctx.restore();
       }
 
-      // 玩家 1m 圓牌
       var psp = w2s(state.x, state.y);
       drawHumanoidCircle(ctx, psp[0], psp[1], s, state.playerChar, true, state.walkPhase);
 
@@ -1813,66 +1233,71 @@
       lastT = now;
 
       if (!frozen && state.grid && viewW > 10 && viewH > 10) {
+        // 1. 純遙控器方向發送（零前端碰撞／尋路！）
         var kx = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
         var ky = (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0);
-        var moving = false;
-
         if (kx !== 0 || ky !== 0) {
-          state.path = []; state.pendingDoor = null; state.pendingTalkId = null; state.pendingObjectId = null;
+          state.pendingTalkId = null;
+          state.pendingObjectId = null;
           var kl = Math.hypot(kx, ky);
-          var spd = (keys.has('shift') ? RUN_SPEED_MPS : WALK_SPEED_MPS) / TILE_M;
-          var nx = state.x + (kx / kl) * spd * dt, ny = state.y + (ky / kl) * spd * dt;
-          if (canStandAt(state.grid, nx, state.y)) { state.x = nx; moving = true; }
-          if (canStandAt(state.grid, state.x, ny)) { state.y = ny; moving = true; }
-        } else if (state.path.length > 0) {
-          var wp = state.path[0];
-          var dx = wp[0] - state.x, dy = wp[1] - state.y;
-          var dist = Math.hypot(dx, dy);
-          var step = ((state.runFast ? RUN_SPEED_MPS : WALK_SPEED_MPS) / TILE_M) * dt;
-          if (dist <= step + 0.08) {
-            state.x = wp[0]; state.y = wp[1]; state.path.shift();
+          var ux = kx / kl, uy = ky / kl;
+          var runHeld = keys.has('shift');
+          var wasdFirst = !state.wasdActive;
+          var velKey = ux.toFixed(2) + ',' + uy.toFixed(2) + ',' + (runHeld ? '1' : '0');
+          var velChanged = velKey !== state.lastVelKey;
+          state.wasdActive = true;
+          if (sharedWsConnected) {
+            if (wasdFirst || velChanged || (now - state.serverLastReqTs >= 300)) {
+              state.lastVelKey = velKey;
+              sendIntentNow('vel_1m', ux, uy, runHeld, '', '');
+            }
+          } else if (wasdFirst || (!state.serverIntentInFlight && now - state.serverLastReqTs >= 95)) {
+            state.lastVelKey = velKey;
+            sendIntentNow('vel_1m', ux, uy, runHeld, '', '');
+          }
+        } else if (state.wasdActive) {
+          state.wasdActive = false;
+          state.lastVelKey = '';
+          sendIntentNow('stop_1m', null, null, false, '', '');
+        } else if (!sharedWsConnected && state.serverMoving && !state.serverIntentInFlight && now - state.serverLastReqTs >= 105) {
+          sendIntentNow('step_1m', null, null, state.runFast, '', '');
+        }
+
+        // 2. 電視機 60fps 純視覺插值（玩家 + 可見 NPC）
+        var ix = state.serverX - state.x, iy = state.serverY - state.y;
+        var idist = Math.hypot(ix, iy);
+        if (idist > 4.0) {
+          state.x = state.serverX; state.y = state.serverY;
+        } else if (idist > 0.005) {
+          var lerpA = 1 - Math.exp(-15 * dt);
+          state.x += ix * lerpA; state.y += iy * lerpA;
+          state.walkPhase += dt * ((state.runFast || keys.has('shift')) ? 13 : 8);
+        }
+
+        var deadIds = [];
+        state.npcMap.forEach(function (npc, pid) {
+          var ndx = npc.serverX - npc.x, ndy = npc.serverY - npc.y;
+          if (Math.hypot(ndx, ndy) > 4.0) {
+            npc.x = npc.serverX; npc.y = npc.serverY;
           } else {
-            state.x += (dx / dist) * step; state.y += (dy / dist) * step;
+            var nLerp = 1 - Math.exp(-12 * dt);
+            npc.x += ndx * nLerp; npc.y += ndy * nLerp;
           }
-          moving = true;
-
-          if (state.pendingTalkId) {
-            var tNpc = state.npcs.find(function (n) { return n.id === state.pendingTalkId; });
-            if (tNpc && Math.hypot(state.x - tNpc.x, state.y - tNpc.y) <= 1.8) {
-              var tid = state.pendingTalkId; state.pendingTalkId = null; state.path = [];
-              onTalkPerson(tid);
-            }
-          }
-          if (state.pendingObjectId) {
-            var tObj = state.objects.find(function (o) { return o.id === state.pendingObjectId; });
-            if (tObj && (Math.hypot(state.x - (tObj.standX || tObj.x), state.y - (tObj.standY || tObj.y)) <= 1.2 || Math.hypot(state.x - tObj.x, state.y - tObj.y) <= 1.9 || state.path.length === 0)) {
-              var oid = state.pendingObjectId; state.pendingObjectId = null; state.path = [];
-              onInspectObject(oid);
-            }
-          }
-          if (state.pendingDoor) {
-            var dcx = state.pendingDoor.x + (state.pendingDoor.w === 2 ? 1.0 : 0.5);
-            var dcy = state.pendingDoor.y + 0.5;
-            if (Math.hypot(state.x - dcx, state.y - dcy) <= 1.15 || state.path.length === 0) {
-              var goTo = state.pendingDoor.to;
-              window.__OI_LAST_EXIT_DIR = state.pendingDoor.dir || null;
-              state.pendingDoor = null; state.path = [];
-              onMoveNode(goTo);
-            }
-          }
+          var aStep = 1 - Math.exp(-9 * dt);
+          npc.alpha += (npc.targetAlpha - npc.alpha) * aStep;
+          if (npc.leaving && npc.alpha < 0.03) deadIds.push(pid);
+        });
+        if (deadIds.length > 0) {
+          for (var di2 = 0; di2 < deadIds.length; di2++) state.npcMap.delete(deadIds[di2]);
+          state.npcs = Array.from(state.npcMap.values());
         }
 
-        if (moving) state.walkPhase += dt * (state.runFast || keys.has('shift') ? 13 : 8);
-
-        var nearDoor = null, nearD = 1.45;
-        for (var di = 0; di < state.grid.doors.length; di++) {
-          var dd = state.grid.doors[di];
-          var ddist = Math.hypot(state.x - (dd.x + (dd.w === 2 ? 1.0 : 0.5)), state.y - (dd.y + 0.5));
-          if (ddist < nearD) { nearD = ddist; nearDoor = dd; }
+        if (state.activeDoor && state.activeDoor.label) {
+          doorText.textContent = state.activeDoor.label;
+          doorPrompt.hidden = false;
+        } else {
+          doorPrompt.hidden = true;
         }
-        state.activeDoor = nearDoor;
-        if (nearDoor) { doorText.textContent = nearDoor.label; doorPrompt.hidden = false; }
-        else { doorPrompt.hidden = true; }
 
         if (cam.follow) {
           var targetCamX = (state.grid.w * cam.tilePx < viewW - viewportInset.right - 20) ? state.grid.w * 0.5 : state.x;
@@ -1892,11 +1317,21 @@
 
     return {
       updateView: syncFromView,
+      applyWsIndoorDelta: function (frame) {
+        if (!frame || !frame.pos_1m) return;
+        applyServerPos1m({
+          ok: true,
+          pos_1m: frame.pos_1m,
+          active_door: frame.active_door,
+          actors: frame.actors
+        });
+      },
       setFrozen: function (on) {
         frozen = !!on;
         if (frozen) {
           keys.clear(); pointers.clear(); dragging = false;
-          state.path = []; state.pendingDoor = null; state.pendingTalkId = null; state.pendingObjectId = null;
+          state.wasdActive = false; state.lastVelKey = '';
+          state.pendingTalkId = null; state.pendingObjectId = null;
           if (doorPrompt) doorPrompt.hidden = true;
         } else {
           resize();
@@ -1910,7 +1345,7 @@
         if (!state.grid) return { ok: false };
         var found = state.grid.doors.find(function (d) { return d.to === nodeId; });
         if (!found) return { ok: false };
-        return walkToDoor(found, runFast);
+        return dockDoorNow(found, runFast);
       },
       _debugState: function () {
         return {
@@ -1918,6 +1353,8 @@
           gridW: state.grid ? state.grid.w : 0,
           gridH: state.grid ? state.grid.h : 0,
           x: state.x, y: state.y,
+          serverX: state.serverX, serverY: state.serverY,
+          activeDoor: state.activeDoor,
           tilePx: cam.tilePx,
           props: state.grid ? state.grid.props.length : 0,
           doors: state.grid ? state.grid.doors.length : 0,
@@ -1935,5 +1372,8 @@
     };
   }
 
-  window.IslandIndoorEngine = { mount: mount };
+  window.IslandIndoorEngine = {
+    mount: mount,
+    setWsConnected: function (ok) { sharedWsConnected = !!ok; }
+  };
 })();

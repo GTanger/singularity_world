@@ -29,6 +29,12 @@ pub fn build_view_json(
         .into_iter()
         .filter(|other| {
             super::town_5m_visibility::is_actor_visible_to_viewer_5m(world5m, doc, viewer, other)
+                && super::indoor_1m_runtime::is_actor_visible_to_viewer_1m(
+                    doc,
+                    delta,
+                    viewer,
+                    &other.actor_id,
+                )
         })
         .map(|other| {
             let known = viewer.is_acquainted_with(&other.actor_id)
@@ -551,6 +557,20 @@ pub fn build_view_json(
         None
     };
 
+    let indoor_1m_out = if node.indoor || node.dungeon {
+        let raw_objs: Vec<(String, String)> = scene_objects
+            .iter()
+            .filter_map(|o| {
+                let oid = o.get("object_id")?.as_str()?.to_string();
+                let oname = o.get("name").and_then(Value::as_str).unwrap_or("物件").to_string();
+                Some((oid, oname))
+            })
+            .collect();
+        super::indoor_1m_runtime::build_indoor_1m_view_payload(doc, delta, viewer, &raw_objs)
+    } else {
+        None
+    };
+
     json!({
         "ok": true,
         "setup_done": viewer.setup_done,
@@ -594,6 +614,7 @@ pub fn build_view_json(
             "town_doors": town_doors_out,
             "door_signals": door_signals_out,
             "active_door": active_door_out,
+            "indoor_1m": indoor_1m_out,
             "actions": scene_actions,
             "transit_signboards": super::transit_and_cargo::build_node_transit_signboards(doc, delta, &node.id),
             "town_lead": super::town_social_life::build_active_town_lead_json(doc, delta, node),

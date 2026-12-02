@@ -7,6 +7,7 @@ mod chronicle_api;
 mod eco;
 mod island_api;
 mod island_ws;
+mod island_ws_delta;
 mod player;
 mod rim_api;
 mod rim_auth;

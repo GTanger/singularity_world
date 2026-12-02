@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r98';
+  var VER = '20261202r99';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -4232,57 +4232,8 @@
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = keepPendingDoor;
 
-      // If exiting from any permanent shop or town house back to the street, place cleanly at its doorstep!
-      var wgh = shared.townBySlug.get('white_gull_harbor');
-      var exitedShop = prevId ? WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === prevId; }) : null;
-      var exitedRegionalDoor = null;
-      if (!exitedShop && prevId) {
-        var mPrev = /^oi:(gull_tail_port|west_strait_ferry|greypine_post|north_cape_beacon|burg_\d+):(.+)$/.exec(prevId);
-        if (mPrev) {
-          var ptObj = shared.townBySlug.get(mPrev[1]);
-          if (ptObj) {
-            var pbp = shared.townBlueprints.get(mPrev[1]);
-            if (pbp && pbp.shopDoorsByKey && pbp.shopDoorsByKey.has(mPrev[2])) {
-              exitedRegionalDoor = pbp.shopDoorsByKey.get(mPrev[2]);
-            }
-          }
-        }
-      }
-      if (!exitedShop && !exitedRegionalDoor && prevId && wasIndoorPrev) {
-        for (var edi = 0; edi < liveState.sceneDoors.length; edi++) {
-          if (liveState.sceneDoors[edi].nodeId === prevId) {
-            exitedRegionalDoor = liveState.sceneDoors[edi];
-            break;
-          }
-        }
-      }
-      if (!liveState.transit && wgh && exitedShop && !sc.indoor) {
-        var exitSide = exitedShop.door;
-        if (exitedShop.door2 && window.__OI_LAST_EXIT_DIR === 'E') exitSide = exitedShop.door2;
-        window.__OI_LAST_EXIT_DIR = null;
-        var dv = DOOR_VEC[exitSide];
-        var exitOff = exitedShop.door2 ? 0.85 : 0.72;
-        liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * exitOff;
-        liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * exitOff;
-        liveState.serverX = liveState.x;
-        liveState.serverY = liveState.y;
-        liveState.serverMoving = false;
-        liveState.targetX = null;
-        liveState.targetY = null;
-        liveState.walkPath = [];
-        liveState.clickRun = false;
-      } else if (!liveState.transit && exitedRegionalDoor && !sc.indoor) {
-        var dvR = DOOR_VEC[exitedRegionalDoor.side];
-        liveState.x = exitedRegionalDoor.tx + 0.5 + dvR[0] * 0.72;
-        liveState.y = exitedRegionalDoor.ty + 0.5 + dvR[1] * 0.72;
-        liveState.serverX = liveState.x;
-        liveState.serverY = liveState.y;
-        liveState.serverMoving = false;
-        liveState.targetX = null;
-        liveState.targetY = null;
-        liveState.walkPath = [];
-        liveState.clickRun = false;
-      } else if (!liveState.transit && !sc.indoor && !sc.dungeon && (!prevId || wasIndoorPrev) && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
+      // 出門落腳點（含雙門塔樓東西門與 711 戶民宅門口）已 100% 由 Rust 後端寫入 me.world_5m_xy，前端零猜測！
+      if (!liveState.transit && !sc.indoor && !sc.dungeon && (!prevId || wasIndoorPrev) && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
         // Restore persisted continuous 5m footsteps across page reloads OR exiting ANY indoor building (houses, shrines, dungeons)!
         var savedPos = [me.world_5m_xy[0], me.world_5m_xy[1]];
         if (!wasIndoorPrev || Math.hypot(savedPos[0] - anchor[0], savedPos[1] - anchor[1]) <= 36) {
@@ -4719,14 +4670,6 @@
     }
   }
 
-  function rememberEnterDoorSide(d) {
-    if (d && d.side2) {
-      window.__OI_LAST_ENTER_SIDE = (liveState.x > d.tx + 0.5) ? 'E' : 'W';
-    } else {
-      window.__OI_LAST_ENTER_SIDE = null;
-    }
-  }
-
   // 5m 碰撞裁決與 A* 尋路已全面收歸 Rust 伺服器權威（town_5m_collision.rs + town_5m_walk.rs）；
   // 前端僅作為顯示螢幕與遙控器，發送移動意圖並對伺服器回傳座標做 60fps 純視覺插值。
   function mount(container, opts) {
@@ -4898,7 +4841,6 @@
 
     function dockDoorSignalNow(door, run) {
       if (!door || !door.nodeId || liveState.transit || isAtlas) return;
-      rememberEnterDoorSide(door);
       liveState.clickRun = !!run;
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;

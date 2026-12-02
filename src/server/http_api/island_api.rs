@@ -37,6 +37,8 @@ pub struct IslandMoveBody {
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
+    pub door_dir: String,
+    #[serde(default)]
     pub steps: Option<u8>,
     #[serde(default)]
     pub run: bool,
@@ -220,6 +222,46 @@ pub async fn island_move_post(headers: HeaderMap, Json(body): Json<IslandMoveBod
     let payload = tokio::task::spawn_blocking(move || {
         let eng = global_island();
         let mode_trimmed = body.mode.trim();
+        if matches!(
+            mode_trimmed,
+            "intent_1m" | "step_1m" | "vel_1m" | "stop_1m" | "door_1m"
+        ) {
+            let (res, view_opt) = eng.move_player_1m_intent(
+                &pid,
+                crate::grid::outer_island::indoor_1m_runtime::Move1mIntentInput {
+                    mode: mode_trimmed,
+                    target_node: body.to.trim(),
+                    door_dir: body.door_dir.trim(),
+                    gx: body.gx,
+                    gy: body.gy,
+                    run: body.run,
+                    now_ms: ms,
+                },
+            );
+            return match res {
+                Ok(pos_state) => {
+                    let msg = pos_state.msg.clone();
+                    if let Some(view) = view_opt {
+                        json!({
+                            "ok": true,
+                            "msg": msg,
+                            "pos_1m": pos_state,
+                            "view": view,
+                        })
+                    } else {
+                        json!({
+                            "ok": true,
+                            "msg": msg,
+                            "pos_1m": pos_state,
+                        })
+                    }
+                }
+                Err(err) => json!({
+                    "ok": false,
+                    "msg": err,
+                }),
+            };
+        }
         if matches!(
             mode_trimmed,
             "intent_5m" | "step_5m" | "vel_5m" | "stop_5m" | "door_dock"

@@ -33,6 +33,11 @@ pub mod gazetteer_wars;
 pub mod harbor_history;
 pub mod harbor_lineage;
 pub mod household_economy;
+mod indoor_1m_archetypes;
+pub mod indoor_1m_layout;
+pub mod indoor_1m_runtime;
+#[cfg(test)]
+mod indoor_1m_tests;
 pub mod island_substrate;
 pub mod island_substrate_pack;
 pub mod island_substrate_paths;

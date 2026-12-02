@@ -300,6 +300,7 @@ pub fn build_live_scene_happenings(
                 && a.controller_id.is_none()
                 && a.node_id == node.id
                 && super::town_5m_visibility::is_actor_visible_to_viewer_5m(world5m, doc, viewer, a)
+                && super::indoor_1m_runtime::is_actor_visible_to_viewer_1m(doc, delta, viewer, &a.actor_id)
         })
         .collect();
     if present.is_empty() {

@@ -375,6 +375,19 @@ impl<'de> serde::Deserialize<'de> for CowMind {
     }
 }
 
+/// 1m×1m 室內空間之執行期連續步履、待對接門戶與進門方位狀態（由 Rust 權威維護，不寫死於前端全域變數）。
+#[derive(Debug, Clone, Default)]
+pub struct Indoor1mTransientState {
+    pub node_id: Option<String>,
+    pub xy: Option<[f32; 2]>,
+    pub path: VecDeque<[f32; 2]>,
+    pub run: bool,
+    pub angle: f32,
+    pub last_tick_ms: u64,
+    pub pending_door: Option<(String, Option<String>)>,
+    pub enter_side: Option<String>,
+}
+
 /// 全世界唯一人物身心與記憶實體（`玩家 ≡ NPC` 100% 同構，僅以 `controller_id` 區分控制插頭！）
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -461,6 +474,8 @@ pub struct UnifiedMindBody {
     pub walk_5m_pause_until_ms: u64,
     #[serde(skip)]
     pub walk_5m_pending_door: Option<String>,
+    #[serde(skip)]
+    pub indoor_1m: Indoor1mTransientState,
     #[serde(default)]
     pub walk_waypoints: VecDeque<[u16; 2]>,
     #[serde(default)]
@@ -556,6 +571,7 @@ impl Default for UnifiedMindBody {
             walk_5m_last_tick_ms: 0,
             walk_5m_pause_until_ms: 0,
             walk_5m_pending_door: None,
+            indoor_1m: Indoor1mTransientState::default(),
             walk_waypoints: VecDeque::new(),
             walk_goal_enter_node: None,
             last_step_unix_ms: 0,

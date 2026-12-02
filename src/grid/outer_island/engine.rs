@@ -105,6 +105,7 @@ fn preserve_transient_leases(live: &IslandWorldDelta, working: &mut IslandWorldD
                     wa.walk_5m_last_tick_ms = live_a.walk_5m_last_tick_ms;
                     wa.walk_5m_pause_until_ms = live_a.walk_5m_pause_until_ms;
                     wa.walk_5m_pending_door = live_a.walk_5m_pending_door.clone();
+                    wa.indoor_1m = live_a.indoor_1m.clone();
                     wa.waiting_transit = live_a.waiting_transit.clone();
                 } else if live_a.walk_5m_last_tick_ms > wa.walk_5m_last_tick_ms
                     && live_a.node_id == wa.node_id
@@ -237,7 +238,7 @@ impl IslandEngine {
     }
 
     /// 嚴格 `Commit-Before-Publish`：先在離鎖工作副本完成狀態推演與 PostgreSQL `COMMIT`（含 `fsync` 與 `rows_affected` 全中驗證），成功後方原子置換記憶體狀態！
-    fn mutate_commit_before_publish<T, F>(&self, mutator: F) -> Result<T, String>
+    pub(super) fn mutate_commit_before_publish<T, F>(&self, mutator: F) -> Result<T, String>
     where
         F: FnOnce(&WorldStaticDoc, &mut IslandWorldDelta) -> Result<T, String>,
     {

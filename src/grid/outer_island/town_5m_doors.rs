@@ -381,7 +381,7 @@ fn build_door_registry(world: &CompiledTown5mWorld, doc: &WorldStaticDoc) -> Tow
     Town5mDoorRegistry { by_node, by_town }
 }
 
-/// 統一門戶對接完成器（玩家與 NPC 共用同一進門核心：驗證門鎖與規則後切入室內節點並清空戶外步履）。
+/// 統一門戶對接完成器（玩家與 NPC 共用同一進門核心：驗證門鎖與規則後切入室內節點、紀錄進門方位並清空戶外步履）。
 pub fn complete_actor_door_entry(
     doc: &WorldStaticDoc,
     delta: &mut IslandWorldDelta,
@@ -389,6 +389,20 @@ pub fn complete_actor_door_entry(
     aid: &str,
     target_door_node: &str,
 ) -> Result<String, String> {
+    let enter_side_hint: Option<String> = compiled_door_registry(doc)
+        .door_for_node(target_door_node)
+        .and_then(|door| {
+            let cur = delta.actors.get(aid)?.world_5m_xy?;
+            let (_, side_code) = door_approach_xy(door, f64::from(cur[0]), f64::from(cur[1]));
+            let ch = match side_code {
+                DOOR_N => "N",
+                DOOR_E => "E",
+                DOOR_S => "S",
+                DOOR_W => "W",
+                _ => return None,
+            };
+            Some(ch.to_string())
+        });
     let msg = apply_move_step(doc, delta, clock, aid, target_door_node, 0)?;
     if let Some(a) = delta.actors.get_mut(aid) {
         a.walk_5m_path.clear();
@@ -396,6 +410,11 @@ pub fn complete_actor_door_entry(
         a.walk_5m_run = false;
         a.walk_waypoints.clear();
         a.walk_goal_enter_node = None;
+        a.indoor_1m.node_id = None;
+        a.indoor_1m.xy = None;
+        a.indoor_1m.path.clear();
+        a.indoor_1m.pending_door = None;
+        a.indoor_1m.enter_side = enter_side_hint;
         if a.route_plan.front().map(String::as_str) == Some(target_door_node) {
             a.route_plan.pop_front();
         }
