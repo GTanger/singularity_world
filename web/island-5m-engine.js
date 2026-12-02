@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r91';
+  var VER = '20261202r92';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -6650,6 +6650,8 @@
     // even if a host page omits or caches an older stylesheet lacking `.m5-webgl-canvas`.
     if (root) {
       root.style.position = 'relative';
+      root.style.width = '100%';
+      root.style.height = '100%';
       root.style.overflow = 'hidden';
     }
     if (glCanvas) {
@@ -7499,8 +7501,24 @@
           gl.addLightTint(0x5470a4, 0.14, viewW, viewH);
         }
 
-        // Flush entire WebGL2 GPU stage in one batch pass!
-        gl.endFrame();
+        // Flush entire WebGL2 GPU stage in one batch pass (guarded against transient GPU/driver failures)!
+        try {
+          gl.endFrame();
+          glRenderErrCount = 0;
+        } catch (glErr) {
+          glRenderErrCount++;
+          if (window.console && console.error) {
+            console.error('[Island5mEngine] WebGL2 endFrame error (attempt ' + glRenderErrCount + '):', glErr);
+          }
+          try { gl.invalidateChunks(); } catch (_) {}
+          if (glRenderErrCount >= 3) {
+            try { gl.destroy(); } catch (_) {}
+            if (shared.activeWebGL === gl) shared.activeWebGL = null;
+            gl = null;
+            if (glCanvas) glCanvas.style.display = 'none';
+          }
+          return;
+        }
 
         // === TOP TRANSPARENT 2D OVERLAY: ONLY crisp parchment nameplates, NPCs/Player, vehicles, signposts & HUD ===
         resolveNameplateCollisions(ctx, pendingNameplates);
@@ -9056,6 +9074,8 @@
     }
 
     var lastT = performance.now();
+    var glRenderErrCount = 0;
+    var lastLoopErrAt = 0;
     function maybeSyncPos5m(now, force) {
       if (!onSyncPos5m || liveState.transit || isAtlas) return;
       var movedSinceSync = (liveState.lastSyncedX === null || liveState.lastSyncedY === null)
@@ -9074,10 +9094,11 @@
       var dt = Math.min(0.05, (now - lastT) / 1000);
       lastT = now;
 
-      if (shared.ready && !frozen && viewW > 10 && viewH > 10) {
-        if (isInputOwner()) {
-          stepScenePeople(dt, now);
-        }
+      try {
+        if (shared.ready && !frozen && viewW > 10 && viewH > 10) {
+          if (isInputOwner()) {
+            stepScenePeople(dt, now);
+          }
         if (isInputOwner()) {
           if (liveState.transit) {
             if (!wasRidingCam) {
@@ -9253,13 +9274,22 @@
           doorPrompt.hidden = true;
         }
 
-        if (cam.follow) {
-          cam.x += (liveState.x - cam.x) * Math.min(1, dt * 10);
-          cam.y += (liveState.y - cam.y) * Math.min(1, dt * 10);
+          if (cam.follow) {
+            cam.x += (liveState.x - cam.x) * Math.min(1, dt * 10);
+            cam.y += (liveState.y - cam.y) * Math.min(1, dt * 10);
+          }
+          renderFrame();
         }
-        renderFrame();
+      } catch (loopErr) {
+        if (now - lastLoopErrAt > 2000 && window.console && console.error) {
+          lastLoopErrAt = now;
+          console.error('[Island5mEngine] Frame loop error:', loopErr);
+        }
+      } finally {
+        if (!destroyed) {
+          rafId = requestAnimationFrame(loop);
+        }
       }
-      rafId = requestAnimationFrame(loop);
     }
 
     ensureLoaded().then(function () {

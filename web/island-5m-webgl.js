@@ -4,8 +4,9 @@
 
   var CHUNK_TILES = 16;
   var CHUNK_TILE_PX = 64; // 16 × 64 = 1024×1024 px per GPU terrain chunk (sharp up to 160px/tile, compact VRAM)
-  var MAX_GPU_CHUNKS = 44;
-  var MAX_BAKES_PER_FRAME = 2;
+  var MAX_GPU_CHUNKS = 128; // Holds full 1920×1080 & 2560×1440 50m viewports without thrashing
+  var MAX_BASEMAP_FRAMES = 512;
+  var MAX_BAKES_PER_FRAME = 3;
 
   function createSpritePool(container) {
     var items = [];
@@ -34,9 +35,18 @@
         used++;
         return sp;
       },
-      end: function () {
+      end: function (fallbackTex) {
         for (var i = used; i < items.length; i++) {
           if (items[i].visible) items[i].visible = false;
+          // Detach any cached texture from idle sprites so post-render LRU eviction can NEVER leave a dangling destroyed texture!
+          if (fallbackTex && items[i].texture !== fallbackTex) items[i].texture = fallbackTex;
+        }
+      },
+      reset: function (fallbackTex) {
+        used = 0;
+        for (var i = 0; i < items.length; i++) {
+          items[i].visible = false;
+          if (fallbackTex && items[i].texture !== fallbackTex) items[i].texture = fallbackTex;
         }
       },
       count: function () {
@@ -153,9 +163,10 @@
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       imgTexCache: new WeakMap(),
       atlasFrameCache: new Map(),
-      basemapFrameCache: new Map(),
-      chunkCache: new Map(), // "cx,cy" -> { key, tex, canvas }
+      basemapFrameCache: new Map(), // key -> { tex, lastFrame }
+      chunkCache: new Map(), // "cx,cy" -> { key, tex, canvas, lastFrame }
       chunkVersion: 0,
+      frameId: 0,
       pools: null,
       textures: null,
       stats: {
@@ -173,8 +184,10 @@
     }, false);
     glCanvas.addEventListener('webglcontextrestored', function () {
       state.contextLost = false;
+      var whiteTex = state.textures && state.textures.white;
+      if (state.pools && state.pools.chunk) state.pools.chunk.reset(whiteTex);
       state.chunkCache.forEach(function (ent) {
-        try { ent.tex.destroy(true); } catch (_) {}
+        try { if (ent && ent.tex) ent.tex.destroy(true); } catch (_) {}
       });
       state.chunkCache.clear();
     }, false);
@@ -182,7 +195,7 @@
     function getImgTexture(img) {
       if (!img) return null;
       var cached = state.imgTexCache.get(img);
-      if (cached) return cached;
+      if (cached && !cached.destroyed && cached.source) return cached;
       var tex = window.PIXI.Texture.from(img);
       state.imgTexCache.set(img, tex);
       return tex;
@@ -190,7 +203,7 @@
 
     function getAtlasFrameTexture(cacheKey, sheetImg, rx, ry, rw, rh) {
       var cached = state.atlasFrameCache.get(cacheKey);
-      if (cached) return cached;
+      if (cached && !cached.destroyed && cached.source) return cached;
       var baseTex = getImgTexture(sheetImg);
       if (!baseTex || !baseTex.source) return null;
       var maxW = sheetImg.naturalWidth || sheetImg.width || baseTex.width || 1024;
@@ -210,7 +223,14 @@
     function getBasemapSubTexture(drawImg, imgKey, srcX, srcY, srcSize) {
       var k = imgKey + ':' + Math.round(srcX) + ',' + Math.round(srcY) + ',' + Math.round(srcSize);
       var cached = state.basemapFrameCache.get(k);
-      if (cached) return cached;
+      if (cached && cached.tex && !cached.tex.destroyed && cached.tex.source) {
+        cached.lastFrame = state.frameId;
+        // LRU touch
+        state.basemapFrameCache.delete(k);
+        state.basemapFrameCache.set(k, cached);
+        return cached.tex;
+      }
+      if (cached) state.basemapFrameCache.delete(k);
       var baseTex = getImgTexture(drawImg);
       if (!baseTex || !baseTex.source) return null;
       var natW = drawImg.naturalWidth || drawImg.width || 512;
@@ -223,27 +243,26 @@
         source: baseTex.source,
         frame: new window.PIXI.Rectangle(fx, fy, fw, fh),
       });
-      if (state.basemapFrameCache.size > 320) {
-        var firstKey = state.basemapFrameCache.keys().next().value;
-        var old = state.basemapFrameCache.get(firstKey);
-        state.basemapFrameCache.delete(firstKey);
-        if (old) { try { old.destroy(false); } catch (_) {} }
-      }
-      state.basemapFrameCache.set(k, sub);
+      // NEVER destroy old sub-textures mid-frame; defer pruning to endFrame() strictly AFTER renderer.render()!
+      state.basemapFrameCache.set(k, { tex: sub, lastFrame: state.frameId });
       return sub;
     }
 
-    function getOrBakeTerrainChunk(cx, cy, bakeFn, budgetState) {
+    function getCachedTerrainChunk(cx, cy) {
       var key = cx + ',' + cy;
       var hit = state.chunkCache.get(key);
-      if (hit) {
-        // LRU touch
+      if (hit && hit.tex && !hit.tex.destroyed && hit.tex.source) {
+        hit.lastFrame = state.frameId;
         state.chunkCache.delete(key);
         state.chunkCache.set(key, hit);
         return hit.tex;
       }
-      if (budgetState.baked >= MAX_BAKES_PER_FRAME) return null;
-      budgetState.baked++;
+      if (hit) state.chunkCache.delete(key);
+      return null;
+    }
+
+    function bakeTerrainChunkNow(cx, cy, bakeFn) {
+      var key = cx + ',' + cy;
       var sz = CHUNK_TILES * CHUNK_TILE_PX;
       var c = document.createElement('canvas');
       c.width = sz;
@@ -251,16 +270,48 @@
       var g = c.getContext('2d');
       bakeFn(g, cx * CHUNK_TILES, cy * CHUNK_TILES, CHUNK_TILES, CHUNK_TILE_PX);
       var tex = window.PIXI.Texture.from(c);
-      state.chunkCache.set(key, { key: key, tex: tex, canvas: c });
+      // NEVER evict/destroy mid-frame! Deferred pruning runs in endFrame() strictly AFTER render().
+      state.chunkCache.set(key, { key: key, tex: tex, canvas: c, lastFrame: state.frameId });
+      return tex;
+    }
+
+    function pruneCachesAfterRender() {
+      var curFrame = state.frameId;
       if (state.chunkCache.size > MAX_GPU_CHUNKS) {
-        var oldestKey = state.chunkCache.keys().next().value;
-        var oldest = state.chunkCache.get(oldestKey);
-        state.chunkCache.delete(oldestKey);
-        if (oldest && oldest.tex) {
-          try { oldest.tex.destroy(true); } catch (_) {}
+        var toEvict = [];
+        var need = state.chunkCache.size - MAX_GPU_CHUNKS;
+        state.chunkCache.forEach(function (ent, k) {
+          if (toEvict.length < need && ent.lastFrame < curFrame) {
+            toEvict.push(k);
+          }
+        });
+        for (var i = 0; i < toEvict.length; i++) {
+          var ek = toEvict[i];
+          var oldEnt = state.chunkCache.get(ek);
+          state.chunkCache.delete(ek);
+          if (oldEnt && oldEnt.tex) {
+            try { oldEnt.tex.destroy(true); } catch (_) {}
+          }
         }
       }
-      return tex;
+      if (state.basemapFrameCache.size > MAX_BASEMAP_FRAMES) {
+        var bmEvict = [];
+        var bmNeed = state.basemapFrameCache.size - MAX_BASEMAP_FRAMES;
+        state.basemapFrameCache.forEach(function (ent, k) {
+          if (bmEvict.length < bmNeed && ent.lastFrame < curFrame) {
+            bmEvict.push(k);
+          }
+        });
+        for (var bi = 0; bi < bmEvict.length; bi++) {
+          var bk = bmEvict[bi];
+          var oldBm = state.basemapFrameCache.get(bk);
+          state.basemapFrameCache.delete(bk);
+          if (oldBm && oldBm.tex) {
+            try { oldBm.tex.destroy(false); } catch (_) {}
+          }
+        }
+      }
+      state.stats.chunksCached = state.chunkCache.size;
     }
 
     var app = new window.PIXI.Application();
@@ -399,14 +450,17 @@
         }
       },
       invalidateChunks: function () {
+        var whiteTex = state.textures && state.textures.white;
+        if (state.pools && state.pools.chunk) state.pools.chunk.reset(whiteTex);
         state.chunkCache.forEach(function (ent) {
-          try { ent.tex.destroy(true); } catch (_) {}
+          try { if (ent && ent.tex) ent.tex.destroy(true); } catch (_) {}
         });
         state.chunkCache.clear();
       },
       getStats: function () { return state.stats; },
       beginFrame: function () {
         if (!state.pools) return;
+        state.frameId++;
         if (state.app && state.app.renderer && (state.app.renderer.screen.width !== state.width || state.app.renderer.screen.height !== state.height || state.app.renderer.resolution !== state.resolution)) {
           state.app.renderer.resolution = state.resolution;
           state.app.renderer.resize(state.width, state.height);
@@ -442,26 +496,51 @@
         var s = cam.tilePx;
         var cx0 = Math.floor(tx0 / CHUNK_TILES), cy0 = Math.floor(ty0 / CHUNK_TILES);
         var cx1 = Math.floor(tx1 / CHUNK_TILES), cy1 = Math.floor(ty1 / CHUNK_TILES);
-        var budget = { baked: 0 };
         var drawn = 0;
+        var missing = [];
+        var camCx = cam.x / CHUNK_TILES;
+        var camCy = cam.y / CHUNK_TILES;
+        var pushChunkSprite = function (cx, cy, tex) {
+          var sp = state.pools.chunk.next(tex);
+          var sx = (cx * CHUNK_TILES - cam.x) * s + viewW * 0.5;
+          var sy = (cy * CHUNK_TILES - cam.y) * s + viewH * 0.5;
+          var sz = CHUNK_TILES * s;
+          sp.position.set(sx - 0.3, sy - 0.3);
+          sp.width = sz + 0.6;
+          sp.height = sz + 0.6;
+          sp.alpha = alpha;
+          drawn++;
+        };
         for (var cy = cy0; cy <= cy1; cy++) {
           for (var cx = cx0; cx <= cx1; cx++) {
-            var tex = getOrBakeTerrainChunk(cx, cy, bakeFn, budget);
-            if (!tex) continue;
-            var sp = state.pools.chunk.next(tex);
-            var sx = (cx * CHUNK_TILES - cam.x) * s + viewW * 0.5;
-            var sy = (cy * CHUNK_TILES - cam.y) * s + viewH * 0.5;
-            var sz = CHUNK_TILES * s;
-            sp.position.set(sx - 0.3, sy - 0.3);
-            sp.width = sz + 0.6;
-            sp.height = sz + 0.6;
-            sp.alpha = alpha;
-            drawn++;
+            var tex = getCachedTerrainChunk(cx, cy);
+            if (tex) {
+              pushChunkSprite(cx, cy, tex);
+            } else {
+              var ddx = (cx + 0.5) - camCx;
+              var ddy = (cy + 0.5) - camCy;
+              missing.push({ cx: cx, cy: cy, d2: ddx * ddx + ddy * ddy });
+            }
+          }
+        }
+        var baked = 0;
+        if (missing.length > 0) {
+          if (missing.length > MAX_BAKES_PER_FRAME) {
+            missing.sort(function (a, b) { return a.d2 - b.d2; });
+          }
+          var lim = Math.min(missing.length, MAX_BAKES_PER_FRAME);
+          for (var mi = 0; mi < lim; mi++) {
+            var mc = missing[mi];
+            var newTex = bakeTerrainChunkNow(mc.cx, mc.cy, bakeFn);
+            if (newTex) {
+              pushChunkSprite(mc.cx, mc.cy, newTex);
+              baked++;
+            }
           }
         }
         state.stats.chunksDrawn = drawn;
         state.stats.chunksCached = state.chunkCache.size;
-        state.stats.bakesThisFrame = budget.baked;
+        state.stats.bakesThisFrame = baked;
       },
       addShadow: function (kind, cx, cy, w, h, rot, alpha) {
         var tex = kind === 'moss' ? state.textures.mossBed : (kind === 'green' ? state.textures.shadowGreen : state.textures.shadowDark);
@@ -554,13 +633,14 @@
       },
       endFrame: function () {
         if (!state.pools || !state.app || !state.app.renderer) return;
-        state.pools.basemap.end();
-        state.pools.inset.end();
-        state.pools.chunk.end();
-        state.pools.shadow.end();
-        state.pools.world.end();
-        state.pools.canopy.end();
-        state.pools.light.end();
+        var whiteTex = state.textures && state.textures.white;
+        state.pools.basemap.end(whiteTex);
+        state.pools.inset.end(whiteTex);
+        state.pools.chunk.end(whiteTex);
+        state.pools.shadow.end(whiteTex);
+        state.pools.world.end(whiteTex);
+        state.pools.canopy.end(whiteTex);
+        state.pools.light.end(whiteTex);
         state.stats.spritesDrawn =
           state.pools.basemap.count() +
           state.pools.inset.count() +
@@ -570,20 +650,31 @@
           state.pools.canopy.count() +
           state.pools.light.count();
         state.app.renderer.render(state.app.stage);
+        pruneCachesAfterRender();
       },
       destroy: function () {
         state.destroyed = true;
         state.ready = false;
+        var whiteTex = state.textures && state.textures.white;
+        if (state.pools) {
+          state.pools.basemap.reset(whiteTex);
+          state.pools.inset.reset(whiteTex);
+          state.pools.chunk.reset(whiteTex);
+          state.pools.shadow.reset(whiteTex);
+          state.pools.world.reset(whiteTex);
+          state.pools.canopy.reset(whiteTex);
+          state.pools.light.reset(whiteTex);
+        }
         state.chunkCache.forEach(function (ent) {
-          try { ent.tex.destroy(true); } catch (_) {}
+          try { if (ent && ent.tex) ent.tex.destroy(true); } catch (_) {}
         });
         state.chunkCache.clear();
         state.atlasFrameCache.forEach(function (t) {
-          try { t.destroy(false); } catch (_) {}
+          try { if (t) t.destroy(false); } catch (_) {}
         });
         state.atlasFrameCache.clear();
-        state.basemapFrameCache.forEach(function (t) {
-          try { t.destroy(false); } catch (_) {}
+        state.basemapFrameCache.forEach(function (ent) {
+          try { if (ent && ent.tex) ent.tex.destroy(false); } catch (_) {}
         });
         state.basemapFrameCache.clear();
         if (state.app) {
