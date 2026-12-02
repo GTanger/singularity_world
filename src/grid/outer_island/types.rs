@@ -449,6 +449,14 @@ pub struct UnifiedMindBody {
     pub map_gy: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_5m_xy: Option<[f32; 2]>,
+    #[serde(skip)]
+    pub walk_5m_path: VecDeque<[f32; 2]>,
+    #[serde(skip)]
+    pub walk_5m_run: bool,
+    #[serde(skip)]
+    pub walk_5m_angle: f32,
+    #[serde(skip)]
+    pub walk_5m_last_tick_ms: u64,
     #[serde(default)]
     pub walk_waypoints: VecDeque<[u16; 2]>,
     #[serde(default)]
@@ -538,6 +546,10 @@ impl Default for UnifiedMindBody {
             map_gx: 0.0,
             map_gy: 0.0,
             world_5m_xy: None,
+            walk_5m_path: VecDeque::new(),
+            walk_5m_run: false,
+            walk_5m_angle: 0.0,
+            walk_5m_last_tick_ms: 0,
             walk_waypoints: VecDeque::new(),
             walk_goal_enter_node: None,
             last_step_unix_ms: 0,

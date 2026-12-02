@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r95';
+  var VER = '20261202r96';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -133,6 +133,14 @@
     nodeShortName: '',
     x: 28558.5,
     y: 18199.5,
+    serverX: 28558.5,
+    serverY: 18199.5,
+    serverAngle: 0,
+    serverMoving: false,
+    serverIntentInFlight: false,
+    serverLastReqTs: 0,
+    serverPendingIntent: null,
+    wasdActive: false,
     angle: 0,
     targetX: null,
     targetY: null,
@@ -4252,6 +4260,9 @@
         var exitOff = exitedShop.door2 ? 0.85 : 0.72;
         liveState.x = wgh.tile[0] + exitedShop.dx + 0.5 + dv[0] * exitOff;
         liveState.y = wgh.tile[1] + exitedShop.dy + 0.5 + dv[1] * exitOff;
+        liveState.serverX = liveState.x;
+        liveState.serverY = liveState.y;
+        liveState.serverMoving = false;
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.walkPath = [];
@@ -4260,16 +4271,22 @@
         var dvR = DOOR_VEC[exitedRegionalDoor.side];
         liveState.x = exitedRegionalDoor.tx + 0.5 + dvR[0] * 0.72;
         liveState.y = exitedRegionalDoor.ty + 0.5 + dvR[1] * 0.72;
+        liveState.serverX = liveState.x;
+        liveState.serverY = liveState.y;
+        liveState.serverMoving = false;
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.walkPath = [];
         liveState.clickRun = false;
       } else if (!liveState.transit && !sc.indoor && !sc.dungeon && (!prevId || wasIndoorPrev) && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
         // Restore persisted continuous 5m footsteps across page reloads OR exiting ANY indoor building (houses, shrines, dungeons)!
-        var savedPos = findNearestWalkable(me.world_5m_xy[0], me.world_5m_xy[1]);
+        var savedPos = [me.world_5m_xy[0], me.world_5m_xy[1]];
         if (!wasIndoorPrev || Math.hypot(savedPos[0] - anchor[0], savedPos[1] - anchor[1]) <= 36) {
           liveState.x = savedPos[0];
           liveState.y = savedPos[1];
+          liveState.serverX = savedPos[0];
+          liveState.serverY = savedPos[1];
+          liveState.serverMoving = false;
           liveState.lastSyncedX = savedPos[0];
           liveState.lastSyncedY = savedPos[1];
           liveState.targetX = null;
@@ -4279,6 +4296,9 @@
         } else {
           liveState.x = anchor[0];
           liveState.y = anchor[1];
+          liveState.serverX = anchor[0];
+          liveState.serverY = anchor[1];
+          liveState.serverMoving = false;
           liveState.targetX = null;
           liveState.targetY = null;
           liveState.walkPath = [];
@@ -4290,6 +4310,9 @@
         if (!prevId || prevTransit || distToNew > 20.0) {
           liveState.x = anchor[0];
           liveState.y = anchor[1];
+          liveState.serverX = anchor[0];
+          liveState.serverY = anchor[1];
+          liveState.serverMoving = false;
           liveState.targetX = null;
           liveState.targetY = null;
           liveState.walkPath = [];
@@ -4298,17 +4321,26 @@
       }
       liveState.autoMoveCooldownUntil = performance.now() + 900;
     } else if (prevTransit && !liveState.transit) {
-      // Just alighted from carriage/barge at current node -> step safely onto nearby walkable ground!
-      var alightPos = findNearestWalkable(liveState.x, liveState.y);
+      // Just alighted from carriage/barge at current node -> accept server coordinate or anchor!
+      var alightPos = (Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2)
+        ? [me.world_5m_xy[0], me.world_5m_xy[1]]
+        : anchor;
       if (Math.hypot(alightPos[0] - anchor[0], alightPos[1] - anchor[1]) > 40) {
         alightPos = anchor;
       }
       liveState.x = alightPos[0];
       liveState.y = alightPos[1];
+      liveState.serverX = alightPos[0];
+      liveState.serverY = alightPos[1];
+      liveState.serverMoving = false;
       liveState.targetX = null;
       liveState.targetY = null;
       liveState.walkPath = [];
       liveState.clickRun = false;
+    } else if (!liveState.transit && !sc.indoor && !sc.dungeon && !liveState.serverMoving && !liveState.wasdActive && !liveState.serverIntentInFlight && Array.isArray(me.world_5m_xy) && me.world_5m_xy.length >= 2) {
+      // Reconcile idle display anchor strictly to Rust server authority!
+      liveState.serverX = me.world_5m_xy[0];
+      liveState.serverY = me.world_5m_xy[1];
     }
 
     var exits = Array.isArray(sc.exits) ? sc.exits : [];
@@ -5259,121 +5291,8 @@
     return best;
   }
 
-  // Lightweight bounded 5m tile A* so clicking any visible house/street around corners walks cleanly along roads without getting stuck on walls!
-  function planLocalWalkPath(fromX, fromY, toX, toY) {
-    var totalDist = Math.hypot(toX - fromX, toY - fromY);
-    if (totalDist <= 1.25) return [[toX, toY]];
-    // Fast clear-line check first (zero detour when straight line is open!)
-    var raySteps = Math.max(2, Math.ceil(totalDist / 0.32));
-    var rayClear = true;
-    for (var rs = 1; rs < raySteps; rs++) {
-      var t = rs / raySteps;
-      if (!canStandAt(fromX + (toX - fromX) * t, fromY + (toY - fromY) * t)) {
-        rayClear = false;
-        break;
-      }
-    }
-    if (rayClear) return [[toX, toY]];
-    if (totalDist > 42) return [[toX, toY]];
-
-    var sx = Math.floor(fromX), sy = Math.floor(fromY);
-    var gx = Math.floor(toX), gy = Math.floor(toY);
-    if (!canStandAt(gx + 0.5, gy + 0.5)) {
-      var nearGoal = findNearestWalkable(toX, toY);
-      gx = Math.floor(nearGoal[0]);
-      gy = Math.floor(nearGoal[1]);
-    }
-    if (sx === gx && sy === gy) return [[toX, toY]];
-
-    var minX = Math.min(sx, gx) - 10, maxX = Math.max(sx, gx) + 10;
-    var minY = Math.min(sy, gy) - 10, maxY = Math.max(sy, gy) + 10;
-    var spanX = maxX - minX + 1;
-    var spanY = maxY - minY + 1;
-    var totalCells = spanX * spanY;
-    var gScore = new Float32Array(totalCells);
-    gScore.fill(1e9);
-    var parentIdx = new Int32Array(totalCells);
-    parentIdx.fill(-1);
-    var closed = new Uint8Array(totalCells);
-    var walkCache = new Int8Array(totalCells); // 0 unknown, 1 walk, -1 blocked
-
-    function cellWalkable(cx, cy) {
-      if (cx < minX || cx > maxX || cy < minY || cy > maxY) return false;
-      var ci = (cy - minY) * spanX + (cx - minX);
-      var wv = walkCache[ci];
-      if (wv === 0) {
-        wv = canStandAt(cx + 0.5, cy + 0.5) ? 1 : -1;
-        walkCache[ci] = wv;
-      }
-      return wv === 1;
-    }
-
-    var startIdx = (sy - minY) * spanX + (sx - minX);
-    var goalIdx = (gy - minY) * spanX + (gx - minX);
-    gScore[startIdx] = 0;
-    var open = [{ idx: startIdx, x: sx, y: sy, f: Math.hypot(gx - sx, gy - sy) }];
-    var dirs = [
-      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
-      [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414],
-    ];
-    var expanded = 0;
-    var found = false;
-    while (open.length > 0 && expanded < 1400) {
-      var bestO = 0;
-      for (var oi = 1; oi < open.length; oi++) {
-        if (open[oi].f < open[bestO].f) bestO = oi;
-      }
-      var cur = open[bestO];
-      open[bestO] = open[open.length - 1];
-      open.pop();
-      if (closed[cur.idx]) continue;
-      closed[cur.idx] = 1;
-      expanded++;
-      if (cur.idx === goalIdx) { found = true; break; }
-      var curG = gScore[cur.idx];
-      for (var di = 0; di < dirs.length; di++) {
-        var dx = dirs[di][0], dy = dirs[di][1], cost = dirs[di][2];
-        var nx = cur.x + dx, ny = cur.y + dy;
-        if (!cellWalkable(nx, ny)) continue;
-        if (dx !== 0 && dy !== 0 && (!cellWalkable(cur.x + dx, cur.y) || !cellWalkable(cur.x, cur.y + dy))) continue;
-        var nIdx = (ny - minY) * spanX + (nx - minX);
-        if (closed[nIdx]) continue;
-        var ng = curG + cost;
-        if (ng < gScore[nIdx]) {
-          gScore[nIdx] = ng;
-          parentIdx[nIdx] = cur.idx;
-          open.push({ idx: nIdx, x: nx, y: ny, f: ng + Math.hypot(gx - nx, gy - ny) });
-        }
-      }
-    }
-    if (!found) return [[toX, toY]];
-    var rev = [];
-    var trace = goalIdx;
-    while (trace !== -1 && trace !== startIdx) {
-      var rx = minX + (trace % spanX);
-      var ry = minY + Math.floor(trace / spanX);
-      rev.push([rx + 0.5, ry + 0.5]);
-      trace = parentIdx[trace];
-    }
-    rev.reverse();
-    if (rev.length > 0) rev[rev.length - 1] = [toX, toY];
-    else rev.push([toX, toY]);
-    return rev;
-  }
-
-  function setWalkGoal(toX, toY) {
-    var path = planLocalWalkPath(liveState.x, liveState.y, toX, toY);
-    if (path.length > 0) {
-      liveState.targetX = path[0][0];
-      liveState.targetY = path[0][1];
-      liveState.walkPath = path.slice(1);
-    } else {
-      liveState.targetX = toX;
-      liveState.targetY = toY;
-      liveState.walkPath = [];
-    }
-  }
-
+  // 5m 碰撞裁決與 A* 尋路已全面收歸 Rust 伺服器權威（town_5m_collision.rs + town_5m_walk.rs）；
+  // 前端僅作為顯示螢幕與遙控器，發送移動意圖並對伺服器回傳座標做 60fps 純視覺插值。
   function mount(container, opts) {
     opts = opts || {};
     var isModal = !!opts.isModal;
@@ -5385,13 +5304,131 @@
       startLiveLayerPolling();
     }
     var onMoveNode = opts.onMoveNode || function () {};
-    var onSyncPos5m = typeof opts.onSyncPos5m === 'function' ? opts.onSyncPos5m : null;
+    var onMoveIntent5m = typeof opts.onMoveIntent5m === 'function' ? opts.onMoveIntent5m : null;
     var onTalkPerson = opts.onTalkPerson || function () {};
     var onInspectProp = opts.onInspectProp || function () {};
     var onZoomModeChange = opts.onZoomModeChange || null;
     var onRenderOverlay = typeof opts.onRenderOverlay === 'function' ? opts.onRenderOverlay : null;
     var onMapClick = typeof opts.onMapClick === 'function' ? opts.onMapClick : null;
     function isInputOwner() { return !isAtlas && (isModal || shared.modalCount === 0); }
+
+    function applyServerPos5m(res, now) {
+      if (!res || !res.ok || !res.pos_5m) {
+        liveState.serverMoving = false;
+        liveState.targetX = null;
+        liveState.targetY = null;
+        liveState.clickRun = false;
+        return;
+      }
+      var ps = res.pos_5m;
+      if (typeof ps.x === 'number' && isFinite(ps.x) && typeof ps.y === 'number' && isFinite(ps.y)) {
+        liveState.serverX = ps.x;
+        liveState.serverY = ps.y;
+      }
+      if (typeof ps.angle === 'number' && isFinite(ps.angle)) {
+        liveState.serverAngle = ps.angle;
+      }
+      liveState.serverMoving = !!ps.moving;
+      if (Array.isArray(ps.goal) && ps.goal.length >= 2) {
+        liveState.targetX = ps.goal[0];
+        liveState.targetY = ps.goal[1];
+      }
+
+      // Check pending prop inspection against authoritative server feet
+      if (liveState.pendingInspectProp) {
+        var pip = liveState.pendingInspectProp;
+        var reachNow = ((pip.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.9) / TILE_M;
+        if (Math.hypot(liveState.serverX - pip.tx, liveState.serverY - pip.ty) <= reachNow) {
+          liveState.serverMoving = false;
+          liveState.targetX = null;
+          liveState.targetY = null;
+          liveState.clickRun = false;
+          liveState.pendingInspectProp = null;
+          onInspectProp(pip);
+          return;
+        }
+      }
+
+      // Check outdoor exit signpost proximity strictly from authoritative server feet
+      if (now >= liveState.autoMoveCooldownUntil && !liveState.transit) {
+        var dirX = Math.cos(liveState.serverAngle || 0);
+        var dirY = Math.sin(liveState.serverAngle || 0);
+        for (var ei = 0; ei < liveState.sceneExits.length; ei++) {
+          var ex = liveState.sceneExits[ei];
+          var edx = ex.tx - liveState.serverX, edy = ex.ty - liveState.serverY;
+          var edist = Math.hypot(edx, edy);
+          var movingToward = (edx * dirX + edy * dirY) > 0;
+          if (edist <= (ex.radius || 1.45) && (movingToward || edist < 0.45)) {
+            liveState.autoMoveCooldownUntil = now + 1200;
+            if (liveState.pendingMoveNode === ex.to) {
+              liveState.pendingMoveNode = null;
+              liveState.serverMoving = false;
+              liveState.targetX = null;
+              liveState.targetY = null;
+            }
+            onMoveNode(ex.to, liveState.serverX, liveState.serverY);
+            break;
+          }
+        }
+      }
+
+      if (!liveState.serverMoving) {
+        liveState.targetX = null;
+        liveState.targetY = null;
+        liveState.clickRun = false;
+        if (ps.blocked) {
+          liveState.pendingEnterDoor = null;
+          liveState.pendingMoveNode = null;
+          liveState.pendingInspectProp = null;
+        } else if (liveState.pendingEnterDoor) {
+          var enterD = liveState.pendingEnterDoor;
+          liveState.pendingEnterDoor = null;
+          if (Math.hypot(liveState.serverX - (enterD.tx + 0.5), liveState.serverY - (enterD.ty + 0.5)) <= 1.85) {
+            rememberEnterDoorSide(enterD);
+            onMoveNode(enterD.nodeId, liveState.serverX, liveState.serverY);
+          }
+        } else if (liveState.pendingMoveNode) {
+          var goN = liveState.pendingMoveNode;
+          liveState.pendingMoveNode = null;
+          onMoveNode(goN, liveState.serverX, liveState.serverY);
+        } else if (liveState.pendingInspectProp) {
+          var goP = liveState.pendingInspectProp;
+          liveState.pendingInspectProp = null;
+          onInspectProp(goP);
+        }
+      }
+    }
+
+    function sendIntentNow(mode, gx, gy, run) {
+      if (!onMoveIntent5m || liveState.transit || isAtlas) return;
+      if (liveState.serverIntentInFlight) {
+        if (mode === 'intent_5m' || mode === 'stop_5m') {
+          liveState.serverPendingIntent = { mode: mode, gx: gx, gy: gy, run: !!run };
+        }
+        return;
+      }
+      liveState.serverIntentInFlight = true;
+      liveState.serverLastReqTs = performance.now();
+      Promise.resolve(onMoveIntent5m(mode, gx, gy, !!run)).then(function (res) {
+        liveState.serverIntentInFlight = false;
+        applyServerPos5m(res, performance.now());
+        if (liveState.serverPendingIntent) {
+          var nxt = liveState.serverPendingIntent;
+          liveState.serverPendingIntent = null;
+          sendIntentNow(nxt.mode, nxt.gx, nxt.gy, nxt.run);
+        }
+      }).catch(function () {
+        liveState.serverIntentInFlight = false;
+      });
+    }
+
+    function setWalkGoal(toX, toY) {
+      if (!onMoveIntent5m || liveState.transit || isAtlas) return;
+      liveState.targetX = toX;
+      liveState.targetY = toY;
+      liveState.walkPath = [];
+      sendIntentNow('intent_5m', toX, toY, liveState.clickRun);
+    }
     var drawnExitPills = [];
     var drawnProps = [];
     var hoverPropId = null;
@@ -5718,11 +5755,10 @@
             var vy = (liveState.y - prop.ty) / Math.max(0.001, distProp);
             var stopR = ((prop.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.55) / TILE_M;
             liveState.clickRun = isDouble;
-            liveState.targetX = prop.tx + vx * stopR;
-            liveState.targetY = prop.ty + vy * stopR;
             liveState.pendingMoveNode = null;
             liveState.pendingEnterDoor = null;
             liveState.pendingInspectProp = prop;
+            setWalkGoal(prop.tx + vx * stopR, prop.ty + vy * stopR);
             cam.follow = true;
             updateBtns();
           }
@@ -7861,18 +7897,6 @@
     var lastT = performance.now();
     var glRenderErrCount = 0;
     var lastLoopErrAt = 0;
-    function maybeSyncPos5m(now, force) {
-      if (!onSyncPos5m || liveState.transit || isAtlas) return;
-      var movedSinceSync = (liveState.lastSyncedX === null || liveState.lastSyncedY === null)
-        ? Infinity
-        : Math.hypot(liveState.x - liveState.lastSyncedX, liveState.y - liveState.lastSyncedY);
-      if (movedSinceSync < 0.35) return;
-      if (!force && now - liveState.lastSyncTs < 2400) return;
-      liveState.lastSyncedX = liveState.x;
-      liveState.lastSyncedY = liveState.y;
-      liveState.lastSyncTs = now;
-      onSyncPos5m(liveState.x, liveState.y);
-    }
 
     function loop(now) {
       if (destroyed) return;
@@ -7900,6 +7924,9 @@
               }
               liveState.x = rtp[0];
               liveState.y = rtp[1];
+              liveState.serverX = rtp[0];
+              liveState.serverY = rtp[1];
+              liveState.serverMoving = false;
               liveState.angle = rideVeh.heading || 0;
               liveState.walkPhase = 0;
             }
@@ -7920,6 +7947,8 @@
               cam.tilePx = initNearPx;
               updateBtns();
             }
+
+            // 1. Remote-Control Input -> Rust Server Authority (ZERO client-side collision / physics prediction!)
             var mx = 0, my = 0;
             if (keys.has('w') || keys.has('arrowup')) my -= 1;
             if (keys.has('s') || keys.has('arrowdown')) my += 1;
@@ -7932,119 +7961,32 @@
               cam.follow = true;
               var l = Math.hypot(mx, my);
               mx /= l; my /= l;
-            } else if (liveState.targetX !== null) {
-              var dtx = liveState.targetX - liveState.x, dty = liveState.targetY - liveState.y;
-              var dist = Math.hypot(dtx, dty);
-              if (liveState.pendingInspectProp) {
-                var pip = liveState.pendingInspectProp;
-                var reachNow = ((pip.collide_m || 0.6) + PERSON_DIAM_M * 0.5 + 0.9) / TILE_M;
-                if (Math.hypot(liveState.x - pip.tx, liveState.y - pip.ty) <= reachNow) {
-                  liveState.targetX = null; liveState.targetY = null; liveState.walkPath = []; liveState.clickRun = false;
-                  liveState.pendingInspectProp = null;
-                  onInspectProp(pip);
-                  dist = 0;
-                }
+              var wasdFirst = !liveState.wasdActive;
+              liveState.wasdActive = true;
+              if (wasdFirst || (!liveState.serverIntentInFlight && now - liveState.serverLastReqTs >= 95)) {
+                sendIntentNow('vel_5m', mx, my, keys.has('shift'));
               }
-              if (liveState.targetX !== null) {
-                if (dist < 0.14) {
-                  if (liveState.walkPath && liveState.walkPath.length > 0) {
-                    var nextWp = liveState.walkPath.shift();
-                    liveState.targetX = nextWp[0];
-                    liveState.targetY = nextWp[1];
-                    dtx = liveState.targetX - liveState.x;
-                    dty = liveState.targetY - liveState.y;
-                    dist = Math.hypot(dtx, dty);
-                    if (dist > 1e-4) { mx = dtx / dist; my = dty / dist; }
-                  } else {
-                    liveState.targetX = null; liveState.targetY = null; liveState.walkPath = []; liveState.clickRun = false;
-                    if (liveState.pendingEnterDoor) {
-                      var enterD = liveState.pendingEnterDoor;
-                      liveState.pendingEnterDoor = null;
-                      liveState.lastSyncTs = now;
-                      liveState.lastSyncedX = liveState.x;
-                      liveState.lastSyncedY = liveState.y;
-                      rememberEnterDoorSide(enterD);
-                      onMoveNode(enterD.nodeId, liveState.x, liveState.y);
-                    } else if (liveState.pendingMoveNode) {
-                      var go = liveState.pendingMoveNode;
-                      liveState.pendingMoveNode = null;
-                      liveState.lastSyncTs = now;
-                      liveState.lastSyncedX = liveState.x;
-                      liveState.lastSyncedY = liveState.y;
-                      onMoveNode(go, liveState.x, liveState.y);
-                    } else if (liveState.pendingInspectProp) {
-                      maybeSyncPos5m(now, true);
-                      var goP = liveState.pendingInspectProp;
-                      liveState.pendingInspectProp = null;
-                      onInspectProp(goP);
-                    } else {
-                      maybeSyncPos5m(now, true);
-                    }
-                  }
-                } else {
-                  mx = dtx / dist; my = dty / dist;
-                }
-              }
+            } else if (liveState.wasdActive) {
+              liveState.wasdActive = false;
+              sendIntentNow('stop_5m', null, null, false);
+            } else if (liveState.serverMoving && !liveState.serverIntentInFlight && now - liveState.serverLastReqTs >= 105) {
+              sendIntentNow('step_5m', null, null, liveState.clickRun);
             }
-            if (mx !== 0 || my !== 0) {
-              var isRun = liveState.clickRun || keys.has('shift');
-              var underFoot = sampleTileFull(Math.floor(liveState.x), Math.floor(liveState.y));
-              var onPaved = !!(underFoot && (underFoot.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER)));
-              var slopeFactor = (!onPaved && underFoot && underFoot.g === G_MOUNTAIN)
-                ? 0.65
-                : ((!onPaved && underFoot && underFoot.g === G_CLIFF) ? 0.78 : 1.0);
-              var speedMps = (isRun ? 3.8 : 1.4) * slopeFactor;
-              var step = (speedMps / TILE_M) * dt;
-              var nx = liveState.x + mx * step, ny = liveState.y + my * step;
-              var moved = false;
-              if (canStandAt(nx, liveState.y)) { liveState.x = nx; moved = true; }
-              if (canStandAt(liveState.x, ny)) { liveState.y = ny; moved = true; }
-              // Gentle angular sidestep around single tree trunks/rocks while click-walking
-              if (!moved && liveState.targetX !== null) {
-                var baseAng = Math.atan2(my, mx);
-                var steerOffs = [0.65, -0.65, 1.25, -1.25];
-                for (var si2 = 0; si2 < steerOffs.length; si2++) {
-                  var sa = baseAng + steerOffs[si2];
-                  var sx2 = liveState.x + Math.cos(sa) * step;
-                  var sy2 = liveState.y + Math.sin(sa) * step;
-                  if (canStandAt(sx2, sy2)) {
-                    liveState.x = sx2;
-                    liveState.y = sy2;
-                    mx = Math.cos(sa);
-                    my = Math.sin(sa);
-                    moved = true;
-                    break;
-                  }
-                }
-              }
-              liveState.angle = Math.atan2(my, mx);
-              if (moved) {
-                liveState.walkPhase += dt * (isRun ? 12 : 6.5);
-                maybeSyncPos5m(now, false);
-              } else if (liveState.targetX !== null) {
-                liveState.targetX = null; liveState.targetY = null; liveState.walkPath = [];
-                liveState.pendingMoveNode = null; liveState.pendingEnterDoor = null; liveState.clickRun = false;
-                maybeSyncPos5m(now, true);
-              }
 
-              // TRUE 1:1 WALKING SYNC: only transitions when feet physically reach the destination's TRUE 5m coordinate!
-              if (moved && now >= liveState.autoMoveCooldownUntil) {
-                for (var ei = 0; ei < liveState.sceneExits.length; ei++) {
-                  var ex = liveState.sceneExits[ei];
-                  var edx = ex.tx - liveState.x, edy = ex.ty - liveState.y;
-                  var edist = Math.hypot(edx, edy);
-                  var movingToward = (edx * mx + edy * my) > 0;
-                  if (edist <= (ex.radius || 1.45) && (movingToward || edist < 0.45)) {
-                    liveState.autoMoveCooldownUntil = now + 1200;
-                    liveState.pendingMoveNode = null;
-                    onMoveNode(ex.to, liveState.x, liveState.y);
-                    break;
-                  }
-                }
-              }
-            } else {
-              maybeSyncPos5m(now, true);
+            // 2. TV Display: 60fps pure visual interpolation toward authoritative server coordinates
+            var ix = liveState.serverX - liveState.x;
+            var iy = liveState.serverY - liveState.y;
+            var idist = Math.hypot(ix, iy);
+            if (idist > 6.0) {
+              liveState.x = liveState.serverX;
+              liveState.y = liveState.serverY;
+            } else if (idist > 0.004) {
+              var lerpA = 1 - Math.exp(-14 * dt);
+              liveState.x += ix * lerpA;
+              liveState.y += iy * lerpA;
+              liveState.walkPhase += dt * ((liveState.clickRun || keys.has('shift')) ? 12 : 6.5);
             }
+            liveState.angle = liveState.serverAngle;
 
             // Strict front-doorway prompt (NEVER triggers from back/side walls!)
             var nd = detectActiveDoor();
@@ -8108,6 +8050,9 @@
           liveState.targetX = null;
           liveState.targetY = null;
           liveState.walkPath = [];
+          liveState.serverMoving = false;
+          liveState.wasdActive = false;
+          liveState.serverPendingIntent = null;
           liveState.pendingMoveNode = null;
           liveState.pendingEnterDoor = null;
           liveState.pendingInspectProp = null;
@@ -8191,6 +8136,9 @@
           var safe = findNearestWalkable(tx, ty);
           liveState.x = safe[0];
           liveState.y = safe[1];
+          liveState.serverX = safe[0];
+          liveState.serverY = safe[1];
+          liveState.serverMoving = false;
           liveState.anchorX = safe[0];
           liveState.anchorY = safe[1];
           liveState.targetX = null;

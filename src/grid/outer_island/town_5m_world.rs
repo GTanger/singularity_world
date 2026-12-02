@@ -84,16 +84,91 @@ pub struct World5mTownRaw {
     pub landmarks: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct World5mBoundsRaw {
+    #[serde(rename = "minX")]
+    pub min_x: f64,
+    #[serde(rename = "maxX")]
+    pub max_x: f64,
+    #[serde(rename = "minY")]
+    pub min_y: f64,
+    #[serde(rename = "maxY")]
+    pub max_y: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct World5mCellRaw {
+    pub cell_id: i32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub center_tile: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct World5mRiverRaw {
+    #[serde(default)]
+    pub width_tiles: Option<f64>,
+    #[serde(default)]
+    pub points: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct World5mHighwayRaw {
+    #[serde(default)]
+    pub points: Vec<[f64; 2]>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct World5mPropRaw {
     pub tx: f64,
     pub ty: f64,
+    #[serde(default)]
+    pub collide_m: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct World5mPropColl {
+    pub tx: f64,
+    pub ty: f64,
+    pub collide_m: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PolySeg5m {
+    pub ax: f64,
+    pub ay: f64,
+    pub bx: f64,
+    pub by: f64,
+    pub width_tiles: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecialSiteKind5m {
+    CoalPit,
+    Ruin,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SpecialSite5m {
+    pub kind: SpecialSiteKind5m,
+    pub tx: f64,
+    pub ty: f64,
+    pub seed: i32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct World5mDocRaw {
     pub world_tiles: i32,
+    pub world_span_km: f64,
     pub lut_size: usize,
+    pub bounds: World5mBoundsRaw,
+    #[serde(default)]
+    pub cells: Vec<World5mCellRaw>,
+    #[serde(default)]
+    pub rivers: Vec<World5mRiverRaw>,
+    #[serde(default)]
+    pub highways: Vec<World5mHighwayRaw>,
     pub towns: Vec<World5mTownRaw>,
     #[serde(default)]
     pub props: Vec<World5mPropRaw>,
@@ -234,6 +309,10 @@ impl<V> OrderedStringMap<V> {
         }
     }
 
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.index.get(key).map(|&i| &self.entries[i].1)
+    }
+
     pub fn contains_key(&self, key: &str) -> bool {
         self.index.contains_key(key)
     }
@@ -264,9 +343,18 @@ pub struct Town5mBlueprint {
 /// 靜態 5m 世界底盤（含 LUT 與 34 座已編譯藍圖＋空間索引＋版本雜湊）。
 pub struct CompiledTown5mWorld {
     pub world_tiles: i32,
+    pub world_span_km: f64,
+    pub bounds: World5mBoundsRaw,
     pub lut_size: usize,
     pub lut_rgb: Vec<u8>,
-    pub prop_buckets: HashMap<(i32, i32), Vec<[f64; 2]>>,
+    pub prop_buckets: HashMap<(i32, i32), Vec<World5mPropColl>>,
+    pub pass_buckets: HashMap<(i32, i32), Vec<PolySeg5m>>,
+    pub river_buckets: HashMap<(i32, i32), Vec<PolySeg5m>>,
+    pub special_sites: Vec<SpecialSite5m>,
+    pub towns: Vec<World5mTownRaw>,
+    pub town_by_slug: HashMap<String, usize>,
+    pub town_by_cell_id: HashMap<i32, usize>,
+    pub town_spatial: HashMap<(i32, i32), Vec<usize>>,
     pub blueprints: Vec<Town5mBlueprint>,
     pub blueprint_by_slug: HashMap<String, usize>,
     pub version_hash: String,
@@ -439,7 +527,7 @@ pub struct Terrain5mLut<'a> {
     pub world_tiles: i32,
     pub lut_size: usize,
     pub lut_rgb: &'a [u8],
-    pub prop_buckets: &'a HashMap<(i32, i32), Vec<[f64; 2]>>,
+    pub prop_buckets: &'a HashMap<(i32, i32), Vec<World5mPropColl>>,
 }
 
 impl<'a> Terrain5mLut<'a> {
@@ -578,6 +666,27 @@ impl<'a> Terrain5mLut<'a> {
     }
 
     #[inline]
+    pub fn sample_lut_elev(&self, tx: f64, ty: f64) -> f64 {
+        let fx = (tx + 0.5) / f64::from(self.world_tiles) * (self.lut_size as f64) - 0.5;
+        let fy = (ty + 0.5) / f64::from(self.world_tiles) * (self.lut_size as f64) - 0.5;
+        let x0 = fx.floor() as i32;
+        let y0 = fy.floor() as i32;
+        let mut ux = fx - f64::from(x0);
+        let mut uy = fy - f64::from(y0);
+        ux = ux * ux * (3.0 - 2.0 * ux);
+        uy = uy * uy * (3.0 - 2.0 * uy);
+        let e00 = f64::from(self.sample_lut_raw(x0, y0).elev);
+        let e10 = f64::from(self.sample_lut_raw(x0 + 1, y0).elev);
+        let e01 = f64::from(self.sample_lut_raw(x0, y0 + 1).elev);
+        let e11 = f64::from(self.sample_lut_raw(x0 + 1, y0 + 1).elev);
+        (e00 * (1.0 - ux) * (1.0 - uy)
+            + e10 * ux * (1.0 - uy)
+            + e01 * (1.0 - ux) * uy
+            + e11 * ux * uy)
+            / 255.0
+    }
+
+    #[inline]
     pub fn is_smooth_water_at(&self, tx: i32, ty: i32) -> bool {
         let bw = self.sample_lut_biome_weights(tx, ty);
         let cw = (smooth_noise(f64::from(tx), f64::from(ty), 42.0, 173) - 0.5) * 0.22
@@ -602,12 +711,12 @@ impl<'a> Terrain5mLut<'a> {
         for by in min_by..=max_by {
             for bx in min_bx..=max_bx {
                 if let Some(arr) = self.prop_buckets.get(&(bx, by)) {
-                    for &[px, py] in arr {
-                        if px >= min_tx
-                            && px <= max_tx
-                            && py >= min_ty
-                            && py <= max_ty
-                            && (cx - px).hypot(cy - py) < radius
+                    for p in arr {
+                        if p.tx >= min_tx
+                            && p.tx <= max_tx
+                            && p.ty >= min_ty
+                            && p.ty <= max_ty
+                            && (cx - p.tx).hypot(cy - p.ty) < radius
                         {
                             return true;
                         }
@@ -704,6 +813,38 @@ fn serialize_blueprint_json(bp: &Town5mBlueprint) -> Value {
     })
 }
 
+fn index_polyline_buckets(
+    buckets: &mut HashMap<(i32, i32), Vec<PolySeg5m>>,
+    pts: &[[f64; 2]],
+    width_tiles: f64,
+    bucket_size: f64,
+    pad: f64,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    for i in 0..(pts.len() - 1) {
+        let [ax, ay] = pts[i];
+        let [bx, by] = pts[i + 1];
+        let min_bx = ((ax.min(bx) - pad) / bucket_size).floor() as i32;
+        let max_bx = ((ax.max(bx) + pad) / bucket_size).floor() as i32;
+        let min_by = ((ay.min(by) - pad) / bucket_size).floor() as i32;
+        let max_by = ((ay.max(by) + pad) / bucket_size).floor() as i32;
+        let seg = PolySeg5m {
+            ax,
+            ay,
+            bx,
+            by,
+            width_tiles,
+        };
+        for byi in min_by..=max_by {
+            for bxi in min_bx..=max_bx {
+                buckets.entry((bxi, byi)).or_default().push(seg);
+            }
+        }
+    }
+}
+
 fn compile_town_5m_world() -> CompiledTown5mWorld {
     let world_path = resolve_asset_path("web/data/island-5m-world.json");
     let lut_path = resolve_asset_path("web/maps/tiles5m/terrain_lut.png");
@@ -725,11 +866,48 @@ fn compile_town_5m_world() -> CompiledTown5mWorld {
         "terrain_lut.png height mismatch with island-5m-world.json"
     );
 
-    let mut prop_buckets: HashMap<(i32, i32), Vec<[f64; 2]>> = HashMap::new();
+    let mut prop_buckets: HashMap<(i32, i32), Vec<World5mPropColl>> = HashMap::new();
     for p in &doc.props {
         let bx = (p.tx / f64::from(PROP_BUCKET_SIZE)).floor() as i32;
         let by = (p.ty / f64::from(PROP_BUCKET_SIZE)).floor() as i32;
-        prop_buckets.entry((bx, by)).or_default().push([p.tx, p.ty]);
+        prop_buckets.entry((bx, by)).or_default().push(World5mPropColl {
+            tx: p.tx,
+            ty: p.ty,
+            collide_m: p.collide_m,
+        });
+    }
+
+    let mut pass_buckets: HashMap<(i32, i32), Vec<PolySeg5m>> = HashMap::new();
+    for hw in &doc.highways {
+        index_polyline_buckets(&mut pass_buckets, &hw.points, 1.0, 128.0, 5.0);
+    }
+
+    let mut river_buckets: HashMap<(i32, i32), Vec<PolySeg5m>> = HashMap::new();
+    for rv in &doc.rivers {
+        let rw = rv.width_tiles.unwrap_or(3.0);
+        index_polyline_buckets(&mut river_buckets, &rv.points, rw, 128.0, rw + 2.0);
+    }
+
+    let mut special_sites = Vec::new();
+    for cell in &doc.cells {
+        let Some([cx, cy]) = cell.center_tile else {
+            continue;
+        };
+        if cell.cell_id == 4529 {
+            special_sites.push(SpecialSite5m {
+                kind: SpecialSiteKind5m::CoalPit,
+                tx: cx,
+                ty: cy,
+                seed: 4529,
+            });
+        } else if cell.title.contains("封村") || cell.title.contains("舊址") {
+            special_sites.push(SpecialSite5m {
+                kind: SpecialSiteKind5m::Ruin,
+                tx: cx,
+                ty: cy,
+                seed: cell.cell_id,
+            });
+        }
     }
 
     let lut_view = Terrain5mLut {
@@ -741,6 +919,9 @@ fn compile_town_5m_world() -> CompiledTown5mWorld {
 
     let mut blueprints = Vec::with_capacity(doc.towns.len());
     let mut blueprint_by_slug = HashMap::with_capacity(doc.towns.len());
+    let mut town_by_slug = HashMap::with_capacity(doc.towns.len());
+    let mut town_by_cell_id = HashMap::with_capacity(doc.towns.len());
+    let mut town_spatial: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
     for town in &doc.towns {
         let bp = match town.slug.as_str() {
             "white_gull_harbor" => build_white_gull_harbor_blueprint(town),
@@ -752,6 +933,11 @@ fn compile_town_5m_world() -> CompiledTown5mWorld {
         };
         let idx = blueprints.len();
         blueprint_by_slug.insert(bp.slug.clone(), idx);
+        town_by_slug.insert(town.slug.clone(), idx);
+        town_by_cell_id.insert(town.cell_id, idx);
+        let sbx = town.tile[0].div_euclid(1024);
+        let sby = town.tile[1].div_euclid(1024);
+        town_spatial.entry((sbx, sby)).or_default().push(idx);
         blueprints.push(bp);
     }
 
@@ -772,9 +958,18 @@ fn compile_town_5m_world() -> CompiledTown5mWorld {
 
     CompiledTown5mWorld {
         world_tiles: doc.world_tiles,
+        world_span_km: doc.world_span_km,
+        bounds: doc.bounds,
         lut_size: doc.lut_size,
         lut_rgb,
         prop_buckets,
+        pass_buckets,
+        river_buckets,
+        special_sites,
+        towns: doc.towns,
+        town_by_slug,
+        town_by_cell_id,
+        town_spatial,
         blueprints,
         blueprint_by_slug,
         version_hash,
@@ -788,12 +983,46 @@ pub fn compiled_town_5m_world() -> &'static CompiledTown5mWorld {
 }
 
 impl CompiledTown5mWorld {
-    /// 查詢指定 5m 座標是否落入任何聚落藍圖格（供後續 Step 3/4 碰撞與 LOS 直接調用）。
+    #[inline]
+    pub fn lut_view(&self) -> Terrain5mLut<'_> {
+        Terrain5mLut {
+            world_tiles: self.world_tiles,
+            lut_size: self.lut_size,
+            lut_rgb: &self.lut_rgb,
+            prop_buckets: &self.prop_buckets,
+        }
+    }
+
+    #[inline]
+    pub fn az_to_tile(&self, pos: [f64; 2]) -> [f64; 2] {
+        let cx = (self.bounds.min_x + self.bounds.max_x) * 0.5;
+        let cy = (self.bounds.min_y + self.bounds.max_y) * 0.5;
+        let span = self.world_span_km;
+        let u = (pos[0] - (cx - span * 0.5)) / span;
+        let v = (pos[1] - (cy - span * 0.5)) / span;
+        let max_t = f64::from(self.world_tiles - 10);
+        [
+            (u * f64::from(self.world_tiles)).clamp(10.0, max_t),
+            (v * f64::from(self.world_tiles)).clamp(10.0, max_t),
+        ]
+    }
+
+    /// 查詢指定 5m 座標是否落入任何聚落藍圖格（使用空間分桶 O(1) 查詢）。
     pub fn town_tile_at(&self, tx: i32, ty: i32) -> Option<Town5mTile> {
-        for bp in &self.blueprints {
-            if tx >= bp.min_tx && tx <= bp.max_tx && ty >= bp.min_ty && ty <= bp.max_ty {
-                if let Some(rec) = bp.tiles.get(tx, ty) {
-                    return Some(*rec);
+        let bx = tx.div_euclid(1024);
+        let by = ty.div_euclid(1024);
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                if let Some(indices) = self.town_spatial.get(&(bx + dx, by + dy)) {
+                    for &idx in indices {
+                        let bp = &self.blueprints[idx];
+                        if tx >= bp.min_tx && tx <= bp.max_tx && ty >= bp.min_ty && ty <= bp.max_ty
+                        {
+                            if let Some(rec) = bp.tiles.get(tx, ty) {
+                                return Some(*rec);
+                            }
+                        }
+                    }
                 }
             }
         }

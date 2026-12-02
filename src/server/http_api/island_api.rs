@@ -39,6 +39,8 @@ pub struct IslandMoveBody {
     #[serde(default)]
     pub steps: Option<u8>,
     #[serde(default)]
+    pub run: bool,
+    #[serde(default)]
     pub prev_digest: Option<String>,
 }
 
@@ -217,12 +219,40 @@ pub async fn island_move_post(headers: HeaderMap, Json(body): Json<IslandMoveBod
         .and_then(|s| s.trim().parse::<u64>().ok());
     let payload = tokio::task::spawn_blocking(move || {
         let eng = global_island();
+        let mode_trimmed = body.mode.trim();
+        if matches!(mode_trimmed, "intent_5m" | "step_5m" | "vel_5m" | "stop_5m") {
+            let (res, view_opt) =
+                eng.move_player_5m_intent(&pid, mode_trimmed, body.gx, body.gy, body.run, ms);
+            return match res {
+                Ok(pos_state) => {
+                    let msg = pos_state.msg.clone();
+                    if let Some(view) = view_opt {
+                        json!({
+                            "ok": true,
+                            "msg": msg,
+                            "pos_5m": pos_state,
+                            "view": view,
+                        })
+                    } else {
+                        json!({
+                            "ok": true,
+                            "msg": msg,
+                            "pos_5m": pos_state,
+                        })
+                    }
+                }
+                Err(err) => json!({
+                    "ok": false,
+                    "msg": err,
+                }),
+            };
+        }
         let (res, view, map_sync) = eng.move_player_with_sync(
             &pid,
             body.to.trim(),
             body.gx,
             body.gy,
-            body.mode.trim(),
+            mode_trimmed,
             body.steps,
             prev_digest,
             ms,

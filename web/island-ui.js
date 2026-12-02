@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r95';
+    var ver = window.__OI_ASSET_VER || '20261202r96';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -1081,20 +1081,24 @@
     });
   }
 
-  function syncPos5mToServer(tx, ty) {
-    if (!appState.authed || appState.moveInFlight) return;
-    if (typeof tx !== 'number' || !isFinite(tx) || typeof ty !== 'number' || !isFinite(ty)) return;
-    apiJson('/api/island/move', 'POST', {
+  function sendMove5mIntent(mode, gx, gy, run) {
+    if (!appState.authed || appState.moveInFlight) return Promise.resolve(null);
+    var payload = {
       to: '',
-      mode: 'pos_5m',
-      gx: tx,
-      gy: ty
-    }).then(function (res) {
-      if (res && res.msg && res.msg.indexOf('取消候車') >= 0) {
-        showToast(res.msg);
-        if (res.view) applyServerView(res.view, false);
+      mode: mode,
+      run: !!run
+    };
+    if (typeof gx === 'number' && isFinite(gx)) payload.gx = gx;
+    if (typeof gy === 'number' && isFinite(gy)) payload.gy = gy;
+    return apiJson('/api/island/move', 'POST', payload).then(function (res) {
+      if (res && res.view) {
+        applyServerView(res.view, false);
       }
-    }).catch(function () {});
+      if (res && res.msg && (!res.ok || res.msg.indexOf('取消候車') >= 0)) {
+        showToast(res.msg);
+      }
+      return res;
+    }).catch(function () { return null; });
   }
 
   function walkToOutdoorExit(targetNid) {
@@ -2355,7 +2359,7 @@
             startOverview: false,
             initialView: v,
             onMoveNode: moveNodeTo,
-            onSyncPos5m: syncPos5mToServer,
+            onMoveIntent5m: sendMove5mIntent,
             onTalkPerson: talkToPersonById,
             onInspectProp: inspectWorldProp
           });

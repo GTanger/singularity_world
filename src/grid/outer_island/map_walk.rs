@@ -636,23 +636,45 @@ pub fn handle_player_move_request(
         };
         if !tx.is_finite()
             || !ty.is_finite()
-            || !(0.0..=38_425.0).contains(&tx)
-            || !(0.0..=38_425.0).contains(&ty)
+            || !(1.0..=38_424.0).contains(&tx)
+            || !(1.0..=38_424.0).contains(&ty)
         {
             return Err("步行座標超出銀鷗島邊界。".to_string());
         }
+        let world5m = super::town_5m_world::compiled_town_5m_world();
+        if !super::town_5m_collision::can_stand_at_5m(world5m, f64::from(tx), f64::from(ty)) {
+            return Err("前方有牆垣、建物或水域阻隔，無法踏入。".to_string());
+        }
         let a = delta.actors.get_mut(&aid).ok_or("請先向港務官核對通行身分。")?;
+        if doc
+            .nodes
+            .get(&a.node_id)
+            .is_some_and(|n| n.indoor || n.dungeon)
+        {
+            return Err("你正身處室內，請先出門再沿街步行。".to_string());
+        }
         if let Some([px, py]) = a.world_5m_xy {
             let dt_s = if a.last_step_unix_ms > 0 && now_ms > a.last_step_unix_ms {
                 (now_ms - a.last_step_unix_ms) as f32 / 1000.0
             } else {
                 2.5
             };
-            let max_tiles = (dt_s * 4.5).max(24.0);
+            let max_tiles = (dt_s * 1.15).max(3.5);
             if (tx - px).hypot(ty - py) > max_tiles {
                 return Err("腳步跨距過大，請沿地面實步前行。".to_string());
             }
+            if !super::town_5m_collision::is_segment_walkable_5m(
+                world5m,
+                f64::from(px),
+                f64::from(py),
+                f64::from(tx),
+                f64::from(ty),
+            ) {
+                return Err("行經路徑受牆垣、建物或水域阻隔，無法穿透。".to_string());
+            }
         }
+        a.walk_5m_path.clear();
+        a.walk_5m_run = false;
         a.world_5m_xy = Some([tx, ty]);
         if now_ms > 0 {
             a.last_step_unix_ms = now_ms;
@@ -691,6 +713,7 @@ pub fn handle_player_move_request(
         let step_now_ms = if entering_door_from_street { 0 } else { now_ms };
         let msg = apply_move_step(doc, delta, clock, &aid, target_node, step_now_ms)?;
         let sub = compiled_island_substrate(doc);
+        let world5m = super::town_5m_world::compiled_town_5m_world();
         if let Some(dst_nd) = doc.nodes.get(target_node) {
             let (tx, ty) = node_target_xy(doc, sub, dst_nd);
             let dst_is_indoor = dst_nd.indoor || dst_nd.dungeon;
@@ -698,27 +721,33 @@ pub fn handle_player_move_request(
                 a.walk_waypoints.clear();
                 a.walk_goal_enter_node = None;
                 a.route_plan.clear();
+                if dst_is_indoor || prev_indoor {
+                    a.walk_5m_path.clear();
+                    a.walk_5m_run = false;
+                }
                 a.map_gx = tx as f32 + 0.5;
                 a.map_gy = ty as f32 + 0.5;
                 if let (Some(w5x), Some(w5y)) = (gx_opt, gy_opt)
                     && w5x.is_finite()
                     && w5y.is_finite()
-                    && (0.0..=38_425.0).contains(&w5x)
-                    && (0.0..=38_425.0).contains(&w5y)
+                    && (1.0..=38_424.0).contains(&w5x)
+                    && (1.0..=38_424.0).contains(&w5y)
+                    && super::town_5m_collision::can_stand_at_5m(
+                        world5m,
+                        f64::from(w5x),
+                        f64::from(w5y),
+                    )
                 {
-                    if !dst_is_indoor {
-                        // Outdoor -> Outdoor walk arrival: persist true outdoor 5m feet.
+                    let within_step = a
+                        .world_5m_xy
+                        .map(|[px, py]| (w5x - px).hypot(w5y - py) <= 16.0)
+                        .unwrap_or(true);
+                    if within_step && (!dst_is_indoor || !prev_indoor) {
                         a.world_5m_xy = Some([w5x, w5y]);
-                    } else if !prev_indoor {
-                        // Outdoor -> Indoor doorway entry: snapshot exact doorstep 5m feet for return/reload.
-                        let within_step = a
-                            .world_5m_xy
-                            .map(|[px, py]| (w5x - px).hypot(w5y - py) <= 45.0)
-                            .unwrap_or(true);
-                        if within_step {
-                            a.world_5m_xy = Some([w5x, w5y]);
-                        }
                     }
+                } else if !dst_is_indoor && a.world_5m_xy.is_none() {
+                    let anchor = super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, target_node);
+                    a.world_5m_xy = Some([anchor[0] as f32, anchor[1] as f32]);
                 }
                 if dst_is_indoor && let Some(w) = a.waiting_transit.take() {
                     push_breath(
