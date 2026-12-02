@@ -457,6 +457,10 @@ pub struct UnifiedMindBody {
     pub walk_5m_angle: f32,
     #[serde(skip)]
     pub walk_5m_last_tick_ms: u64,
+    #[serde(skip)]
+    pub walk_5m_pause_until_ms: u64,
+    #[serde(skip)]
+    pub walk_5m_pending_door: Option<String>,
     #[serde(default)]
     pub walk_waypoints: VecDeque<[u16; 2]>,
     #[serde(default)]
@@ -550,6 +554,8 @@ impl Default for UnifiedMindBody {
             walk_5m_run: false,
             walk_5m_angle: 0.0,
             walk_5m_last_tick_ms: 0,
+            walk_5m_pause_until_ms: 0,
+            walk_5m_pending_door: None,
             walk_waypoints: VecDeque::new(),
             walk_goal_enter_node: None,
             last_step_unix_ms: 0,

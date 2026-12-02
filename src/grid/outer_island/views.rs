@@ -24,8 +24,12 @@ pub fn build_view_json(
         .expect("spawn node exists");
 
     let now_ms = u64::try_from(clock.real_unix.max(0)).unwrap_or(0) * 1000;
+    let world5m = super::town_5m_world::compiled_town_5m_world();
     let all_npcs: Vec<Value> = ordered_actors_at_node(delta, viewer, node, now_ms)
         .into_iter()
+        .filter(|other| {
+            super::town_5m_visibility::is_actor_visible_to_viewer_5m(world5m, doc, viewer, other)
+        })
         .map(|other| {
             let known = viewer.is_acquainted_with(&other.actor_id)
                 || other.is_acquainted_with(&viewer.actor_id);
@@ -500,90 +504,51 @@ pub fn build_view_json(
             Vec::new()
         };
 
-    // 鄰近一跳戶外街道之目視邊界活人清單（僅限與當前節點直接相連之戶外街巷／橋面／碼頭，絕不洩漏隔河或跨區全城人口；上限 24 人，前端仍會疊加 56m 視距與建築遮蔽線）
-    let town_outdoor_npcs: Vec<Value> = if !node.indoor && !node.dungeon
-        && let Some(tslug) = super::movement::settlement_slug_for_node(doc, node)
-    {
-        let prefix = format!("oi:{tslug}:");
-        let vx = node.pos[0];
-        let vy = node.pos[1];
-        let mut adjacent_outdoor: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for ex in &node.exits {
-            if ex.to == node.id || !ex.to.starts_with(&prefix) {
-                continue;
-            }
-            if let Some(nd) = doc.nodes.get(&ex.to)
-                && !nd.indoor
-                && !nd.dungeon
-            {
-                adjacent_outdoor.insert(ex.to.as_str());
-            }
-        }
-        let mut ranked: Vec<(f64, u8, Value)> = Vec::new();
-        for nid_str in adjacent_outdoor {
-            let Some(occ_set) = delta.node_occupants.get(nid_str) else {
-                continue;
-            };
-            let Some(nd) = doc.nodes.get(nid_str) else {
-                continue;
-            };
-            let dist2 = (nd.pos[0] - vx).powi(2) + (nd.pos[1] - vy).powi(2);
-            for aid in occ_set {
-                if aid == &viewer.actor_id {
-                    continue;
-                }
-                let Some(a) = delta.actors.get(aid) else {
-                    continue;
-                };
-                if !a.alive || !a.setup_done || a.active_transit.is_some() {
-                    continue;
-                }
-                let known = viewer.is_acquainted_with(aid);
-                let moving = !a.route_plan.is_empty() || !a.walk_waypoints.is_empty();
-                let prio = if a.controller_id.is_some() {
-                    0u8
-                } else if known {
-                    1u8
-                } else if moving {
-                    2u8
-                } else {
-                    3u8
-                };
-                let shown_name = if a.controller_id.is_some() {
-                    if known {
-                        a.display_name.clone()
-                    } else {
-                        "外來旅人".to_string()
-                    }
-                } else if known {
-                    a.display_name.clone()
-                } else {
-                    format!("陌生的{}", a.role)
-                };
-                ranked.push((
-                    dist2,
-                    prio,
-                    json!({
-                        "id": a.actor_id,
-                        "actor_id": a.actor_id,
-                        "name": shown_name,
-                        "race": a.race,
-                        "role": a.role,
-                        "node_id": nid_str,
-                        "home_node": a.owned_house_node.as_deref().unwrap_or(&a.home_node),
-                        "work_node": a.work_node,
-                        "next_node": a.route_plan.front(),
-                        "pos": nd.pos,
-                        "is_player": a.controller_id.is_some(),
-                        "moving": moving,
-                    }),
-                ));
-            }
-        }
-        ranked.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.total_cmp(&b.0)));
-        ranked.into_iter().take(24).map(|(_, _, v)| v).collect()
+    // 伺服器權威 56m＋建築／城牆視線（LOS）封包級裁剪：看不見的對象絕不出現在網路封包內（室內永遠回傳空陣列）。
+    let visible_5m_actors =
+        super::town_5m_visibility::build_visible_5m_actors(world5m, doc, delta, viewer);
+    let town_outdoor_npcs: Vec<Value> = visible_5m_actors
+        .iter()
+        .map(|va| {
+            json!({
+                "id": va.id,
+                "actor_id": va.actor_id,
+                "name": va.name,
+                "glyph": va.glyph,
+                "race": va.race,
+                "role": va.role,
+                "color": va.color,
+                "node_id": va.node_id,
+                "tx": va.x,
+                "ty": va.y,
+                "angle": va.angle,
+                "moving": va.moving,
+                "is_player": va.is_player,
+                "dist_m": va.dist_m,
+                "sight_alpha": va.sight_alpha,
+            })
+        })
+        .collect();
+    let door_registry = super::town_5m_doors::compiled_door_registry(doc);
+    let viewer_slug = super::movement::settlement_slug_for_node(doc, node);
+    let door_signals_out = if !node.indoor && !node.dungeon {
+        viewer_slug
+            .as_deref()
+            .map(|s| door_registry.doors_for_town(s))
+            .unwrap_or(&[])
     } else {
-        Vec::new()
+        &[]
+    };
+    let active_door_out = if !node.indoor && !node.dungeon {
+        let [vx, vy] = viewer
+            .world_5m_xy
+            .map(|[x, y]| [f64::from(x), f64::from(y)])
+            .unwrap_or_else(|| super::town_5m_walk::resolve_node_anchor_5m(world5m, doc, &viewer.node_id));
+        viewer_slug
+            .as_deref()
+            .and_then(|s| door_registry.detect_active_door(world5m, s, vx, vy))
+    } else {
+        None
     };
 
     json!({
@@ -621,11 +586,14 @@ pub fn build_view_json(
             "desc": live_desc,
             "happenings": super::living_presence::build_live_scene_happenings(doc, delta, viewer, node, clock),
             "npcs": visible_npcs,
+            "visible_5m_actors": visible_5m_actors,
             "town_outdoor_npcs": town_outdoor_npcs,
             "crowd_overflow": crowd_overflow,
             "objects": scene_objects,
             "exits": exits_out,
             "town_doors": town_doors_out,
+            "door_signals": door_signals_out,
+            "active_door": active_door_out,
             "actions": scene_actions,
             "transit_signboards": super::transit_and_cargo::build_node_transit_signboards(doc, delta, &node.id),
             "town_lead": super::town_social_life::build_active_town_lead_json(doc, delta, node),

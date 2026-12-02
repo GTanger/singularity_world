@@ -103,7 +103,18 @@ fn preserve_transient_leases(live: &IslandWorldDelta, working: &mut IslandWorldD
                     wa.walk_5m_run = live_a.walk_5m_run;
                     wa.walk_5m_angle = live_a.walk_5m_angle;
                     wa.walk_5m_last_tick_ms = live_a.walk_5m_last_tick_ms;
+                    wa.walk_5m_pause_until_ms = live_a.walk_5m_pause_until_ms;
+                    wa.walk_5m_pending_door = live_a.walk_5m_pending_door.clone();
                     wa.waiting_transit = live_a.waiting_transit.clone();
+                } else if live_a.walk_5m_last_tick_ms > wa.walk_5m_last_tick_ms
+                    && live_a.node_id == wa.node_id
+                {
+                    wa.world_5m_xy = live_a.world_5m_xy;
+                    wa.walk_5m_path = live_a.walk_5m_path.clone();
+                    wa.walk_5m_angle = live_a.walk_5m_angle;
+                    wa.walk_5m_last_tick_ms = live_a.walk_5m_last_tick_ms;
+                    wa.walk_5m_pause_until_ms = live_a.walk_5m_pause_until_ms;
+                    wa.walk_5m_pending_door = live_a.walk_5m_pending_door.clone();
                 }
             }
         }
@@ -494,13 +505,26 @@ impl IslandEngine {
         (res, view, map_sync)
     }
 
-    /// 伺服器權威 5m 連續移動意圖快路徑（`intent_5m` / `step_5m` / `vel_5m` / `stop_5m`）：
-    /// - 零 3,000 人整表複製與每步 PG 停頓（`< 0.1ms` 即時裁決），並由 `preserve_transient_leases` 與週期 `tick_live` 原子落盤；
-    /// - 若因步行遠離站牌觸發取消候車，立即透過 `Commit-Before-Publish` 同步落盤並回傳最新 `view`。
+    /// 活躍線上玩家氣泡 5m NPC 統一物理推進（5 Hz 記憶體快路徑，無活躍戶外玩家時零 CPU）。
+    pub fn tick_active_5m_bubble(&self, now_ms: u64) {
+        let clock = current_solar_clock();
+        let world5m = super::town_5m_world::compiled_town_5m_world();
+        let mut guard = self.delta.write().unwrap_or_else(|e| e.into_inner());
+        let _ = super::town_5m_visibility::tick_active_5m_bubble(
+            world5m,
+            &self.doc,
+            &mut guard,
+            &clock,
+            now_ms,
+        );
+    }
+
+    /// 伺服器權威 5m 連續移動與門戶訊號對接快路徑（`intent_5m` / `step_5m` / `vel_5m` / `stop_5m` / `door_dock`）。
     pub fn move_player_5m_intent(
         &self,
         pid: &str,
         mode: &str,
+        target_node: &str,
         gx: Option<f32>,
         gy: Option<f32>,
         run: bool,
@@ -517,31 +541,24 @@ impl IslandEngine {
             let Some(aid) = guard.resolve_controller(pid) else {
                 return (Err("請先向港務官核對通行身分。".to_string()), None);
             };
-            let Some(a) = guard.actors.get_mut(&aid) else {
-                return (Err("請先向港務官核對通行身分。".to_string()), None);
-            };
-            let out = super::town_5m_walk::handle_actor_move_5m_intent(
+            super::town_5m_doors::dispatch_actor_5m_intent(
                 world5m,
                 &self.doc,
-                a,
+                &mut guard,
+                &clock,
+                &aid,
                 mode,
+                target_node,
                 gx,
                 gy,
                 run,
                 now_ms,
-                clock.real_unix,
-            );
-            if let Ok(ref state) = out
-                && state.waiting_cancelled
-            {
-                super::movement::push_breath(a, state.msg.clone());
-            }
-            out
+            )
         };
 
         let mut view_opt = None;
         if let Ok(ref state) = res
-            && state.waiting_cancelled
+            && (state.waiting_cancelled || state.entered_door)
         {
             let _ = self.mutate_commit_opt(true, |_doc, _working| Ok(()));
             if let Ok(guard) = self.delta.read()

@@ -8,12 +8,15 @@ use super::town_5m_collision::{
     TILE_M, can_stand_at_5m, find_nearest_walkable_5m, find_nearest_walkable_5m_within,
     terrain_slope_factor_5m,
 };
+use super::town_5m_visibility::{DoorSignalPayload, VisibleActor5mPayload};
 use super::town_5m_world::CompiledTown5mWorld;
 use super::types::{UnifiedMindBody, WorldStaticDoc};
 
 pub const WALK_SPEED_MPS: f64 = 1.4;
 pub const RUN_SPEED_MPS: f64 = 3.8;
 const SUBSTEP_TILES: f64 = 0.12;
+/// 人物實體最小中心間距（`0.22` 格 = `1.1m`，略大於雙人肩寬 `1.0m`，玩家與 NPC 共用同一實體碰撞半徑）。
+pub const MIN_ACTOR_SEP_TILES: f64 = 0.22;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Walk5mStatePayload {
@@ -27,6 +30,11 @@ pub struct Walk5mStatePayload {
     pub goal: Option<[f32; 2]>,
     pub path_len: usize,
     pub waiting_cancelled: bool,
+    pub entered_door: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_door: Option<DoorSignalPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visible_actors: Option<Vec<VisibleActor5mPayload>>,
     pub msg: String,
 }
 
@@ -193,9 +201,31 @@ pub fn plan_walk_5m_path(
     rev
 }
 
+/// 檢查候選落點是否侵入任何其他人物實體半徑（若兩人原本不慎部分重疊，永遠允許向外遠離而不鎖死）。
 #[inline]
-/// 以子步長（`<= 0.12` 格）沿指定方向推進，附帶牆面滑移與單樹／岩石微側避（永不穿牆穿水）。
-pub fn step_5m_dir(
+pub fn is_blocked_by_actor_bodies(
+    wx: f64,
+    wy: f64,
+    cur_x: f64,
+    cur_y: f64,
+    bodies: &[[f64; 2]],
+) -> bool {
+    let min_sep2 = MIN_ACTOR_SEP_TILES * MIN_ACTOR_SEP_TILES;
+    for &[bx, by] in bodies {
+        let nd2 = (wx - bx).powi(2) + (wy - by).powi(2);
+        if nd2 < min_sep2 {
+            let cd2 = (cur_x - bx).powi(2) + (cur_y - by).powi(2);
+            if nd2 + 1e-6 < cd2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[inline]
+/// 以子步長（`<= 0.12` 格）沿指定方向推進，附帶牆面滑移、人物實體碰撞與側避（玩家與 NPC 共用同一套步進物理）。
+pub fn step_5m_dir_with_bodies(
     world: &CompiledTown5mWorld,
     start_x: f64,
     start_y: f64,
@@ -203,6 +233,7 @@ pub fn step_5m_dir(
     dir_y: f64,
     total_step_tiles: f64,
     allow_sidestep: bool,
+    bodies: &[[f64; 2]],
 ) -> ([f64; 2], f64, bool) {
     let len = dir_x.hypot(dir_y);
     if len <= 1e-6 || total_step_tiles <= 1e-6 {
@@ -221,27 +252,44 @@ pub fn step_5m_dir(
         let nx = cur_x + mx * sub_d;
         let ny = cur_y + my * sub_d;
         let mut moved = false;
-        if can_stand_at_5m(world, nx, cur_y) {
+        if can_stand_at_5m(world, nx, cur_y)
+            && !is_blocked_by_actor_bodies(nx, cur_y, cur_x, cur_y, bodies)
+        {
             cur_x = nx;
             moved = true;
         }
-        if can_stand_at_5m(world, cur_x, ny) {
+        if can_stand_at_5m(world, cur_x, ny)
+            && !is_blocked_by_actor_bodies(cur_x, ny, cur_x, cur_y, bodies)
+        {
             cur_y = ny;
             moved = true;
         }
-        if !moved && allow_sidestep {
-            let base_ang = my.atan2(mx);
-            for off in [0.65_f64, -0.65, 1.25, -1.25] {
-                let sa = base_ang + off;
-                let sx2 = cur_x + sa.cos() * sub_d;
-                let sy2 = cur_y + sa.sin() * sub_d;
-                if can_stand_at_5m(world, sx2, sy2) {
-                    cur_x = sx2;
-                    cur_y = sy2;
-                    mx = sa.cos();
-                    my = sa.sin();
-                    moved = true;
-                    break;
+        if !moved {
+            let blocked_by_person = !bodies.is_empty()
+                && can_stand_at_5m(world, nx, ny)
+                && is_blocked_by_actor_bodies(nx, ny, cur_x, cur_y, bodies);
+            if allow_sidestep || blocked_by_person {
+                let base_ang = my.atan2(mx);
+                let offsets: &[f64] = if allow_sidestep {
+                    &[0.65, -0.65, 1.25, -1.25]
+                } else {
+                    &[0.72, -0.72, 1.18, -1.18]
+                };
+                let slide_d = if allow_sidestep { sub_d } else { sub_d * 0.78 };
+                for &off in offsets {
+                    let sa = base_ang + off;
+                    let sx2 = cur_x + sa.cos() * slide_d;
+                    let sy2 = cur_y + sa.sin() * slide_d;
+                    if can_stand_at_5m(world, sx2, sy2)
+                        && !is_blocked_by_actor_bodies(sx2, sy2, cur_x, cur_y, bodies)
+                    {
+                        cur_x = sx2;
+                        cur_y = sy2;
+                        mx = sa.cos();
+                        my = sa.sin();
+                        moved = true;
+                        break;
+                    }
                 }
             }
         }
@@ -253,6 +301,29 @@ pub fn step_5m_dir(
         }
     }
     ([cur_x, cur_y], my.atan2(mx), hit_blocked && !any_moved)
+}
+
+#[inline]
+/// 不含人物實體清單之純地形子步長推進（`step_5m_dir_with_bodies(..., &[])`）。
+pub fn step_5m_dir(
+    world: &CompiledTown5mWorld,
+    start_x: f64,
+    start_y: f64,
+    dir_x: f64,
+    dir_y: f64,
+    total_step_tiles: f64,
+    allow_sidestep: bool,
+) -> ([f64; 2], f64, bool) {
+    step_5m_dir_with_bodies(
+        world,
+        start_x,
+        start_y,
+        dir_x,
+        dir_y,
+        total_step_tiles,
+        allow_sidestep,
+        &[],
+    )
 }
 
 fn wgh_node_offset(node_id: &str) -> Option<[i32; 2]> {
@@ -441,7 +512,7 @@ pub fn resolve_node_anchor_5m(
     [28558.5, 18199.5]
 }
 
-fn ensure_actor_outdoor_xy(
+pub fn ensure_actor_outdoor_xy(
     world: &CompiledTown5mWorld,
     doc: &WorldStaticDoc,
     a: &mut UnifiedMindBody,
@@ -481,11 +552,14 @@ fn check_waiting_transit_leave(a: &mut UnifiedMindBody, tx: f32, ty: f32) -> (bo
     }
 }
 
-fn advance_along_walk_5m_path(
+/// 玩家與 NPC 共用之 5m 路徑推進器（含地形碰撞、人物實體碰撞與坡度速度衰減）。
+pub fn advance_along_walk_5m_path_with_bodies(
     world: &CompiledTown5mWorld,
     a: &mut UnifiedMindBody,
     dt_s: f64,
     now_ms: u64,
+    speed_override_mps: Option<f64>,
+    bodies: &[[f64; 2]],
 ) -> (bool, bool) {
     let Some([sx, sy]) = a.world_5m_xy else {
         a.walk_5m_path.clear();
@@ -493,11 +567,11 @@ fn advance_along_walk_5m_path(
     };
     let mut cur_x = f64::from(sx);
     let mut cur_y = f64::from(sy);
-    let base_speed = if a.walk_5m_run {
+    let base_speed = speed_override_mps.unwrap_or(if a.walk_5m_run {
         RUN_SPEED_MPS
     } else {
         WALK_SPEED_MPS
-    };
+    });
     let slope = terrain_slope_factor_5m(world, cur_x, cur_y);
     let mut rem_tiles = ((base_speed * slope) / TILE_M) * dt_s;
     let mut blocked = false;
@@ -514,7 +588,8 @@ fn advance_along_walk_5m_path(
             continue;
         }
         let step = rem_tiles.min(dist);
-        let ([nx, ny], ang, hit_block) = step_5m_dir(world, cur_x, cur_y, dtx, dty, step, true);
+        let ([nx, ny], ang, hit_block) =
+            step_5m_dir_with_bodies(world, cur_x, cur_y, dtx, dty, step, true, bodies);
         let moved_d = (nx - cur_x).hypot(ny - cur_y);
         cur_x = nx;
         cur_y = ny;
@@ -538,18 +613,31 @@ fn advance_along_walk_5m_path(
     (!a.walk_5m_path.is_empty(), blocked)
 }
 
-/// 統一處理伺服器端 5m 移動意圖（`intent_5m` / `step_5m` / `vel_5m` / `stop_5m`）。
-pub fn handle_actor_move_5m_intent(
+/// 5m 移動意圖輸入（避免長參數列與任何 lint 例外）。
+#[derive(Debug, Clone, Copy)]
+pub struct Move5mIntentInput<'a> {
+    pub mode: &'a str,
+    pub gx: Option<f32>,
+    pub gy: Option<f32>,
+    pub run: bool,
+    pub now_ms: u64,
+    pub real_unix: i64,
+}
+
+/// 統一處理伺服器端 5m 移動意圖（含人物實體碰撞；玩家與 NPC 共用底層 `step_5m_dir_with_bodies`）。
+pub fn handle_actor_move_5m_intent_with_bodies(
     world: &CompiledTown5mWorld,
     doc: &WorldStaticDoc,
     a: &mut UnifiedMindBody,
-    mode: &str,
-    gx_opt: Option<f32>,
-    gy_opt: Option<f32>,
-    run: bool,
-    now_ms: u64,
-    real_unix: i64,
+    input: Move5mIntentInput<'_>,
+    bodies: &[[f64; 2]],
 ) -> Result<Walk5mStatePayload, String> {
+    let mode = input.mode;
+    let gx_opt = input.gx;
+    let gy_opt = input.gy;
+    let run = input.run;
+    let now_ms = input.now_ms;
+    let real_unix = input.real_unix;
     if !a.setup_done {
         return Err("請先在港務登岸木冊留下你的名號與來歷。".to_string());
     }
@@ -572,6 +660,7 @@ pub fn handle_actor_move_5m_intent(
 
     if mode == "stop_5m" {
         a.walk_5m_path.clear();
+        a.walk_5m_pending_door = None;
         a.walk_5m_run = false;
         a.walk_5m_last_tick_ms = now_ms;
         a.mark_mutated();
@@ -585,6 +674,9 @@ pub fn handle_actor_move_5m_intent(
             goal: None,
             path_len: 0,
             waiting_cancelled: false,
+            entered_door: false,
+            active_door: None,
+            visible_actors: None,
             msg: "你收住腳步，停在路旁。".to_string(),
         });
     }
@@ -604,13 +696,15 @@ pub fn handle_actor_move_5m_intent(
         {
             return Err("目的地超出銀鷗島邊界。".to_string());
         }
+        a.walk_5m_pending_door = None;
         let path = plan_walk_5m_path(world, cur[0], cur[1], ftx, fty);
         a.walk_5m_path = path
             .into_iter()
             .map(|[px, py]| [px as f32, py as f32])
             .collect();
         a.walk_5m_run = run;
-        let (moving, blocked) = advance_along_walk_5m_path(world, a, 0.09, now_ms);
+        let (moving, blocked) =
+            advance_along_walk_5m_path_with_bodies(world, a, 0.09, now_ms, None, bodies);
         let [fx, fy] = a.world_5m_xy.unwrap_or([cur[0] as f32, cur[1] as f32]);
         let (wait_cancel, wait_msg) = check_waiting_transit_leave(a, fx, fy);
         a.mark_mutated();
@@ -625,9 +719,12 @@ pub fn handle_actor_move_5m_intent(
             goal,
             path_len: a.walk_5m_path.len(),
             waiting_cancelled: wait_cancel,
+            entered_door: false,
+            active_door: None,
+            visible_actors: None,
             msg: wait_msg.unwrap_or_else(|| {
                 if blocked {
-                    "前方有障礙阻隔，腳步受阻停下。".to_string()
+                    "前方有障礙或行人阻隔，腳步受阻停下。".to_string()
                 } else {
                     "步履啟行。".to_string()
                 }
@@ -648,6 +745,9 @@ pub fn handle_actor_move_5m_intent(
                 goal: None,
                 path_len: 0,
                 waiting_cancelled: false,
+                entered_door: false,
+                active_door: None,
+                visible_actors: None,
                 msg: "已停步。".to_string(),
             });
         }
@@ -656,7 +756,8 @@ pub fn handle_actor_move_5m_intent(
         } else {
             0.12
         };
-        let (moving, blocked) = advance_along_walk_5m_path(world, a, dt_s, now_ms);
+        let (moving, blocked) =
+            advance_along_walk_5m_path_with_bodies(world, a, dt_s, now_ms, None, bodies);
         let [fx, fy] = a.world_5m_xy.unwrap_or([cur[0] as f32, cur[1] as f32]);
         let (wait_cancel, wait_msg) = check_waiting_transit_leave(a, fx, fy);
         a.mark_mutated();
@@ -671,6 +772,9 @@ pub fn handle_actor_move_5m_intent(
             goal,
             path_len: a.walk_5m_path.len(),
             waiting_cancelled: wait_cancel,
+            entered_door: false,
+            active_door: None,
+            visible_actors: None,
             msg: wait_msg.unwrap_or_else(|| {
                 if blocked {
                     "前方受阻停步。".to_string()
@@ -693,6 +797,7 @@ pub fn handle_actor_move_5m_intent(
             return Err("無效的移動方向。".to_string());
         }
         a.walk_5m_path.clear();
+        a.walk_5m_pending_door = None;
         a.walk_5m_run = run;
         let dt_s = if a.walk_5m_last_tick_ms > 0 && now_ms > a.walk_5m_last_tick_ms {
             ((now_ms - a.walk_5m_last_tick_ms) as f64 / 1000.0).clamp(0.03, 0.35)
@@ -703,7 +808,7 @@ pub fn handle_actor_move_5m_intent(
         let slope = terrain_slope_factor_5m(world, cur[0], cur[1]);
         let step_tiles = ((base_speed * slope) / TILE_M) * dt_s;
         let ([nx, ny], ang, blocked) =
-            step_5m_dir(world, cur[0], cur[1], fdx, fdy, step_tiles, false);
+            step_5m_dir_with_bodies(world, cur[0], cur[1], fdx, fdy, step_tiles, false, bodies);
         let moved = (nx - cur[0]).hypot(ny - cur[1]) > 1e-4;
         a.world_5m_xy = Some([nx as f32, ny as f32]);
         a.walk_5m_angle = ang as f32;
@@ -723,9 +828,12 @@ pub fn handle_actor_move_5m_intent(
             goal: None,
             path_len: 0,
             waiting_cancelled: wait_cancel,
+            entered_door: false,
+            active_door: None,
+            visible_actors: None,
             msg: wait_msg.unwrap_or_else(|| {
                 if blocked {
-                    "前方有牆垣、建物或水域阻隔。".to_string()
+                    "前方有牆垣、建物、水域或行人阻隔。".to_string()
                 } else {
                     "邁步前行。".to_string()
                 }
@@ -734,6 +842,16 @@ pub fn handle_actor_move_5m_intent(
     }
 
     Err(format!("未知的 5m 移動模式：{mode}"))
+}
+
+/// 不附帶周遭人物清單之相容包裝（供單元測試直接呼叫）。
+pub fn handle_actor_move_5m_intent(
+    world: &CompiledTown5mWorld,
+    doc: &WorldStaticDoc,
+    a: &mut UnifiedMindBody,
+    input: Move5mIntentInput<'_>,
+) -> Result<Walk5mStatePayload, String> {
+    handle_actor_move_5m_intent_with_bodies(world, doc, a, input, &[])
 }
 
 
@@ -958,12 +1076,14 @@ mod tests {
             world,
             &doc,
             a,
-            "intent_5m",
-            Some(cx as f32 + 4.5),
-            Some(cy as f32 + 0.5),
-            true,
-            1_760_000_005_000,
-            clk.real_unix,
+            Move5mIntentInput {
+                mode: "intent_5m",
+                gx: Some(cx as f32 + 4.5),
+                gy: Some(cy as f32 + 0.5),
+                run: true,
+                now_ms: 1_760_000_005_000,
+                real_unix: clk.real_unix,
+            },
         )
         .expect("intent_5m on market avenue");
         assert!(start.moving);
@@ -978,12 +1098,14 @@ mod tests {
                 world,
                 &doc,
                 a,
-                "step_5m",
-                None,
-                None,
-                true,
-                t_ms,
-                clk.real_unix,
+                Move5mIntentInput {
+                    mode: "step_5m",
+                    gx: None,
+                    gy: None,
+                    run: true,
+                    now_ms: t_ms,
+                    real_unix: clk.real_unix,
+                },
             )
             .expect("step_5m");
             assert!(can_stand_at_5m(world, f64::from(last.x), f64::from(last.y)));
@@ -1006,12 +1128,14 @@ mod tests {
                 world,
                 &doc,
                 a,
-                "vel_5m",
-                Some(0.0),
-                Some(-1.0),
-                true,
-                t_ms,
-                clk.real_unix,
+                Move5mIntentInput {
+                    mode: "vel_5m",
+                    gx: Some(0.0),
+                    gy: Some(-1.0),
+                    run: true,
+                    now_ms: t_ms,
+                    real_unix: clk.real_unix,
+                },
             )
             .expect("vel_5m");
             assert!(can_stand_at_5m(world, f64::from(st.x), f64::from(st.y)));
@@ -1026,12 +1150,14 @@ mod tests {
             world,
             &doc,
             a,
-            "stop_5m",
-            None,
-            None,
-            false,
-            t_ms + 100,
-            clk.real_unix,
+            Move5mIntentInput {
+                mode: "stop_5m",
+                gx: None,
+                gy: None,
+                run: false,
+                now_ms: t_ms + 100,
+                real_unix: clk.real_unix,
+            },
         )
         .expect("stop_5m");
         assert!(!stopped.moving);

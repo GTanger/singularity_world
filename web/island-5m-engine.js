@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r96';
+  var VER = '20261202r97';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -4346,176 +4346,28 @@
     var exits = Array.isArray(sc.exits) ? sc.exits : [];
     var indoorExits = exits.filter(function (ex) { return ex && ex.to && ex.to_indoor && ex.to_kind !== 'inn_room'; });
     var outdoorExits = exits.filter(function (ex) { return ex && ex.to && !ex.to_indoor; });
-    var townDoors = Array.isArray(sc.town_doors) ? sc.town_doors : [];
-    var nextTownDoorsSig = townDoors.length > 0
-      ? (townDoors.length + '|' + townDoors[0].node_id + '|' + townDoors[townDoors.length - 1].node_id)
+    // 1. Server-authoritative door signals (34 towns + 711 houses compiled 1:1 in Rust `town_5m_doors.rs` — ZERO client-side door solver!)
+    var serverDoorSignals = Array.isArray(sc.door_signals) ? sc.door_signals : [];
+    var nextTownDoorsSig = serverDoorSignals.length > 0
+      ? (serverDoorSignals.length + '|' + serverDoorSignals[0].node_id + '|' + serverDoorSignals[serverDoorSignals.length - 1].node_id)
       : ('exits|' + (sc.node_id || '') + '|' + indoorExits.length);
 
-    // Rebuild doors ONLY outdoors when settlement door catalog changes — NEVER wipe town doors while inside a room so exiting ANY house snaps cleanly to its exact doorstep!
-    if (!sc.indoor && !sc.dungeon && (nextTownDoorsSig !== liveState.townDoorsSig || (nodeChanged && townDoors.length === 0))) {
+    if (!sc.indoor && !sc.dungeon && (nextTownDoorsSig !== liveState.townDoorsSig || (nodeChanged && serverDoorSignals.length === 0))) {
       liveState.townDoorsSig = nextTownDoorsSig;
-      var wgh2 = shared.townBySlug.get('white_gull_harbor');
       liveState.sceneDoors = [];
       liveState.sceneDoorsByKey = new Map();
-      var boundNodeIds = new Set();
-
-      function pushSceneDoor(dObj) {
-        liveState.sceneDoors.push(dObj);
-        liveState.sceneDoorsByKey.set(dObj.tx + ',' + dObj.ty, dObj);
-        boundNodeIds.add(dObj.nodeId);
+      for (var dsi = 0; dsi < serverDoorSignals.length; dsi++) {
+        var sd = serverDoorSignals[dsi];
+        if (!sd || !sd.node_id) continue;
+        var normD = normalizeServerDoorSignal(sd);
+        liveState.sceneDoors.push(normD);
+        liveState.sceneDoorsByKey.set(normD.tx + ',' + normD.ty, normD);
       }
-
-      if (townDoors.length > 0) {
-        var mTownSlug = /^oi:([^:]+):/.exec(townDoors[0].node_id);
-        var activeTownSlug = mTownSlug ? mTownSlug[1] : null;
-        var activeTownObj = activeTownSlug ? shared.townBySlug.get(activeTownSlug) : null;
-        var activeTownBp = null;
-        if (activeTownObj) {
-          activeTownBp = shared.townBlueprints.get(activeTownSlug);
-        }
-
-        // 1. Bind permanent landmark shops first (exact fixed 5m coordinates across WGH, 4 regional towns, & 3 rural workshops!)
-        var resTownDoors = [];
-        for (var tdi = 0; tdi < townDoors.length; tdi++) {
-          var td = townDoors[tdi];
-          if (!td || !td.node_id) continue;
-          var permW = WGH_PERMANENT_SHOPS.find(function (s) { return s.nodeId === td.node_id; });
-          if (permW && wgh2) {
-            pushSceneDoor({
-              tx: wgh2.tile[0] + permW.dx,
-              ty: wgh2.tile[1] + permW.dy,
-              side: permW.door,
-              side2: permW.door2 || null,
-              bld: permW.bld,
-              label: shortName(td.name || permW.label),
-              nodeId: td.node_id,
-              streetId: td.street_id || '',
-            });
-            continue;
-          }
-          if (activeTownBp && activeTownBp.shopDoorsByKey && activeTownSlug) {
-            var subPrefix = 'oi:' + activeTownSlug + ':';
-            var subKey = td.node_id.indexOf(subPrefix) === 0 ? td.node_id.slice(subPrefix.length) : '';
-            if (subKey && activeTownBp.shopDoorsByKey.has(subKey)) {
-              var rd = activeTownBp.shopDoorsByKey.get(subKey);
-              pushSceneDoor({
-                tx: rd.tx, ty: rd.ty, side: rd.side, bld: rd.bld,
-                label: shortName(td.name || rd.label),
-                nodeId: td.node_id,
-                streetId: td.street_id || '',
-              });
-              continue;
-            }
-          }
-          resTownDoors.push(td);
-        }
-
-        // 2. Bind ALL residential houses deterministically 1-to-1 onto bp.houses nearest their street_id anchor
-        //    using round-robin across lanes so no alphabetically earlier lane can starve an adjacent lane!
-        if (resTownDoors.length > 0 && activeTownBp && Array.isArray(activeTownBp.houses) && activeTownBp.houses.length > 0) {
-          var bpHouses = activeTownBp.houses;
-          var usedH = new Uint8Array(bpHouses.length);
-          for (var ui = 0; ui < bpHouses.length; ui++) {
-            if (liveState.sceneDoorsByKey.has(bpHouses[ui].tx + ',' + bpHouses[ui].ty)) usedH[ui] = 1;
-          }
-          var fallbackCenter = activeTownObj ? [activeTownObj.tile[0] + 0.5, activeTownObj.tile[1] + 0.5] : anchor;
-          var laneGroups = new Map();
-          var laneOrder = [];
-          for (var gi = 0; gi < resTownDoors.length; gi++) {
-            var gk = resTownDoors[gi].street_id || '_default';
-            if (!laneGroups.has(gk)) { laneGroups.set(gk, []); laneOrder.push(gk); }
-            laneGroups.get(gk).push(resTownDoors[gi]);
-          }
-          var rrDoors = [];
-          var moreLeft = true;
-          for (var roundIdx = 0; moreLeft; roundIdx++) {
-            moreLeft = false;
-            for (var li2 = 0; li2 < laneOrder.length; li2++) {
-              var arrG = laneGroups.get(laneOrder[li2]);
-              if (roundIdx < arrG.length) {
-                rrDoors.push(arrG[roundIdx]);
-                if (roundIdx + 1 < arrG.length) moreLeft = true;
-              }
-            }
-          }
-          for (var rdi = 0; rdi < rrDoors.length; rdi++) {
-            var rtd = rrDoors[rdi];
-            var stAnchor = rtd.street_id ? resolveNodeAnchor(rtd.street_id, null) : fallbackCenter;
-            if (!stAnchor) stAnchor = fallbackCenter;
-            var wantOuter = !!(rtd.street_id && (
-              OUTER_TOWN_EXPANSION_OFFSETS[rtd.street_id] ||
-              rtd.street_id === 'oi:white_gull_harbor:south_suburb_st' ||
-              rtd.street_id === 'oi:white_gull_harbor:wagon_wright_ln' ||
-              rtd.street_id === 'oi:white_gull_harbor:outer_shipyard_ln' ||
-              rtd.street_id === 'oi:white_gull_harbor:salt_kiln_ln'
-            ));
-            var hasZoneMatch = false;
-            for (var zi = 0; zi < bpHouses.length; zi++) {
-              if (!usedH[zi] && !!bpHouses[zi].isOuter === wantOuter) { hasZoneMatch = true; break; }
-            }
-            var bestIdx = -1, bestDist = Infinity;
-            for (var hi = 0; hi < bpHouses.length; hi++) {
-              if (usedH[hi]) continue;
-              var bh = bpHouses[hi];
-              if (hasZoneMatch && !!bh.isOuter !== wantOuter) continue;
-              var hd = Math.hypot((bh.tx + 0.5) - stAnchor[0], (bh.ty + 0.5) - stAnchor[1]);
-              if (hd < bestDist - 1e-6 || (Math.abs(hd - bestDist) <= 1e-6 && bestIdx >= 0 && (bh.tx < bpHouses[bestIdx].tx || (bh.tx === bpHouses[bestIdx].tx && bh.ty < bpHouses[bestIdx].ty)))) {
-                bestDist = hd;
-                bestIdx = hi;
-              }
-            }
-            if (bestIdx >= 0) {
-              usedH[bestIdx] = 1;
-              var chosenH = bpHouses[bestIdx];
-              pushSceneDoor({
-                tx: chosenH.tx, ty: chosenH.ty, side: chosenH.door, bld: chosenH.bld,
-                label: shortName(rtd.name || '屋舍'),
-                nodeId: rtd.node_id,
-                streetId: rtd.street_id || '',
-              });
-            }
-          }
-        }
-      }
-
-      // 3. Fallback: bind any remaining non-town indoor exits (e.g. shrines/secret entrances outside the 34 towns)
-      var unboundIndoor = indoorExits.filter(function (iex) { return !boundNodeIds.has(iex.to); });
-      if (unboundIndoor.length > 0) {
-        var atx = Math.floor(anchor[0]), aty = Math.floor(anchor[1]);
-        var nearHouses = [];
-        for (var hy = aty - 7; hy <= aty + 7; hy++) {
-          for (var hx = atx - 7; hx <= atx + 7; hx++) {
-            if (liveState.sceneDoorsByKey.has(hx + ',' + hy)) continue;
-            var ht = sampleTileFull(hx, hy);
-            if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
-              nearHouses.push({ tx: hx, ty: hy, side: ht.door, bld: ht.bld, dist: Math.hypot(hx + 0.5 - anchor[0], hy + 0.5 - anchor[1]) });
-            }
-          }
-        }
-        nearHouses.sort(function (a, b) { return a.dist - b.dist || a.tx - b.tx || a.ty - b.ty; });
-        for (var ri = 0; ri < unboundIndoor.length && ri < nearHouses.length; ri++) {
-          var nh = nearHouses[ri];
-          var rex = unboundIndoor[ri];
-          pushSceneDoor({
-            tx: nh.tx, ty: nh.ty, side: nh.side, bld: nh.bld,
-            label: shortName(rex.to_name || '屋舍'),
-            nodeId: rex.to,
-            streetId: sc.node_id || '',
-          });
-        }
-      }
-
-      // Refresh pendingEnterDoor reference if preserved across an outdoor-to-outdoor street crossing
-      if (liveState.pendingEnterDoor) {
-        var matchedPending = null;
-        for (var pdi = 0; pdi < liveState.sceneDoors.length; pdi++) {
-          if (liveState.sceneDoors[pdi].nodeId === liveState.pendingEnterDoor.nodeId) {
-            matchedPending = liveState.sceneDoors[pdi];
-            break;
-          }
-        }
-        liveState.pendingEnterDoor = matchedPending;
-      }
+    }
+    if (!sc.indoor && !sc.dungeon) {
+      liveState.activeDoor = normalizeServerDoorSignal(sc.active_door);
+    } else {
+      liveState.activeDoor = null;
     }
 
     // Rebuild outdoor exits ONLY on node change (NEVER re-shuffle on 2s heartbeat!)
@@ -4553,108 +4405,16 @@
       });
     }
 
-    // Persistent NPC state keyed by immutable actor_id (ZERO teleport on 2s polls; real road-BFS street walking, ZERO jitter & ZERO snap-back!)
-    var people = Array.isArray(sc.npcs) ? sc.npcs : (Array.isArray(sc.people) ? sc.people : []);
-    var nowNpc = performance.now();
+    // Server-authoritative visible 5m actors (already culled to <= 56m + building/wall LOS in Rust `town_5m_visibility.rs` — ZERO client NPC AI or fake hiding!)
     var bigTeleport = !liveState.prevNodeId || Math.hypot(liveState.x - anchor[0], liveState.y - anchor[1]) > 45;
     if (bigTeleport) {
       liveState.npcMap.clear();
-      liveState.townCrowdMap.clear();
-      liveState.townCrowd = [];
+      liveState.scenePeople = [];
     }
-    var incomingIds = new Set();
-    var firstPopulate = (liveState.npcMap.size === 0);
-
-    people.slice(0, 14).forEach(function (p, idx) {
-      var pid = String(p.actor_id || p.id || p.resident_id || ('npc_' + idx));
-      incomingIds.add(pid);
-      var pname = String(p.name || p.label || '旅').trim();
-      var glyphSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
-      var glyph = glyphSrc.charAt(0) || '人';
-      var idSeed = 0;
-      for (var ci = 0; ci < pid.length; ci++) idSeed = ((idSeed * 31) + pid.charCodeAt(ci)) | 0;
-      idSeed = Math.abs(idSeed);
-
-      var existing = liveState.npcMap.get(pid);
-      if (existing) {
-        existing.name = pname;
-        existing.glyph = glyph;
-        existing.isPlayerPeer = !!p.is_player;
-        existing.homeNode = p.home_node || existing.homeNode || '';
-        existing.workNode = p.work_node || existing.workNode || '';
-        existing.nextNode = p.next_node || '';
-        existing.nodeId = sc.node_id || existing.nodeId || '';
-        existing.leaving = false;
-        existing.missingSince = 0;
-        existing.anchorX = anchor[0];
-        existing.anchorY = anchor[1];
-        return;
-      }
-
-      // Seamless handoff from townCrowdMap if already walking nearby on the street (ZERO teleport!)
-      var fromCrowd = liveState.townCrowdMap.get(pid);
-      var spawnPos = null;
-      var initPath = [];
-      if (fromCrowd && Math.hypot(fromCrowd.x - anchor[0], fromCrowd.y - anchor[1]) <= 36) {
-        spawnPos = [fromCrowd.x, fromCrowd.y];
-        initPath = Array.isArray(fromCrowd.path) ? fromCrowd.path.slice() : [];
-        liveState.townCrowdMap.delete(pid);
-      } else {
-        spawnPos = pickSpacedStreetPoint(sc.node_id || '', anchor, p.home_node || '', p.work_node || '', idSeed, !firstPopulate);
-      }
-      var goalPt = pickNextStreetTarget(spawnPos[0], spawnPos[1], sc.node_id || '', anchor, p.home_node || '', p.work_node || '', p.next_node || '', idSeed, nowNpc);
-      if (initPath.length === 0 && goalPt) {
-        initPath = findStreetPath(spawnPos[0], spawnPos[1], goalPt[0], goalPt[1], idSeed, 220);
-      }
-      var initAng = initPath.length > 0 ? Math.atan2(initPath[0][1] - spawnPos[1], initPath[0][0] - spawnPos[0]) : 0;
-      liveState.npcMap.set(pid, {
-        id: pid,
-        nodeId: sc.node_id || '',
-        homeNode: p.home_node || '',
-        workNode: p.work_node || '',
-        nextNode: p.next_node || '',
-        name: pname,
-        glyph: glyph,
-        x: spawnPos[0],
-        y: spawnPos[1],
-        path: initPath,
-        anchorX: anchor[0],
-        anchorY: anchor[1],
-        angle: initAng,
-        walkPhase: 0,
-        isMoving: false,
-        speed: 0.96 + (idSeed % 5) * 0.10,
-        pauseUntil: firstPopulate ? (nowNpc + 1600 + (idSeed % 6) * 900) : (nowNpc + 200),
-        presenceAlpha: fromCrowd ? 1.0 : 0.0,
-        alpha: fromCrowd ? 1.0 : 0.0,
-        leaving: false,
-        missingSince: 0,
-        seed: idSeed,
-        isPlayerPeer: !!p.is_player,
-      });
-    });
-
-    // Departed NPCs: grace period before walking smoothly away along real road (NEVER instant pop or snap-back!)
-    liveState.npcMap.forEach(function (npc) {
-      if (!incomingIds.has(npc.id)) {
-        if (!npc.missingSince) npc.missingSince = nowNpc;
-        if (!npc.leaving && (nowNpc - npc.missingSince) > 4500) {
-          npc.leaving = true;
-          npc.pauseUntil = 0;
-          var exitPt = null;
-          if (liveState.sceneExits.length > 0) {
-            var bestEx = liveState.sceneExits[npc.seed % liveState.sceneExits.length];
-            exitPt = [bestEx.tx, bestEx.ty];
-          }
-          if (exitPt) {
-            npc.path = findStreetPath(npc.x, npc.y, exitPt[0], exitPt[1], npc.seed, 180);
-          }
-        }
-      }
-    });
-    liveState.scenePeople = Array.from(liveState.npcMap.values());
-    if (Array.isArray(sc.town_outdoor_npcs)) {
-      setTownOutdoorNpcs(sc.town_outdoor_npcs);
+    if (Array.isArray(sc.visible_5m_actors)) {
+      syncVisibleActorsFromServer(sc.visible_5m_actors);
+    } else if (sc.indoor || sc.dungeon) {
+      syncVisibleActorsFromServer([]);
     }
   }
 
@@ -4713,554 +4473,166 @@
     ctx.restore();
   }
 
-  // === REAL ROAD-NETWORK BFS & DOOR-TO-DOOR PEDESTRIAN ENGINE ===
-  // Replaces single-point street-blob wandering + straight-line wall banging + poll snap-back!
-  var _streetRoadCache = new Map();
-
-  function isUnderTreeCanopy(wx, wy) {
-    var nearTrees = queryTreesInRect(wx - 1.6, wy - 1.6, wx + 1.6, wy + 1.6);
-    for (var ti = 0; ti < nearTrees.length; ti++) {
-      var tr = nearTrees[ti];
-      var cRad = Math.max(0.65, ((tr.size_m || 4.5) / TILE_M) * 0.42);
-      if (Math.hypot(wx - tr.tx, wy - tr.ty) < cRad) return true;
-    }
-    return false;
-  }
-
-  function isStreetRoadTile(tx, ty) {
-    var t = sampleTileFull(tx, ty);
-    if (!t || t.bld !== BLD_NONE) return false;
-    var isRoadOrPier = !!(t.ov & (OV_ROAD_STONE | OV_ROAD_DIRT | OV_BRIDGE | OV_PIER));
-    if (!isRoadOrPier) return false;
-    if (!canStandAt(tx + 0.5, ty + 0.5)) return false;
-    if (isUnderTreeCanopy(tx + 0.5, ty + 0.5)) return false;
-    return true;
-  }
-
-  function findNearestRoadTile(wx, wy, maxR) {
-    var bx = Math.floor(wx), by = Math.floor(wy);
-    if (isStreetRoadTile(bx, by)) return [bx, by];
-    var lim = maxR || 7;
-    var best = null, bestD = Infinity;
-    for (var r = 1; r <= lim; r++) {
-      for (var dy = -r; dy <= r; dy++) {
-        for (var dx = -r; dx <= r; dx++) {
-          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-          if (isStreetRoadTile(bx + dx, by + dy)) {
-            var d = Math.hypot((bx + dx + 0.5) - wx, (by + dy + 0.5) - wy);
-            if (d < bestD) { bestD = d; best = [bx + dx, by + dy]; }
-          }
-        }
-      }
-      if (best) return best;
-    }
-    var fw = findNearestWalkable(wx, wy);
-    return [Math.floor(fw[0]), Math.floor(fw[1])];
-  }
-
-  function resolveRealDoorPoint(nodeId) {
-    if (!nodeId || typeof nodeId !== 'string') return null;
-    if (Array.isArray(liveState.sceneDoors) && liveState.sceneDoors.length > 0) {
-      for (var i = 0; i < liveState.sceneDoors.length; i++) {
-        var d = liveState.sceneDoors[i];
-        if (d.nodeId === nodeId) {
-          var dv = DOOR_VEC[d.side] || [0, 1];
-          var px = d.tx + 0.5 + dv[0];
-          var py = d.ty + 0.5 + dv[1];
-          if (canStandAt(px, py)) return [px, py];
-        }
-      }
-    }
-    var m = /^oi:([^:]+):(.+)$/.exec(nodeId);
-    if (m && shared.townBySlug && shared.townBySlug.has(m[1])) {
-      var tw = shared.townBySlug.get(m[1]);
-      var bp = shared.townBlueprints.get(m[1]);
-      if (bp) {
-        var hit = null;
-        if (bp.permanentDoors && bp.permanentDoors.size > 0) {
-          bp.permanentDoors.forEach(function (pd) { if (!hit && pd.nodeId === nodeId) hit = pd; });
-        }
-        if (!hit && bp.shopDoorsByKey && bp.shopDoorsByKey.has(m[2])) {
-          hit = bp.shopDoorsByKey.get(m[2]);
-        }
-        if (hit) {
-          var dv2 = DOOR_VEC[hit.side] || [0, 1];
-          var px2 = hit.tx + 0.5 + dv2[0];
-          var py2 = hit.ty + 0.5 + dv2[1];
-          if (canStandAt(px2, py2)) return [px2, py2];
-        }
-      }
-    }
-    return null;
-  }
-
-  function getStreetRoadTilesForNode(nodeId, fallbackAnchor) {
-    var key = (nodeId || '') + '|' + Math.round(fallbackAnchor[0]) + ',' + Math.round(fallbackAnchor[1]);
-    var cached = _streetRoadCache.get(key);
-    if (cached && cached.length > 0) return cached;
-    var out = [];
-    var seen = new Set();
-    var addTile = function (tx, ty) {
-      var k = tx + ',' + ty;
-      if (seen.has(k)) return;
-      seen.add(k);
-      out.push([tx, ty]);
+  // === PURE DISPLAY + REMOTE-CONTROL LAYER (ZERO client-side NPC AI, ZERO client-side LOS hiding, ZERO client-side door solver!) ===
+  function normalizeServerDoorSignal(sd) {
+    if (!sd || !sd.node_id) return null;
+    return {
+      doorId: sd.door_id || ('door:' + sd.node_id),
+      nodeId: sd.node_id,
+      label: shortName(sd.label || '屋舍'),
+      kind: sd.kind || 'house',
+      streetId: sd.street_id || '',
+      tx: Number(sd.tx) || 0,
+      ty: Number(sd.ty) || 0,
+      side: Number(sd.side) || DOOR_S,
+      side2: (typeof sd.side2 === 'number' && sd.side2 > 0) ? sd.side2 : null,
+      bld: Number(sd.bld) || 0,
+      standX: Number(sd.stand_x) || 0,
+      standY: Number(sd.stand_y) || 0,
+      canEnter: sd.can_enter !== false,
     };
-    // 1. Real house & shop doorfronts belonging to this street
-    if (nodeId && Array.isArray(liveState.sceneDoors)) {
-      for (var i = 0; i < liveState.sceneDoors.length; i++) {
-        var d = liveState.sceneDoors[i];
-        if (d.streetId === nodeId) {
-          var dv = DOOR_VEC[d.side] || [0, 1];
-          var fx = d.tx + dv[0], fy = d.ty + dv[1];
-          if (isStreetRoadTile(fx, fy)) addTile(fx, fy);
-        }
-      }
-    }
-    // 2. BFS along connected street/bridge/pier road tiles up to radius 9 tiles so crowd spreads along the ENTIRE street!
-    var seedTile = findNearestRoadTile(fallbackAnchor[0], fallbackAnchor[1], 7);
-    var q = [[seedTile[0], seedTile[1], 0]];
-    var vis = new Set([seedTile[0] + ',' + seedTile[1]]);
-    if (isStreetRoadTile(seedTile[0], seedTile[1])) addTile(seedTile[0], seedTile[1]);
-    var qi = 0;
-    while (qi < q.length && out.length < 56) {
-      var cur = q[qi++];
-      if (cur[2] >= 9) continue;
-      for (var dir = 0; dir < 4; dir++) {
-        var nx = cur[0] + DOOR_VEC[dir][0];
-        var ny = cur[1] + DOOR_VEC[dir][1];
-        var nk = nx + ',' + ny;
-        if (vis.has(nk)) continue;
-        vis.add(nk);
-        if (!isStreetRoadTile(nx, ny)) continue;
-        addTile(nx, ny);
-        q.push([nx, ny, cur[2] + 1]);
-      }
-    }
-    if (out.length === 0) out.push(seedTile);
-    if (_streetRoadCache.size > 256) _streetRoadCache.clear();
-    _streetRoadCache.set(key, out);
-    return out;
   }
 
-  function lanePointForTile(tx, ty, seed) {
-    var t = sampleTileFull(tx, ty);
-    var offX = ((seed % 5) - 2) * 0.11;
-    var offY = (((seed >> 3) % 5) - 2) * 0.11;
-    if (t && (t.ov & OV_PIER)) {
-      offX *= 0.45;
-      offY *= 0.45;
-    }
-    var wx = tx + 0.5 + offX;
-    var wy = ty + 0.5 + offY;
-    return canStandAt(wx, wy) ? [wx, wy] : [tx + 0.5, ty + 0.5];
-  }
+  function syncVisibleActorsFromServer(rawList) {
+    var list = Array.isArray(rawList) ? rawList : [];
+    var incomingIds = new Set();
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      if (!a) continue;
+      var pid = String(a.id || a.actor_id || '');
+      if (!pid || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+      incomingIds.add(pid);
+      var pname = String(a.name || a.role || '旅').trim();
+      var gSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
+      var glyph = a.glyph || gSrc.charAt(0) || '人';
+      var col = a.color || pickResidentTunicColor(a.role, a.race, pid.length);
+      var targetSight = (typeof a.sight_alpha === 'number' && isFinite(a.sight_alpha)) ? a.sight_alpha : 1.0;
 
-  function isSpotCrowdedByOthers(wx, wy, ignoreId, minSpacing) {
-    var thr = minSpacing || 0.46;
-    var hit = false;
-    if (liveState.townCrowdMap && liveState.townCrowdMap.size > 0) {
-      liveState.townCrowdMap.forEach(function (tc, k) {
-        if (hit || k === ignoreId) return;
-        if (Math.hypot(tc.x - wx, tc.y - wy) < thr) hit = true;
-      });
-      if (hit) return true;
-    }
-    if (liveState.npcMap && liveState.npcMap.size > 0) {
-      liveState.npcMap.forEach(function (sp, k) {
-        if (hit || k === ignoreId) return;
-        if (Math.hypot(sp.x - wx, sp.y - wy) < thr) hit = true;
-      });
-      if (hit) return true;
-    }
-    return false;
-  }
-
-  function pickSpacedStreetPoint(nodeId, fallbackAnchor, homeNode, workNode, seed, preferOuterEdge) {
-    // Prefer real work/home doorfront if right along this street
-    var doorCand = resolveRealDoorPoint(workNode) || resolveRealDoorPoint(homeNode);
-    if (doorCand && Math.hypot(doorCand[0] - fallbackAnchor[0], doorCand[1] - fallbackAnchor[1]) <= 12) {
-      if (!isSpotCrowdedByOthers(doorCand[0], doorCand[1], '', 0.45)) return doorCand;
-    }
-    var roadTiles = getStreetRoadTilesForNode(nodeId, fallbackAnchor);
-    var n = roadTiles.length;
-    var best = null;
-    for (var tries = 0; tries < Math.min(18, n); tries++) {
-      var idx = (seed + tries * 7) % n;
-      var rt = roadTiles[idx];
-      if (preferOuterEdge && tries < 6 && Math.hypot(rt[0] + 0.5 - fallbackAnchor[0], rt[1] + 0.5 - fallbackAnchor[1]) < 3.0) {
-        continue;
-      }
-      var pt = lanePointForTile(rt[0], rt[1], seed + tries);
-      if (!best) best = pt;
-      if (!isSpotCrowdedByOthers(pt[0], pt[1], '', 0.48)) return pt;
-    }
-    return best || lanePointForTile(roadTiles[0][0], roadTiles[0][1], seed);
-  }
-
-  function findStreetPath(sx, sy, gx, gy, seed, maxExpansions) {
-    var st = findNearestRoadTile(sx, sy, 6);
-    var gt = findNearestRoadTile(gx, gy, 6);
-    var endPt = lanePointForTile(gt[0], gt[1], seed);
-    if (st[0] === gt[0] && st[1] === gt[1]) {
-      return Math.hypot(endPt[0] - sx, endPt[1] - sy) > 0.15 ? [endPt] : [];
-    }
-    var manhattan = Math.abs(gt[0] - st[0]) + Math.abs(gt[1] - st[1]);
-    if (manhattan > 44) return [];
-    var cap = maxExpansions || 260;
-    var startKey = st[0] + ',' + st[1];
-    var goalKey = gt[0] + ',' + gt[1];
-    var qx = [st[0]], qy = [st[1]];
-    var parent = new Map();
-    parent.set(startKey, null);
-    var found = false;
-    var qi = 0;
-    while (qi < qx.length && qi < cap) {
-      var cx0 = qx[qi], cy0 = qy[qi];
-      qi++;
-      var ck = cx0 + ',' + cy0;
-      if (ck === goalKey) { found = true; break; }
-      for (var d = 0; d < 4; d++) {
-        var nx = cx0 + DOOR_VEC[d][0];
-        var ny = cy0 + DOOR_VEC[d][1];
-        var nk = nx + ',' + ny;
-        if (parent.has(nk)) continue;
-        if (nk !== goalKey && !isStreetRoadTile(nx, ny)) continue;
-        parent.set(nk, ck);
-        qx.push(nx);
-        qy.push(ny);
+      var ex = liveState.npcMap.get(pid);
+      if (ex) {
+        ex.name = pname;
+        ex.glyph = glyph;
+        ex.color = col;
+        ex.isPlayerPeer = !!a.is_player;
+        ex.serverX = a.x;
+        ex.serverY = a.y;
+        ex.serverAngle = Number.isFinite(a.angle) ? a.angle : ex.serverAngle;
+        ex.serverMoving = !!a.moving;
+        ex.targetSightAlpha = targetSight;
+        ex.leaving = false;
+      } else {
+        liveState.npcMap.set(pid, {
+          id: pid,
+          actorId: a.actor_id || pid,
+          name: pname,
+          glyph: glyph,
+          color: col,
+          isPlayerPeer: !!a.is_player,
+          x: a.x,
+          y: a.y,
+          serverX: a.x,
+          serverY: a.y,
+          angle: Number.isFinite(a.angle) ? a.angle : 0,
+          serverAngle: Number.isFinite(a.angle) ? a.angle : 0,
+          walkPhase: 0,
+          isMoving: !!a.moving,
+          serverMoving: !!a.moving,
+          targetSightAlpha: targetSight,
+          alpha: 0.05,
+          leaving: false,
+        });
       }
     }
-    if (!found) return [];
-    var rev = [];
-    var curK = goalKey;
-    while (curK && curK !== startKey) {
-      var sp = curK.split(',');
-      rev.push([Number(sp[0]), Number(sp[1])]);
-      curK = parent.get(curK);
-    }
-    rev.reverse();
-    // Collapse collinear straight tiles into clean corner waypoints + final tile
-    var pts = [];
-    var prevX = st[0], prevY = st[1];
-    for (var i = 0; i < rev.length; i++) {
-      var tx = rev[i][0], ty = rev[i][1];
-      var isLast = (i === rev.length - 1);
-      if (!isLast) {
-        var nx2 = rev[i + 1][0], ny2 = rev[i + 1][1];
-        if ((tx - prevX) === (nx2 - tx) && (ty - prevY) === (ny2 - ty)) {
-          prevX = tx; prevY = ty;
-          continue;
-        }
+    // Actors dropped from server packet (walked behind a wall, beyond 56m, or entered a door) fade out cleanly & despawn
+    liveState.npcMap.forEach(function (npc, pid) {
+      if (!incomingIds.has(pid)) {
+        npc.leaving = true;
+        npc.targetSightAlpha = 0;
+        npc.serverMoving = false;
       }
-      pts.push(lanePointForTile(tx, ty, seed));
-      prevX = tx; prevY = ty;
-    }
-    return pts;
+    });
+    liveState.scenePeople = Array.from(liveState.npcMap.values());
   }
 
-  function pickNextStreetTarget(curX, curY, nodeId, anchor, homeNode, workNode, nextNode, seed, nowMs) {
-    // 1. Real backend next_node route step (if within walking distance in same town)
-    if (nextNode) {
-      var nDoor = resolveRealDoorPoint(nextNode) || resolveNodeAnchor(nextNode, null, true);
-      if (nDoor) {
-        var nd = Math.hypot(nDoor[0] - curX, nDoor[1] - curY);
-        if (nd > 0.8 && nd <= 32) return nDoor;
-      }
-    }
-    // 2. Alternate purposefully between real work doorfront, real home doorfront (if nearby in same town), and tiles along the full street
-    var phase = Math.floor(hash2(seed + 19, Math.floor(nowMs * 0.00015), 733) * 10);
-    if (phase < 3 && workNode) {
-      var wd = resolveRealDoorPoint(workNode);
-      if (wd && Math.hypot(wd[0] - curX, wd[1] - curY) > 1.2 && Math.hypot(wd[0] - curX, wd[1] - curY) <= 24) return wd;
-    } else if (phase < 5 && homeNode) {
-      var hd = resolveRealDoorPoint(homeNode);
-      if (hd && Math.hypot(hd[0] - curX, hd[1] - curY) > 1.2 && Math.hypot(hd[0] - curX, hd[1] - curY) <= 24) return hd;
-    }
-    // 3. Stroll smoothly to another road tile along the SAME street (spread along the entire street length, never a tight blob!)
-    var roadTiles = getStreetRoadTilesForNode(nodeId, anchor);
-    var len = roadTiles.length;
-    for (var tries = 0; tries < 8; tries++) {
-      var pickIdx = Math.floor(hash2(seed + tries * 17, Math.floor(nowMs * 0.0003) + tries * 31, 743) * len) % len;
-      var rt = roadTiles[pickIdx];
-      var pt = lanePointForTile(rt[0], rt[1], seed);
-      var dist = Math.hypot(pt[0] - curX, pt[1] - curY);
-      if (dist >= 1.8 && dist <= 14 && !isSpotCrowdedByOthers(pt[0], pt[1], '', 0.50)) return pt;
-    }
-    return null;
-  }
-
-  function advanceActorAlongPath(actor, dt, now, isLeaving) {
-    if (!actor.path || actor.path.length === 0) {
-      actor.isMoving = false;
-      actor.walkPhase = 0;
-      return false;
-    }
-    var wp = actor.path[0];
-    var dx = wp[0] - actor.x, dy = wp[1] - actor.y;
-    var dist = Math.hypot(dx, dy);
-    if (dist <= 0.14) {
-      actor.path.shift();
-      if (actor.path.length === 0) {
-        actor.isMoving = false;
-        actor.walkPhase = 0;
-        return true; // arrived cleanly!
-      }
-      return false;
-    }
-    var spd = ((isLeaving ? actor.speed * 1.15 : actor.speed) / TILE_M);
-    var step = Math.min(dist, spd * dt);
-    var ux = dx / dist, uy = dy / dist;
-    var nx = actor.x + ux * step, ny = actor.y + uy * step;
-    if (canStandAt(nx, ny)) {
-      actor.x = nx;
-      actor.y = ny;
-      actor.angle = Math.atan2(uy, ux);
-      actor.isMoving = true;
-      actor.walkPhase = (actor.walkPhase || 0) + dt * 5.2;
-      return false;
-    }
-    // Single-axis clean slide ONLY if it strictly reduces distance to waypoint (ZERO wall-corner oscillation!)
-    var moved = false;
-    if (Math.abs(dx) > 0.02 && canStandAt(nx, actor.y)) {
-      actor.x = nx; moved = true;
-    } else if (Math.abs(dy) > 0.02 && canStandAt(actor.x, ny)) {
-      actor.y = ny; moved = true;
-    }
-    if (moved) {
-      actor.angle = Math.atan2(uy, ux);
-      actor.isMoving = true;
-      actor.walkPhase = (actor.walkPhase || 0) + dt * 5.2;
-      return false;
-    }
-    // Blocked unexpectedly: stop cleanly instead of jittering in place!
-    actor.path = [];
-    actor.isMoving = false;
-    actor.walkPhase = 0;
-    actor.pauseUntil = now + 2600 + ((actor.seed * 41) % 2400);
-    return false;
-  }
-
+  // /world_atlas (Creator Observatory) static snapshot display — NEVER used for main-game visibility or AI!
   function setTownOutdoorNpcs(rawList) {
-    if (!shared.ready || !Array.isArray(rawList)) return;
-    var nowT = performance.now();
-    var seen = new Set();
+    if (!shared.ready || !Array.isArray(rawList)) return 0;
+    var nextMap = new Map();
     for (var i = 0; i < rawList.length; i++) {
       var p = rawList[i];
       if (!p || !p.node_id) continue;
       var pid = String(p.actor_id || p.id || '');
       if (!pid) continue;
-      if (liveState.npcMap.has(pid)) continue;
       var anc = (Number.isFinite(p.tx) && Number.isFinite(p.ty))
         ? [p.tx, p.ty]
         : resolveNodeAnchor(p.node_id, p.pos || null, true);
       if (!anc) continue;
-      seen.add(pid);
       var pname = String(p.name || p.role || '旅').trim();
       var gSrc = pname.indexOf('陌生的') === 0 ? pname.slice(3) : pname;
-      var glyph = gSrc.charAt(0) || '人';
+      var glyph = p.glyph || gSrc.charAt(0) || '人';
       var idSeed = 0;
       for (var ci = 0; ci < pid.length; ci++) idSeed = ((idSeed * 31) + pid.charCodeAt(ci)) | 0;
       idSeed = Math.abs(idSeed);
-      var col = pickResidentTunicColor(p.role, p.race, idSeed);
-
-      var ex = liveState.townCrowdMap.get(pid);
-      if (ex) {
-        ex.name = pname;
-        ex.glyph = glyph;
-        ex.color = col;
-        ex.homeNode = p.home_node || ex.homeNode || '';
-        ex.workNode = p.work_node || ex.workNode || '';
-        ex.nextNode = p.next_node || '';
-        ex.missingSince = 0;
-        if (ex.nodeId !== p.node_id) {
-          ex.nodeId = p.node_id;
-          ex.anchorX = anc[0];
-          ex.anchorY = anc[1];
-          // Same-town movement: ALWAYS walk cleanly via road BFS from current (ex.x, ex.y) — ZERO mid-walk snap-back!
-          var distToNew = Math.hypot(ex.x - anc[0], ex.y - anc[1]);
-          if (distToNew > 65) {
-            var spFar = pickSpacedStreetPoint(p.node_id, anc, ex.homeNode, ex.workNode, idSeed, false);
-            ex.x = spFar[0]; ex.y = spFar[1];
-            ex.path = [];
-            ex.isMoving = false;
-            ex.walkPhase = 0;
-          } else {
-            var newGoal = pickSpacedStreetPoint(p.node_id, anc, ex.homeNode, ex.workNode, idSeed, false);
-            ex.path = findStreetPath(ex.x, ex.y, newGoal[0], newGoal[1], idSeed, 260);
-            ex.pauseUntil = nowT;
-          }
-        }
-        continue;
-      }
-
-      var sp = pickSpacedStreetPoint(p.node_id, anc, p.home_node || '', p.work_node || '', idSeed, false);
-      var initTarget = pickNextStreetTarget(sp[0], sp[1], p.node_id, anc, p.home_node || '', p.work_node || '', p.next_node || '', idSeed, nowT);
-      var initPath = initTarget ? findStreetPath(sp[0], sp[1], initTarget[0], initTarget[1], idSeed, 200) : [];
-      liveState.townCrowdMap.set(pid, {
+      var col = p.color || pickResidentTunicColor(p.role, p.race, idSeed);
+      var prev = liveState.townCrowdMap.get(pid);
+      nextMap.set(pid, {
         id: pid,
         nodeId: p.node_id,
-        homeNode: p.home_node || '',
-        workNode: p.work_node || '',
-        nextNode: p.next_node || '',
         name: pname,
         glyph: glyph,
         color: col,
-        x: sp[0],
-        y: sp[1],
-        path: initPath,
-        anchorX: anc[0],
-        anchorY: anc[1],
-        angle: initPath.length > 0 ? Math.atan2(initPath[0][1] - sp[1], initPath[0][0] - sp[0]) : 0,
-        walkPhase: 0,
-        isMoving: false,
-        alpha: 1.0,
-        sightAlpha: computePlayerSightAlpha(sp[0], sp[1]),
-        missingSince: 0,
-        speed: 0.88 + (idSeed % 5) * 0.10,
-        pauseUntil: nowT + 1400 + ((idSeed * 53) % 3600),
-        seed: idSeed,
+        x: prev ? prev.x : anc[0],
+        y: prev ? prev.y : anc[1],
+        serverX: anc[0],
+        serverY: anc[1],
+        angle: Number.isFinite(p.angle) ? p.angle : (prev ? prev.angle : 0),
+        walkPhase: prev ? prev.walkPhase : 0,
+        isMoving: !!p.moving,
+        alpha: 0.96,
       });
     }
-    // Grace period (18s) before removing an NPC absent from a poll snapshot — eliminates poll-jitter pop/snap-back!
-    var stale = [];
-    liveState.townCrowdMap.forEach(function (v, k) {
-      if (!seen.has(k)) {
-        if (!v.missingSince) v.missingSince = nowT;
-        if (nowT - v.missingSince > 18000) stale.push(k);
-      }
-    });
-    for (var si = 0; si < stale.length; si++) liveState.townCrowdMap.delete(stale[si]);
-    liveState.townCrowd = Array.from(liveState.townCrowdMap.values());
+    liveState.townCrowdMap = nextMap;
+    liveState.townCrowd = Array.from(nextMap.values());
     return liveState.townCrowd.length;
   }
 
-  // Smooth per-frame NPC street walking + mortal proximity sight-radius & building/wall line-of-sight occlusion!
-  var NPC_SIGHT_INNER_TILES = 6.5;  // <= 32.5m: full crisp presence
-  var NPC_SIGHT_OUTER_TILES = 11.2; // 32.5m..56m: smooth fade-out into fog/distance; > 56m strictly invisible in main game!
-
-  function hasPlayerSightLine(wx, wy) {
-    var dx = wx - liveState.x;
-    var dy = wy - liveState.y;
-    var dist = Math.hypot(dx, dy);
-    if (dist <= 1.25) return true;
-    var steps = Math.min(22, Math.ceil(dist / 0.55));
-    var pTx = Math.floor(liveState.x), pTy = Math.floor(liveState.y);
-    var wTx = Math.floor(wx), wTy = Math.floor(wy);
-    var prevTx = pTx, prevTy = pTy;
-    for (var i = 1; i < steps; i++) {
-      var f = i / steps;
-      var tx = Math.floor(liveState.x + dx * f);
-      var ty = Math.floor(liveState.y + dy * f);
-      if (tx === prevTx && ty === prevTy) continue;
-      if ((tx === pTx && ty === pTy) || (tx === wTx && ty === wTy)) continue;
-      prevTx = tx; prevTy = ty;
-      var t = sampleTileFull(tx, ty);
-      if (t && (t.bld !== BLD_NONE || (t.ov & OV_WALL))) return false;
-    }
-    return true;
-  }
-
-  function computePlayerSightAlpha(wx, wy) {
-    if (!shared.ready) return 0;
-    var pDist = Math.hypot(wx - liveState.x, wy - liveState.y);
-    if (pDist > NPC_SIGHT_OUTER_TILES) return 0;
-    if (!hasPlayerSightLine(wx, wy)) return 0;
-    if (pDist <= NPC_SIGHT_INNER_TILES) return 1.0;
-    var t = (pDist - NPC_SIGHT_INNER_TILES) / (NPC_SIGHT_OUTER_TILES - NPC_SIGHT_INNER_TILES);
-    return 1 - (t * t * (3 - 2 * t));
-  }
-
-  function stepScenePeople(dt, now) {
-    if (liveState.townCrowd && liveState.townCrowd.length > 0) {
-      for (var ci = 0; ci < liveState.townCrowd.length; ci++) {
-        var tc = liveState.townCrowd[ci];
-        if (tc.missingSince) {
-          var fadeT = Math.max(0, 1 - (now - tc.missingSince) / 3500);
-          tc.alpha = fadeT;
-        } else if (tc.alpha < 1.0) {
-          tc.alpha = Math.min(1.0, (tc.alpha || 0) + dt * 1.4);
-        }
-        var tcSightTarget = computePlayerSightAlpha(tc.x, tc.y);
-        if (typeof tc.sightAlpha !== 'number') tc.sightAlpha = tcSightTarget;
-        tc.sightAlpha += (tcSightTarget - tc.sightAlpha) * Math.min(1, dt * 8.5);
-        if (now < (tc.pauseUntil || 0)) {
-          tc.isMoving = false;
-          tc.walkPhase = 0;
-          continue;
-        }
-        if (!tc.path || tc.path.length === 0) {
-          var nextPt = pickNextStreetTarget(tc.x, tc.y, tc.nodeId, [tc.anchorX, tc.anchorY], tc.homeNode, tc.workNode, tc.nextNode, tc.seed, now);
-          if (nextPt) {
-            tc.path = findStreetPath(tc.x, tc.y, nextPt[0], nextPt[1], tc.seed, 220);
-          }
-          if (!tc.path || tc.path.length === 0) {
-            tc.pauseUntil = now + 3200 + ((tc.seed * 67) % 3400);
-            tc.isMoving = false;
-            tc.walkPhase = 0;
-            continue;
-          }
-        }
-        var arrived = advanceActorAlongPath(tc, dt, now, false);
-        if (arrived) {
-          tc.pauseUntil = now + 2600 + ((tc.seed * 71 + Math.floor(now * 0.01)) % 4200);
-        }
-      }
-    }
+  function interpolateDisplayActors(dt) {
     if (!liveState.npcMap || liveState.npcMap.size === 0) return;
     var toDelete = null;
+    var posLerp = 1 - Math.exp(-12 * dt);
     liveState.npcMap.forEach(function (npc, pid) {
-      // 1. Smooth presence fade-in on arrival & fade-out on departure
+      var dx = npc.serverX - npc.x;
+      var dy = npc.serverY - npc.y;
+      var dist = Math.hypot(dx, dy);
+      if (dist > 6.0) {
+        npc.x = npc.serverX;
+        npc.y = npc.serverY;
+      } else if (dist > 0.003) {
+        npc.x += dx * posLerp;
+        npc.y += dy * posLerp;
+        npc.isMoving = true;
+        npc.walkPhase = (npc.walkPhase || 0) + dt * 6.0;
+      } else {
+        npc.isMoving = !!npc.serverMoving;
+        if (!npc.isMoving) npc.walkPhase = 0;
+      }
+      npc.angle = npc.serverAngle;
+
       if (npc.leaving) {
-        npc.presenceAlpha = Math.max(0, npc.presenceAlpha - dt * 0.72);
-        if (npc.presenceAlpha <= 0.01) {
+        npc.alpha = Math.max(0, (npc.alpha || 0) - dt * 3.6);
+        if (npc.alpha <= 0.01) {
           if (!toDelete) toDelete = [];
           toDelete.push(pid);
-          return;
         }
       } else {
-        npc.presenceAlpha = Math.min(1, npc.presenceAlpha + dt * 1.25);
+        var goalA = (typeof npc.targetSightAlpha === 'number') ? npc.targetSightAlpha : 1.0;
+        npc.alpha += (goalA - (npc.alpha || 0)) * Math.min(1, dt * 10);
       }
-
-      // 2. Smooth road-BFS street walking (ZERO wall-corner jitter, ZERO teleporting!)
-      if (npc.leaving || now >= (npc.pauseUntil || 0)) {
-        if (!npc.leaving && (!npc.path || npc.path.length === 0)) {
-          var nTarget = pickNextStreetTarget(npc.x, npc.y, npc.nodeId, [npc.anchorX, npc.anchorY], npc.homeNode, npc.workNode, npc.nextNode, npc.seed, now);
-          if (nTarget) {
-            npc.path = findStreetPath(npc.x, npc.y, nTarget[0], nTarget[1], npc.seed, 220);
-          }
-          if (!npc.path || npc.path.length === 0) {
-            npc.pauseUntil = now + 2800 + ((npc.seed * 73) % 3600);
-            npc.isMoving = false;
-            npc.walkPhase = 0;
-          }
-        }
-        var arr2 = advanceActorAlongPath(npc, dt, now, npc.leaving);
-        if (arr2 && !npc.leaving) {
-          npc.pauseUntil = now + 2800 + ((npc.seed * 73 + Math.floor(now * 0.01)) % 4200);
-        }
-      } else {
-        npc.isMoving = false;
-        npc.walkPhase = 0;
-      }
-
-      // 3. Proximity sight-radius (<= 56m) + building/wall line-of-sight fade around the player!
-      var targetAlpha = npc.presenceAlpha * computePlayerSightAlpha(npc.x, npc.y);
-      npc.alpha += (targetAlpha - npc.alpha) * Math.min(1, dt * 8.5);
     });
     if (toDelete) {
       for (var di = 0; di < toDelete.length; di++) liveState.npcMap.delete(toDelete[di]);
       liveState.scenePeople = Array.from(liveState.npcMap.values());
     }
-  }
-
-  function pickDoorSideForPlayer(d, fallbackSide) {
-    var s1 = (d && d.side) || fallbackSide;
-    if (!d || !d.side2) return s1;
-    var v1 = DOOR_VEC[s1], v2 = DOOR_VEC[d.side2];
-    var d1 = Math.hypot(liveState.x - (d.tx + 0.5 + v1[0] * 0.85), liveState.y - (d.ty + 0.5 + v1[1] * 0.85));
-    var d2 = Math.hypot(liveState.x - (d.tx + 0.5 + v2[0] * 0.85), liveState.y - (d.ty + 0.5 + v2[1] * 0.85));
-    return d2 < d1 ? d.side2 : s1;
   }
 
   function rememberEnterDoorSide(d) {
@@ -5269,26 +4641,6 @@
     } else {
       window.__OI_LAST_ENTER_SIDE = null;
     }
-  }
-
-  function detectActiveDoor() {
-    var best = null, bestD = Infinity;
-    for (var i = 0; i < liveState.sceneDoors.length; i++) {
-      var d = liveState.sceneDoors[i];
-      var sides = d.side2 ? [d.side, d.side2] : [d.side];
-      for (var si = 0; si < sides.length; si++) {
-        var dv = DOOR_VEC[sides[si]];
-        var doorX = d.tx + 0.5 + dv[0] * 0.5;
-        var doorY = d.ty + 0.5 + dv[1] * 0.5;
-        var outward = (liveState.x - doorX) * dv[0] + (liveState.y - doorY) * dv[1];
-        var lateral = Math.abs((liveState.x - doorX) * (-dv[1]) + (liveState.y - doorY) * dv[0]);
-        if (outward >= 0.04 && outward <= 0.55 && lateral <= 0.40) {
-          var dist = Math.hypot(outward, lateral);
-          if (dist < bestD) { bestD = dist; best = d; }
-        }
-      }
-    }
-    return best;
   }
 
   // 5m 碰撞裁決與 A* 尋路已全面收歸 Rust 伺服器權威（town_5m_collision.rs + town_5m_walk.rs）；
@@ -5333,6 +4685,23 @@
         liveState.targetX = ps.goal[0];
         liveState.targetY = ps.goal[1];
       }
+      if (Object.prototype.hasOwnProperty.call(ps, 'active_door')) {
+        liveState.activeDoor = normalizeServerDoorSignal(ps.active_door);
+      }
+      if (Array.isArray(ps.visible_actors)) {
+        syncVisibleActorsFromServer(ps.visible_actors);
+      }
+      if (ps.entered_door) {
+        liveState.serverMoving = false;
+        liveState.targetX = null;
+        liveState.targetY = null;
+        liveState.clickRun = false;
+        liveState.pendingEnterDoor = null;
+        liveState.pendingMoveNode = null;
+        liveState.pendingInspectProp = null;
+        liveState.activeDoor = null;
+        return;
+      }
 
       // Check pending prop inspection against authoritative server feet
       if (liveState.pendingInspectProp) {
@@ -5376,17 +4745,10 @@
         liveState.targetX = null;
         liveState.targetY = null;
         liveState.clickRun = false;
+        liveState.pendingEnterDoor = null;
         if (ps.blocked) {
-          liveState.pendingEnterDoor = null;
           liveState.pendingMoveNode = null;
           liveState.pendingInspectProp = null;
-        } else if (liveState.pendingEnterDoor) {
-          var enterD = liveState.pendingEnterDoor;
-          liveState.pendingEnterDoor = null;
-          if (Math.hypot(liveState.serverX - (enterD.tx + 0.5), liveState.serverY - (enterD.ty + 0.5)) <= 1.85) {
-            rememberEnterDoorSide(enterD);
-            onMoveNode(enterD.nodeId, liveState.serverX, liveState.serverY);
-          }
         } else if (liveState.pendingMoveNode) {
           var goN = liveState.pendingMoveNode;
           liveState.pendingMoveNode = null;
@@ -5399,27 +4761,37 @@
       }
     }
 
-    function sendIntentNow(mode, gx, gy, run) {
+    function sendIntentNow(mode, gx, gy, run, toNode) {
       if (!onMoveIntent5m || liveState.transit || isAtlas) return;
       if (liveState.serverIntentInFlight) {
-        if (mode === 'intent_5m' || mode === 'stop_5m') {
-          liveState.serverPendingIntent = { mode: mode, gx: gx, gy: gy, run: !!run };
+        if (mode === 'intent_5m' || mode === 'stop_5m' || mode === 'door_dock') {
+          liveState.serverPendingIntent = { mode: mode, gx: gx, gy: gy, run: !!run, toNode: toNode || '' };
         }
         return;
       }
       liveState.serverIntentInFlight = true;
       liveState.serverLastReqTs = performance.now();
-      Promise.resolve(onMoveIntent5m(mode, gx, gy, !!run)).then(function (res) {
+      Promise.resolve(onMoveIntent5m(mode, gx, gy, !!run, toNode || '')).then(function (res) {
         liveState.serverIntentInFlight = false;
         applyServerPos5m(res, performance.now());
         if (liveState.serverPendingIntent) {
           var nxt = liveState.serverPendingIntent;
           liveState.serverPendingIntent = null;
-          sendIntentNow(nxt.mode, nxt.gx, nxt.gy, nxt.run);
+          sendIntentNow(nxt.mode, nxt.gx, nxt.gy, nxt.run, nxt.toNode);
         }
       }).catch(function () {
         liveState.serverIntentInFlight = false;
       });
+    }
+
+    function dockDoorSignalNow(door, run) {
+      if (!door || !door.nodeId || liveState.transit || isAtlas) return;
+      rememberEnterDoorSide(door);
+      liveState.clickRun = !!run;
+      liveState.pendingMoveNode = null;
+      liveState.pendingEnterDoor = null;
+      liveState.pendingInspectProp = null;
+      sendIntentNow('door_dock', null, null, !!run, door.nodeId);
     }
 
     function setWalkGoal(toX, toY) {
@@ -5587,8 +4959,7 @@
     doorPrompt.addEventListener('click', function (e) {
       e.stopPropagation();
       if (!liveState.transit && liveState.activeDoor && liveState.activeDoor.nodeId) {
-        rememberEnterDoorSide(liveState.activeDoor);
-        onMoveNode(liveState.activeDoor.nodeId, liveState.x, liveState.y);
+        dockDoorSignalNow(liveState.activeDoor, false);
       }
     });
 
@@ -5781,31 +5152,21 @@
         }
       }
 
-      // 3. Tap house or tower doorway/sprite -> walk/run strictly to its street/pier-facing doorway!
+      // 3. Tap house or tower doorway/sprite -> send pure remote-control door_dock signal to Rust server!
       liveState.clickRun = isDouble;
       liveState.pendingMoveNode = null;
       liveState.pendingEnterDoor = null;
       liveState.pendingInspectProp = null;
       var htx = Math.floor(wx), hty = Math.floor(wy);
-      var ht = sampleTileFull(htx, hty);
-      if (ht.bld === BLD_NONE || ht.door === DOOR_NONE) {
+      var clickedDoor = liveState.sceneDoorsByKey.get(htx + ',' + hty) || null;
+      if (!clickedDoor) {
         var twDoor = findTowerDoorAtWorldPoint(wx, wy);
         if (twDoor) {
-          htx = twDoor.tx; hty = twDoor.ty;
-          ht = sampleTileFull(htx, hty);
+          clickedDoor = liveState.sceneDoorsByKey.get(twDoor.tx + ',' + twDoor.ty) || null;
         }
       }
-      if (ht.bld !== BLD_NONE && ht.door !== DOOR_NONE) {
-        var clickedDoor = liveState.sceneDoorsByKey.get(htx + ',' + hty) || null;
-        var chosenSide = pickDoorSideForPlayer(clickedDoor, ht.door);
-        var dv = DOOR_VEC[chosenSide];
-        var stepOff = (clickedDoor && clickedDoor.side2) ? 0.85 : 0.72;
-        var dGoalX = htx + 0.5 + dv[0] * stepOff;
-        var dGoalY = hty + 0.5 + dv[1] * stepOff;
-        setWalkGoal(dGoalX, dGoalY);
-        if (clickedDoor) {
-          liveState.pendingEnterDoor = clickedDoor;
-        }
+      if (clickedDoor && clickedDoor.nodeId) {
+        dockDoorSignalNow(clickedDoor, isDouble);
       } else {
         setWalkGoal(wx, wy);
       }
@@ -5832,8 +5193,7 @@
       var k = e.key.toLowerCase();
       if ((k === 'e' || k === 'enter') && liveState.activeDoor && liveState.activeDoor.nodeId) {
         e.preventDefault();
-        rememberEnterDoorSide(liveState.activeDoor);
-        onMoveNode(liveState.activeDoor.nodeId, liveState.x, liveState.y);
+        dockDoorSignalNow(liveState.activeDoor, false);
         return;
       }
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift'].indexOf(k) >= 0) {
@@ -6329,21 +5689,15 @@
           drawCartographicNameplate(ctx, np2.text, np2.x, np2.y, np2.isLandmark, np2.isActive, np2.align, np2.clampX);
         }
         var gameCrowdZoomAlpha = isAtlas ? 1.0 : Math.min(1, Math.max(0, (s - 18) / 8));
-        if (liveState.townCrowd && liveState.townCrowd.length > 0 && (isAtlas ? (s >= 7) : (gameCrowdZoomAlpha > 0.015))) {
+        if (isAtlas && liveState.townCrowd && liveState.townCrowd.length > 0 && s >= 7) {
           for (var tci = 0; tci < liveState.townCrowd.length; tci++) {
             var tc = liveState.townCrowd[tci];
             var tcAlpha = (tc.alpha === undefined ? 0.94 : tc.alpha * 0.94);
-            if (!isAtlas) {
-              if (Math.hypot(tc.x - liveState.x, tc.y - liveState.y) > NPC_SIGHT_OUTER_TILES) continue;
-              var tcSight = (typeof tc.sightAlpha === 'number') ? tc.sightAlpha : computePlayerSightAlpha(tc.x, tc.y);
-              tcAlpha *= tcSight * gameCrowdZoomAlpha;
-              if (tcAlpha <= 0.015) continue;
-            }
             var tcp = w2s(tc.x, tc.y);
             if (tcp[0] < -20 || tcp[0] > viewW + 20 || tcp[1] < -20 || tcp[1] > viewH + 20) continue;
             if (s >= 14) {
               drawHumanoidCircle(tcp[0], tcp[1], s, tc.glyph, false, tc.angle || 0, tc.isMoving ? (tc.walkPhase || 0) : 0, tcAlpha, tc.color);
-            } else if (isAtlas) {
+            } else {
               var mRad = Math.max(2.0, s * 0.22);
               ctx.save();
               ctx.fillStyle = 'rgba(20, 14, 9, 0.34)';
@@ -6360,12 +5714,11 @@
         }
         if (!isAtlas && gameCrowdZoomAlpha > 0.015) {
           liveState.scenePeople.forEach(function (npc) {
-            if (Math.hypot(npc.x - liveState.x, npc.y - liveState.y) > NPC_SIGHT_OUTER_TILES) return;
             var effNpcA = (npc.alpha || 0) * gameCrowdZoomAlpha;
             if (effNpcA <= 0.015) return;
             var np = w2s(npc.x, npc.y);
             if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, effNpcA);
+            drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, effNpcA, npc.color);
           });
         }
         if (s >= 44 && !isAtlas && !liveState.transit) {
@@ -7512,14 +6865,13 @@
             drawCartographicNameplate(ctx, np2d.text, np2d.x, np2d.y, np2d.isLandmark, np2d.isActive, np2d.align, np2d.clampX);
           }
 
-          // Ground-level live NPCs & Player (drawn BEFORE overhead tree canopies so characters naturally walk under foliage!)
+          // Ground-level live NPCs & Player (server-authoritative visible_5m_actors, drawn BEFORE overhead tree canopies!)
           if (!isAtlas) {
             liveState.scenePeople.forEach(function (npc) {
               if (npc.alpha <= 0.015) return;
-              if (Math.hypot(npc.x - liveState.x, npc.y - liveState.y) > NPC_SIGHT_OUTER_TILES) return;
               var np = w2s(npc.x, npc.y);
               if (np[0] < -30 || np[0] > viewW + 30 || np[1] < -30 || np[1] > viewH + 30) return;
-              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, npc.alpha);
+              drawHumanoidCircle(np[0], np[1], s, npc.glyph, false, npc.angle || 0, npc.isMoving ? (npc.walkPhase || 0) : 0, npc.alpha, npc.color);
             });
             drawHumanoidCircle(pp[0], pp[1], s, liveState.playerChar, true, liveState.angle, liveState.walkPhase, 1);
           }
@@ -7741,23 +7093,16 @@
         drawLiveVehicles(ctx, cam, viewW, viewH, performance.now(), drawnVehicles);
       }
 
-      // Live real outdoor residents: /world_atlas (isAtlas) sees entire island; main game (!isAtlas) strictly enforces 56m sight radius + wall/building occlusion + anti-ant-colony zoom fade!
-      var gameCrowdZoomAlpha2 = isAtlas ? 1.0 : Math.min(1, Math.max(0, (s - 18) / 8));
-      if (liveState.townCrowd && liveState.townCrowd.length > 0 && (isAtlas ? (s >= 7) : (gameCrowdZoomAlpha2 > 0.015))) {
+      // /world_atlas (Creator Observatory) snapshot residents — main game renders ONLY server-culled liveState.scenePeople!
+      if (isAtlas && liveState.townCrowd && liveState.townCrowd.length > 0 && s >= 7) {
         for (var tci2 = 0; tci2 < liveState.townCrowd.length; tci2++) {
           var tc2 = liveState.townCrowd[tci2];
           var tc2Alpha = (tc2.alpha === undefined ? 0.96 : tc2.alpha * 0.96);
-          if (!isAtlas) {
-            if (Math.hypot(tc2.x - liveState.x, tc2.y - liveState.y) > NPC_SIGHT_OUTER_TILES) continue;
-            var tc2Sight = (typeof tc2.sightAlpha === 'number') ? tc2.sightAlpha : computePlayerSightAlpha(tc2.x, tc2.y);
-            tc2Alpha *= tc2Sight * gameCrowdZoomAlpha2;
-            if (tc2Alpha <= 0.015) continue;
-          }
           var tcp2 = w2s(tc2.x, tc2.y);
           if (tcp2[0] < -20 || tcp2[0] > viewW + 20 || tcp2[1] < -20 || tcp2[1] > viewH + 20) continue;
           if (s >= 14) {
             drawHumanoidCircle(tcp2[0], tcp2[1], s, tc2.glyph, false, tc2.angle || 0, tc2.isMoving ? (tc2.walkPhase || 0) : 0, tc2Alpha, tc2.color);
-          } else if (isAtlas) {
+          } else {
             var mRad2 = Math.max(2.0, s * 0.22);
             ctx.save();
             ctx.fillStyle = 'rgba(20, 14, 9, 0.34)';
@@ -7906,7 +7251,7 @@
       try {
         if (shared.ready && !frozen && viewW > 10 && viewH > 10) {
           if (isInputOwner()) {
-            stepScenePeople(dt, now);
+            interpolateDisplayActors(dt);
           }
         if (isInputOwner()) {
           if (liveState.transit) {
@@ -7987,10 +7332,6 @@
               liveState.walkPhase += dt * ((liveState.clickRun || keys.has('shift')) ? 12 : 6.5);
             }
             liveState.angle = liveState.serverAngle;
-
-            // Strict front-doorway prompt (NEVER triggers from back/side walls!)
-            var nd = detectActiveDoor();
-            liveState.activeDoor = nd;
           }
         }
         var activeD = liveState.activeDoor;
@@ -8093,20 +7434,13 @@
         for (var di = 0; di < liveState.sceneDoors.length; di++) {
           var d = liveState.sceneDoors[di];
           if (d.nodeId === nodeId) {
-            var chosenS = pickDoorSideForPlayer(d, d.side);
-            var dv = DOOR_VEC[chosenS];
-            var sOff = d.side2 ? 0.85 : 0.72;
-            var tx = d.tx + 0.5 + dv[0] * sOff;
-            var ty = d.ty + 0.5 + dv[1] * sOff;
-            liveState.clickRun = !!runFast;
-            setWalkGoal(tx, ty);
-            liveState.pendingEnterDoor = d;
-            liveState.pendingMoveNode = null;
-            liveState.pendingInspectProp = null;
+            dockDoorSignalNow(d, !!runFast);
             cam.follow = true;
             if (cam.tilePx < MICRO_THRESHOLD_PX * 2) cam.tilePx = initNearPx;
             updateBtns();
-            return { ok: true, kind: 'door', label: d.label, distM: Math.round(Math.hypot(tx - liveState.x, ty - liveState.y) * TILE_M) };
+            var dTx = d.standX || (d.tx + 0.5);
+            var dTy = d.standY || (d.ty + 0.5);
+            return { ok: true, kind: 'door', label: d.label, distM: Math.round(Math.hypot(dTx - liveState.x, dTy - liveState.y) * TILE_M) };
           }
         }
         for (var ei = 0; ei < liveState.sceneExits.length; ei++) {

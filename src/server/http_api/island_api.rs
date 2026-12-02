@@ -220,9 +220,19 @@ pub async fn island_move_post(headers: HeaderMap, Json(body): Json<IslandMoveBod
     let payload = tokio::task::spawn_blocking(move || {
         let eng = global_island();
         let mode_trimmed = body.mode.trim();
-        if matches!(mode_trimmed, "intent_5m" | "step_5m" | "vel_5m" | "stop_5m") {
-            let (res, view_opt) =
-                eng.move_player_5m_intent(&pid, mode_trimmed, body.gx, body.gy, body.run, ms);
+        if matches!(
+            mode_trimmed,
+            "intent_5m" | "step_5m" | "vel_5m" | "stop_5m" | "door_dock"
+        ) {
+            let (res, view_opt) = eng.move_player_5m_intent(
+                &pid,
+                mode_trimmed,
+                body.to.trim(),
+                body.gx,
+                body.gy,
+                body.run,
+                ms,
+            );
             return match res {
                 Ok(pos_state) => {
                     let msg = pos_state.msg.clone();

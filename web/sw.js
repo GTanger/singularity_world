@@ -1,10 +1,10 @@
-// PWA Service Worker（v20261202r96：僅快取 Zone 1 公開登入外殼，Zone 2 遊戲資產受登入邊界保護）
-const CACHE = 'sw-shell-v20261202r96';
+// PWA Service Worker（v20261202r97：僅快取 Zone 1 公開登入外殼，Zone 2 遊戲資產受登入邊界保護）
+const CACHE = 'sw-shell-v20261202r97';
 const CORE_ASSETS = [
   '/',
   '/index.html',
-  '/island-ui.css?v=20261202r96',
-  '/island-ui.js?v=20261202r96',
+  '/island-ui.css?v=20261202r97',
+  '/island-ui.js?v=20261202r97',
   '/icon.svg',
   '/manifest.webmanifest'
 ];

@@ -400,6 +400,22 @@ pub fn spawn_simulation_main_loop(sessions: Arc<SessionStore>, hub: Arc<Hub>, cf
     }));
     let tick_ms = cfg.tick_interval_ms.max(1);
     let hub = Arc::clone(&hub);
+    // 5 Hz 活躍線上玩家氣泡 5m NPC 統一物理推進（純記憶體快路徑，無活躍戶外玩家時零消耗）
+    tokio::spawn(async move {
+        let mut bubble_interval = tokio::time::interval(std::time::Duration::from_millis(200));
+        bubble_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            bubble_interval.tick().await;
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::grid::outer_island::global_island().tick_active_5m_bubble(now_ms);
+            })
+            .await;
+        }
+    });
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(tick_ms));
         loop {

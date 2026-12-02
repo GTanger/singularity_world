@@ -70,7 +70,7 @@
       return Promise.resolve(true);
     }
     if (mapEnginesPromise) return mapEnginesPromise;
-    var ver = window.__OI_ASSET_VER || '20261202r96';
+    var ver = window.__OI_ASSET_VER || '20261202r97';
     var files = [
       'town-basemaps.js?v=' + ver,
       'static-node-map.js?v=' + ver,
@@ -1081,10 +1081,10 @@
     });
   }
 
-  function sendMove5mIntent(mode, gx, gy, run) {
+  function sendMove5mIntent(mode, gx, gy, run, toNode) {
     if (!appState.authed || appState.moveInFlight) return Promise.resolve(null);
     var payload = {
-      to: '',
+      to: (typeof toNode === 'string') ? toNode : '',
       mode: mode,
       run: !!run
     };
@@ -1094,7 +1094,7 @@
       if (res && res.view) {
         applyServerView(res.view, false);
       }
-      if (res && res.msg && (!res.ok || res.msg.indexOf('取消候車') >= 0)) {
+      if (res && res.msg && (!res.ok || /推門走入|取消候車|攔住|阻|對峙|無法/.test(res.msg))) {
         showToast(res.msg);
       }
       return res;

@@ -289,11 +289,18 @@ pub fn build_live_scene_happenings(
     let Some(occ) = delta.node_occupants.get(&node.id) else {
         return Vec::new();
     };
+    let world5m = super::town_5m_world::compiled_town_5m_world();
     let present: Vec<&UnifiedMindBody> = occ
         .iter()
         .filter(|&id| id != &viewer.actor_id)
         .filter_map(|id| delta.actors.get(id))
-        .filter(|a| a.alive && a.setup_done && a.controller_id.is_none() && a.node_id == node.id)
+        .filter(|a| {
+            a.alive
+                && a.setup_done
+                && a.controller_id.is_none()
+                && a.node_id == node.id
+                && super::town_5m_visibility::is_actor_visible_to_viewer_5m(world5m, doc, viewer, a)
+        })
         .collect();
     if present.is_empty() {
         return Vec::new();
