@@ -299,13 +299,73 @@ pub const CORE_EXPANSION_DISTRICTS: &[ExpansionDistrictSpec] = &[
 
 pub const RURAL_EXPANSION_HOUSES_PER_BURG: usize = 3;
 
+/// 白鷗港城內連排增密單一真相：將南門外四坊共 44 戶（264 人）直接遷入石牆內既有十條老巷，
+/// 其餘 42 戶（252 人）暫留南門外關廂（保留待後續分流衛星村）。
+/// 回傳 `(inner_street_id, inner_alley_name_zh, local_house_num)`。
+pub fn wgh_relocated_inner_alley_for_house(
+    house_id: &str,
+) -> Option<(&'static str, &'static str, usize)> {
+    let suffix = house_id.strip_prefix("oi:white_gull_harbor:")?;
+    if let Some(n_str) = suffix.strip_prefix("south_suburb_h_")
+        && let Ok(idx) = n_str.parse::<usize>()
+    {
+        return match idx {
+            11..=14 => Some(("oi:white_gull_harbor:lantern_ln", "石燈巷", idx - 10)),
+            15..=18 => Some(("oi:white_gull_harbor:old_well_ln", "老井巷", idx - 14)),
+            19..=22 => Some(("oi:white_gull_harbor:south_wall_ln", "南牆根巷", idx - 18)),
+            _ => None,
+        };
+    }
+    if let Some(n_str) = suffix.strip_prefix("wagon_wright_h_")
+        && let Ok(idx) = n_str.parse::<usize>()
+    {
+        return match idx {
+            9..=12 => Some(("oi:white_gull_harbor:iron_anvil_ln", "鐵砧巷", idx - 8)),
+            13..=16 => Some(("oi:white_gull_harbor:cooper_ln", "桶匠巷", idx - 12)),
+            17..=20 => Some(("oi:white_gull_harbor:copper_ln", "銅幣巷", idx - 16)),
+            _ => None,
+        };
+    }
+    if let Some(n_str) = suffix.strip_prefix("outer_shipyard_h_")
+        && let Ok(idx) = n_str.parse::<usize>()
+    {
+        return match idx {
+            11..=14 => Some(("oi:white_gull_harbor:sail_ln", "船帆巷", idx - 10)),
+            15..=18 => Some(("oi:white_gull_harbor:rope_ln", "繩索巷", idx - 14)),
+            19..=22 => Some(("oi:white_gull_harbor:seabreeze_ln", "海風巷", idx - 18)),
+            _ => None,
+        };
+    }
+    if let Some(n_str) = suffix.strip_prefix("salt_kiln_h_")
+        && let Ok(idx) = n_str.parse::<usize>()
+    {
+        return match idx {
+            15..=22 => Some(("oi:white_gull_harbor:salted_fish_ln", "鹹魚巷", idx - 14)),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// 判斷一棟白鷗港民宅是否仍屬南門外關廂（已遷入城牆內老巷之 44 戶回傳 false）。
+pub fn wgh_is_outer_suburb_house(home_node: &str) -> bool {
+    if wgh_relocated_inner_alley_for_house(home_node).is_some() {
+        return false;
+    }
+    home_node.starts_with("oi:white_gull_harbor:")
+        && (home_node.contains("south_suburb_h_")
+            || home_node.contains("wagon_wright_h_")
+            || home_node.contains("outer_shipyard_h_")
+            || home_node.contains("salt_kiln_h_"))
+}
+
 fn push_exit_unique(node: &mut SpatialNodeDef, exit: NodeExitDef) {
     if !node.exits.iter().any(|e| e.to == exit.to) {
         node.exits.push(exit);
     }
 }
 
-/// 在 `load_static_world_doc()` 載入底稿後，確定性注入白鷗港城外關廂、兩座關廂商業飯寮、四鎮外擴坊巷與 29 鄉村農漁舍。
+/// 在 `load_static_world_doc()` 載入底稿後，確定性注入白鷗港城內連排新宅＋城外精簡關廂、兩座關廂商業飯寮、四鎮外擴坊巷與 29 鄉村農漁舍。
 pub fn augment_world_doc_for_population_v6(doc: &mut WorldStaticDoc) {
     if doc.nodes.contains_key("oi:white_gull_harbor:south_suburb_st") {
         return;
@@ -337,6 +397,57 @@ pub fn augment_world_doc_for_population_v6(doc: &mut WorldStaticDoc) {
 
         for idx in 1..=spec.house_count {
             let hid = format!("oi:{}:{}_{idx:02}", spec.town_slug, spec.house_prefix);
+            if let Some((inner_st_id, inner_alley_zh, local_num)) =
+                wgh_relocated_inner_alley_for_house(&hid)
+                && let Some((inner_pos, inner_name)) = doc
+                    .nodes
+                    .get(inner_st_id)
+                    .map(|n| (n.pos, n.name.clone()))
+            {
+                let hname = format!("白鷗港・{inner_alley_zh}新宅{local_num}號");
+                let side = if local_num % 2 == 0 { 1.0 } else { -1.0 };
+                let step = ((local_num - 1) / 2) as f64;
+                let hpos = [inner_pos[0] + side * 0.08, inner_pos[1] + step * 0.03];
+                doc.nodes.insert(
+                    hid.clone(),
+                    SpatialNodeDef {
+                        id: hid.clone(),
+                        cell_id: spec.cell_id,
+                        name: hname.clone(),
+                        kind: "house".to_string(),
+                        desc: format!(
+                            "白鷗港石牆內{inner_alley_zh}連排擴建的防潮石木民宅，厚重松木板門緊貼街石，出門幾步便是市集、工坊與深水港埠。"
+                        ),
+                        pos: hpos,
+                        indoor: true,
+                        dungeon: false,
+                        map_xy: None,
+                        exits: vec![NodeExitDef {
+                            to: inner_st_id.to_string(),
+                            dir: "out".to_string(),
+                            to_name: inner_name,
+                            kind: "door".to_string(),
+                            milestone_zh: String::new(),
+                            env_gate: String::new(),
+                        }],
+                    },
+                );
+                if let Some(inner_st) = doc.nodes.get_mut(inner_st_id) {
+                    push_exit_unique(
+                        inner_st,
+                        NodeExitDef {
+                            to: hid,
+                            dir: "in".to_string(),
+                            to_name: hname,
+                            kind: "door".to_string(),
+                            milestone_zh: String::new(),
+                            env_gate: String::new(),
+                        },
+                    );
+                }
+                continue;
+            }
+
             let hname = format!("{}・{}{idx}號", town_title_zh(spec.town_slug), spec.house_label_prefix);
             let side = if idx % 2 == 0 { 1.0 } else { -1.0 };
             let step = ((idx - 1) / 2) as f64;

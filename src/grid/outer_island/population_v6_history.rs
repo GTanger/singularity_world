@@ -336,7 +336,7 @@ fn contains_legacy_boilerplate(bio: &str) -> bool {
 }
 
 /// 為極少數單戶孤村或 `island_born` 新生代補齊合規白話第二段（完全取自個人真實血親、家世與開服後親歷，零罐頭重複句）
-fn build_enriched_fallback_bio(
+pub(super) fn build_enriched_fallback_bio(
     doc: &WorldStaticDoc,
     a: &UnifiedMindBody,
     actor_arcs: &[super::causal_arc_catalog::CanonicalArcFact],

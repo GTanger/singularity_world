@@ -19,7 +19,10 @@ use super::household_economy::{
 use super::mind::CognitiveMind;
 use super::movement::add_carry_item;
 use super::population_v6_history::generate_family_member_name;
-use super::population_v6_nodes::{CORE_EXPANSION_DISTRICTS, RURAL_EXPANSION_HOUSES_PER_BURG};
+use super::population_v6_nodes::{
+    CORE_EXPANSION_DISTRICTS, RURAL_EXPANSION_HOUSES_PER_BURG,
+    wgh_relocated_inner_alley_for_house,
+};
 use super::sim_tick::default_tool_for_role;
 use super::supply_transfer::town_safe_ration_reserve;
 use super::types::{IslandWorldDelta, UnifiedMindBody, WorldStaticDoc};
@@ -365,6 +368,9 @@ pub fn apply_population_v6_upgrade(
             if !doc.nodes.contains_key(&house_id) {
                 continue;
             }
+            let effective_street_id = wgh_relocated_inner_alley_for_house(&house_id)
+                .map(|(inner_st, _, _)| inner_st)
+                .unwrap_or(street_id.as_str());
             let hh_id = format!("hh:{}:v6_{}_{h_idx:02}", spec.town_slug, spec.house_prefix);
             let hh_hash = splitmix64(
                 0x6000_0000_0000_0000u64 ^ ((spec.cell_id as u64) << 20) ^ (seq.wrapping_mul(131)),
@@ -399,11 +405,12 @@ pub fn apply_population_v6_upgrade(
                     seed,
                     &mut used_names,
                 );
-                let work_node = work_node_for_new_actor(doc, spec.town_slug, &street_id, role);
+                let work_node =
+                    work_node_for_new_actor(doc, spec.town_slug, effective_street_id, role);
                 let start_node = if is_night || m_idx == 5 {
                     house_id.clone()
                 } else {
-                    street_id.clone()
+                    effective_street_id.to_string()
                 };
                 let init_copper = initial_copper_for_role(role, m_idx);
 
@@ -648,4 +655,116 @@ pub fn apply_population_v6_upgrade(
     delta.rebuild_indexes();
     delta.extras_dirty = true;
     spawned
+}
+
+fn is_wgh_outer_suburb_street(nid: &str) -> bool {
+    matches!(
+        nid,
+        "oi:white_gull_harbor:south_suburb_st"
+            | "oi:white_gull_harbor:wagon_wright_ln"
+            | "oi:white_gull_harbor:outer_shipyard_ln"
+            | "oi:white_gull_harbor:salt_kiln_ln"
+    )
+}
+
+/// 冪等線上熱遷移（`wgh_infill_v1`）：將白鷗港南門外 44 戶（264 人）正式遷入石牆內十條老巷，
+/// 同步更新其工作節點、城內路徑記憶、家世註記與人物列傳，零銅幣漂移且完整保留既有物件與人際關係。
+pub fn apply_wgh_inner_infill_v1_upgrade(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    is_night: bool,
+) -> usize {
+    let wgh_public_nodes: Vec<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, nd)| nd.cell_id == 4616 && !nd.indoor && !nd.dungeon)
+        .map(|(nid, _)| nid.clone())
+        .collect();
+
+    let mut head_by_hh: BTreeMap<String, String> = BTreeMap::new();
+    for a in delta.actors.values() {
+        if a.controller_id.is_some() || a.actor_id.starts_with("pl:") || !a.alive {
+            continue;
+        }
+        if a.household_bond == "當家屋主" || a.household_bond == "一家之主" {
+            head_by_hh.insert(a.household_id.clone(), a.display_name.clone());
+        } else {
+            head_by_hh
+                .entry(a.household_id.clone())
+                .or_insert_with(|| a.display_name.clone());
+        }
+    }
+
+    let moved_ids: Vec<(String, &'static str, &'static str)> = delta
+        .actors
+        .iter()
+        .filter_map(|(aid, a)| {
+            if a.controller_id.is_some() || aid.starts_with("pl:") || !a.alive {
+                return None;
+            }
+            let (inner_st, inner_alley_zh, _) = wgh_relocated_inner_alley_for_house(&a.home_node)?;
+            Some((aid.clone(), inner_st, inner_alley_zh))
+        })
+        .collect();
+
+    if moved_ids.is_empty() {
+        return 0;
+    }
+
+    for (aid, inner_st, inner_alley_zh) in &moved_ids {
+        let Some(act) = delta.actors.get_mut(aid) else {
+            continue;
+        };
+        if is_wgh_outer_suburb_street(&act.work_node) {
+            act.work_node = work_node_for_new_actor(doc, "white_gull_harbor", inner_st, &act.role);
+        }
+        if is_wgh_outer_suburb_street(&act.node_id) {
+            act.node_id = if is_night {
+                act.home_node.clone()
+            } else {
+                (*inner_st).to_string()
+            };
+        }
+        let head_name = head_by_hh
+            .get(&act.household_id)
+            .cloned()
+            .unwrap_or_else(|| act.display_name.clone());
+        act.ancestor_note_zh = format!(
+            "{head_name}一門原居白鷗港南門外坊，後隨港城增密遷入石牆內{inner_alley_zh}連排石木宅院安身立業"
+        );
+        let home_clone = act.home_node.clone();
+        let work_clone = act.work_node.clone();
+        let cur_clone = act.node_id.clone();
+        act.mind.seed_local_map_knowledge(
+            &home_clone,
+            &work_clone,
+            4616,
+            wgh_public_nodes.iter().map(String::as_str),
+        );
+        act.mind.record_footstep(&cur_clone, 4616);
+        let next_ltm_rev = act.mind.ltm.rev().saturating_add(1);
+        act.mind.ltm.set_rev(next_ltm_rev);
+        act.mark_mutated();
+    }
+
+    // 重鑄這 264 名遷入戶之人物列傳，使宅院門牌與城內老巷完全對齊並通過文學守門員
+    let (_all_arcs, arcs_by_actor) = super::causal_arcs::generate_island_canonical_arcs(doc, delta);
+    for (aid, _, _) in &moved_ids {
+        let upgraded_bio = {
+            let Some(ro) = delta.actors.get(aid) else {
+                continue;
+            };
+            let my_arcs = arcs_by_actor.get(aid).map_or(&[][..], Vec::as_slice);
+            super::population_v6_history::build_enriched_fallback_bio(doc, ro, my_arcs)
+        };
+        if let Some(act) = delta.actors.get_mut(aid) {
+            act.bio_core_zh = upgraded_bio.clone();
+            act.personal_bio_zh = upgraded_bio;
+            act.mark_mutated();
+        }
+    }
+
+    delta.rebuild_indexes();
+    delta.extras_dirty = true;
+    moved_ids.len()
 }

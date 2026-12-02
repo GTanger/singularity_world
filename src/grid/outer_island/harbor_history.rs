@@ -108,6 +108,13 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
                 format!("拜在{}門下學藝，鋪裡規矩嚴實", head_name)
             } else if is_porter {
                 "早年隨遠洋木船在風浪裡討生活，落腳港務碼頭多年".to_string()
+            } else if let Some((_, inner_alley_zh, _)) =
+                super::population_v6_nodes::wgh_relocated_inner_alley_for_house(&ro.home_node)
+            {
+                format!(
+                    "{}一門原居白鷗港南門外坊，後隨港城增密遷入石牆內{}連排石木宅院安身立業",
+                    head_name, inner_alley_zh
+                )
             } else if ro.home_node.contains("south_suburb_h_")
                 || ro.home_node.contains("wagon_wright_h_")
             {
@@ -553,8 +560,10 @@ pub fn apply_island_history_backfill(doc: &WorldStaticDoc, delta: &mut IslandWor
                 }
             }
 
-            // 白鷗港南門關廂（車行木匠巷、南關街）：274 東西百五十里官道貫通與南門關廂起市
-            if home_node.contains("south_suburb_h_") || home_node.contains("wagon_wright_h_") {
+            // 白鷗港南門關廂（車行木匠巷、南關街）：274 東西百五十里官道貫通與南門關廂起市（不含已遷入石牆內老巷之住戶）
+            if super::population_v6_nodes::wgh_is_outer_suburb_house(home_node.as_str())
+                && (home_node.contains("south_suburb_h_") || home_node.contains("wagon_wright_h_"))
+            {
                 for aid in mems {
                     inject_event_into_actor(
                         delta,

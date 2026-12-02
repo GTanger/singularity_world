@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r86';
+  var VER = '20261202r87';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -200,11 +200,11 @@
     'oi:white_gull_harbor:grain_market_hall': [7, -1],
     'oi:white_gull_harbor:tidewatch_teahouse': [-1, -4],
     // Population v6: White Gull Harbor outer suburbs (strictly OUTSIDE the 2.32 ha stone walls, dy = 18..34!)
-    'oi:white_gull_harbor:south_suburb_st': [0, 22],
-    'oi:white_gull_harbor:wagon_wright_ln': [-8, 25],
+    'oi:white_gull_harbor:south_suburb_st': [0, 21],
+    'oi:white_gull_harbor:wagon_wright_ln': [-8, 23],
     'oi:white_gull_harbor:south_gate_inn': [1, 20],
     'oi:white_gull_harbor:outer_shipyard_ln': [11, 21],
-    'oi:white_gull_harbor:salt_kiln_ln': [11, 29],
+    'oi:white_gull_harbor:salt_kiln_ln': [11, 25],
     'oi:white_gull_harbor:shipyard_canteen': [9, 19],
   };
 
@@ -374,10 +374,11 @@
       (c11 === LUT_MOUNTAIN ? w11 : (c11 === LUT_HIGHLAND ? w11 * 0.52 : 0));
     var waterW = deepSeaW + shallowW;
     // C-infinity smooth harbor bay coves for all 4 major coastal ports (smooth Gaussian falloff -> ZERO horizontal cutoff lines & ZERO dry-land piers!)
-    // 1. White Gull Harbor (east harbor bay)
+    // 1. White Gull Harbor (east harbor bay — smooth C1 south falloff eliminates detached coastal sand wedge!)
     var wghDx = tx - 28558, wghDy = ty - 18199;
-    if (wghDx > 9 && wghDx < 96 && Math.abs(wghDy) < 68) {
-      var coveY = Math.exp(-(wghDy * wghDy) / (2 * 22 * 22));
+    if (wghDx > 9 && wghDx < 96 && Math.abs(wghDy) < 92) {
+      var wghSigY = wghDy <= 0 ? 22 : 36;
+      var coveY = Math.exp(-(wghDy * wghDy) / (2 * wghSigY * wghSigY));
       var coveX = Math.max(0, Math.min(1, (wghDx - 11.2) / 5.5));
       var coveW = coveY * coveX * 0.94;
       if (coveW > shallowW) {
@@ -496,46 +497,38 @@
     for (var sy = -15; sy <= 16; sy++) {
       setRec(cx, cy + sy, { ov: OV_ROAD_STONE });
     }
-    // Population v6 Outer Suburbs OUTSIDE South Stone Wall (dy = 17..35, strictly preserving the 2.32 ha walled old city & unbroken south wall!)
-    // Extend eastern coastal shallow-water margin cleanly beside outer shipyard & salt kilns (dx = 15..16)
-    for (var subSeaY = 17; subSeaY <= 35; subSeaY++) {
-      setRec(cx + 15, cy + subSeaY, { g: G_SHALLOW });
-      setRec(cx + 16, cy + subSeaY, { g: G_SHALLOW });
-    }
+    // Leaner South Gate Outer Suburbs (dy = 17..26, trimmed from 86 -> 42 houses after relocating 44 houses into walled inner alleys!)
+    // Natural shoreline outside dx = 14 is governed smoothly by sampleLutBiomeWeights (ZERO artificial vertical sea trench!)
     // Organic feathered meadow apron outside South Gate (ZERO straight knife-cut grass/sand seams!)
-    for (var subGy = 17; subGy <= 36; subGy++) {
-      for (var subGx = -18; subGx <= 14; subGx++) {
+    for (var subGy = 17; subGy <= 28; subGy++) {
+      for (var subGx = -17; subGx <= 14; subGx++) {
         var curSub = tmap.get((cx + subGx) + ',' + (cy + subGy));
         if (curSub) continue;
-        var normSub = Math.hypot((subGx + 1.0) / 16.5, (subGy - 25.5) / 10.8) + (smoothNoise(cx + subGx, cy + subGy, 4.6, 751) - 0.5) * 0.28;
-        if (normSub <= 1.0 || (subGx >= -13 && subGx <= 12 && subGy >= 18 && subGy <= 34)) {
+        var normSub = Math.hypot((subGx + 1.0) / 16.0, (subGy - 21.8) / 6.4) + (smoothNoise(cx + subGx, cy + subGy, 4.4, 751) - 0.5) * 0.28;
+        if (normSub <= 1.0 || (subGx >= -13 && subGx <= 12 && subGy >= 18 && subGy <= 26)) {
           var isCoastSand = subGx >= 13 || (subGx >= 12 && smoothNoise(cx + subGx, cy + subGy, 3.2, 757) > 0.45);
           setRec(cx + subGx, cy + subGy, { g: isCoastSand ? G_SAND : G_GRASS });
         }
       }
     }
-    // Main North-South outer avenues: West Rim (-13), Wagon Wright (-8), South Gate spine (0), Mid-East (6), Outer Shipyard/Salt Kiln coast road (11)
+    // Compact North-South outer avenues: West Rim (-13), Wagon Wright (-8), South Gate spine (0), Mid-East (6), Outer Shipyard/Salt Kiln coast road (11)
     // NOTE: Do NOT punch a raw hole through the intact eastern South Stone Wall at (10,16); connect Outer Shipyard cleanly via South Gate & cross-streets!
-    for (var subY = 17; subY <= 33; subY++) {
+    for (var subY = 17; subY <= 25; subY++) {
       setRec(cx, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
       if (subY >= 19) {
         setRec(cx + 11, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
-      if (subY >= 21 && subY <= 29) {
+      if (subY >= 21 && subY <= 25) {
         setRec(cx - 13, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
-      }
-      if (subY >= 21 && subY <= 33) {
         setRec(cx - 8, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
         setRec(cx + 6, cy + subY, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
     }
     // Clean street spur for shipyard_canteen (9,19) facing east onto Outer Shipyard lane
     setRec(cx + 10, cy + 19, { g: G_GRASS, ov: OV_ROAD_DIRT });
-    // East-West outer cross streets cleanly closed at rim avenues (ZERO dangling road stubs!)
-    [21, 25, 29, 33].forEach(function (rySub) {
-      var xMinSub = rySub === 33 ? -8 : -13;
-      var xMaxSub = 11;
-      for (var subX = xMinSub; subX <= xMaxSub; subX++) {
+    // Two compact East-West outer cross streets cleanly closed at rim avenues (ZERO dangling road stubs!)
+    [21, 25].forEach(function (rySub) {
+      for (var subX = -13; subX <= 11; subX++) {
         setRec(cx + subX, cy + rySub, { g: G_GRASS, ov: OV_ROAD_DIRT });
       }
     });
@@ -547,21 +540,19 @@
     for (var wy = -13; wy <= 15; wy++) setRec(cx + 10, cy + wy, { g: G_COBBLE, ov: OV_ROAD_STONE });
     // South Pier Stone Quay Approach (dy = 10, dx = 10..14 straight to south seawall pierhead)
     for (var spx = 10; spx <= 14; spx++) setRec(cx + spx, cy + 10, { g: G_COBBLE, ov: OV_ROAD_STONE });
-    // Inner Ring Avenues (dx = -5, dx = +5, dy = -10, dy = -5, dy = +9, dy = +13)
-    for (var wy2 = -10; wy2 <= 13; wy2++) {
+    // Inner Ring Avenues (dx = -9, dx = -5, dx = +5; dy = -13, dy = -10, dy = -5, dy = +9, dy = +13) — fills full walled perimeter cleanly with zero hollow corner bands!
+    for (var wy2 = -13; wy2 <= 13; wy2++) {
+      setRec(cx - 9, cy + wy2, { ov: OV_ROAD_STONE });
       setRec(cx - 5, cy + wy2, { ov: OV_ROAD_STONE });
       setRec(cx + 5, cy + wy2, { ov: OV_ROAD_STONE });
     }
     for (var wx2 = -9; wx2 <= 10; wx2++) {
+      setRec(cx + wx2, cy - 13, { ov: OV_ROAD_STONE });
       setRec(cx + wx2, cy - 10, { ov: OV_ROAD_STONE });
       setRec(cx + wx2, cy - 5, { ov: OV_ROAD_STONE });
+      setRec(cx + wx2, cy + 9, { ov: OV_ROAD_STONE });
       setRec(cx + wx2, cy + 13, { ov: OV_ROAD_STONE });
     }
-    for (var wx3 = -9; wx3 <= 10; wx3++) {
-      setRec(cx + wx3, cy + 9, { ov: OV_ROAD_STONE });
-    }
-    // West watergate lane (dx = -9, dy = 0..9)
-    for (var wwy = 0; wwy <= 9; wwy++) setRec(cx - 9, cy + wwy, { ov: OV_ROAD_STONE });
 
     // Compact 3x3 Market Plaza (-1..+1) so houses & streets stay right inside the 160px viewport!
     for (var py = -1; py <= 1; py++) {
@@ -660,15 +651,15 @@
       return false;
     }
     var wghLaneOffsets = [
-      [5, -5], [5, -8], [5, -10], [5, 9], [5, 13],
-      [-5, -10], [-5, -5], [-9, 0], [-5, 9], [-5, 13],
+      [5, -5], [5, -8], [5, -10], [5, -13], [5, 9], [5, 13],
+      [-5, -13], [-5, -10], [-5, -5], [-9, -10], [-9, -5], [-9, 0], [-9, 11], [-5, 9], [-5, 13],
     ];
     var wghCandidates = [];
     var candOccupied = new Set();
     WGH_PERMANENT_SHOPS.forEach(function (shop) { candOccupied.add((cx + shop.dx) + ',' + (cy + shop.dy)); });
     WGH_OUTDOOR_LANDMARKS.forEach(function (lmk) { candOccupied.add((cx + lmk.dx) + ',' + (cy + lmk.dy)); });
     for (var hy = -14; hy <= 15; hy++) {
-      for (var hx = -13; hx <= 8; hx++) {
+      for (var hx = -13; hx <= 9; hx++) {
         if (Math.abs(hx) <= 1 && Math.abs(hy) <= 1) continue;
         var htx = cx + hx, hty = cy + hy;
         if (candOccupied.has(htx + ',' + hty)) continue;
@@ -681,7 +672,7 @@
             candOccupied.has((htx - 1) + ',' + hty) ||
             candOccupied.has(htx + ',' + (hty + 1)) ||
             candOccupied.has(htx + ',' + (hty - 1))) continue;
-        if (((hx + hy) & 1) !== 0 && hash2(htx, hty, 701) < 0.65) continue;
+        if (((hx + hy) & 1) !== 0 && hash2(htx, hty, 701) < 0.55) continue;
         var door = DOOR_S;
         if (isRoadAt(htx, hty + 1)) door = DOOR_S;
         else if (isRoadAt(htx, hty - 1)) door = DOOR_N;
@@ -701,7 +692,7 @@
         });
       }
     }
-    var wghTargetRes = Math.max(1, town.roof_count || 91);
+    var wghTargetRes = Math.max(1, town.roof_count || 135);
     wghCandidates.sort(function (a, b) {
       return (a.laneDist - b.laneDist) || (a.tie - b.tie) || (a.htx - b.htx) || (a.hty - b.hty);
     });
@@ -711,11 +702,11 @@
       setRec(wc.htx, wc.hty, { bld: wc.bld, door: wc.door });
       wghPlacedInner++;
     }
-    // Second pass inside walls (if inner target > sparse pass-1 candidates) so inner city hits exact town.roof_count (91)
-    if (wghPlacedInner < wghTargetRes) {
+    // Second & third pass inside walls: build authentic walled-port terraced rowhouses (2-3 wide along streets) to hit exact town.roof_count (135) cleanly!
+    for (var iPass = 0; iPass < 2 && wghPlacedInner < wghTargetRes; iPass++) {
       var wghExtra = [];
       for (var hy2 = -14; hy2 <= 15; hy2++) {
-        for (var hx2 = -13; hx2 <= 8; hx2++) {
+        for (var hx2 = -13; hx2 <= 9; hx2++) {
           if (Math.abs(hx2) <= 1 && Math.abs(hy2) <= 1) continue;
           var htx2 = cx + hx2, hty2 = cy + hy2;
           if (candOccupied.has(htx2 + ',' + hty2)) continue;
@@ -724,29 +715,48 @@
           if (overlapsDecorOrProp(htx2, hty2)) continue;
           if (!(isRoadAt(htx2 + 1, hty2) || isRoadAt(htx2 - 1, hty2) || isRoadAt(htx2, hty2 + 1) || isRoadAt(htx2, hty2 - 1))) continue;
           var door2 = isRoadAt(htx2, hty2 + 1) ? DOOR_S : isRoadAt(htx2, hty2 - 1) ? DOOR_N : isRoadAt(htx2 + 1, hty2) ? DOOR_E : DOOR_W;
-          wghExtra.push({ htx: htx2, hty: hty2, door: door2, bld: hash2(htx2, hty2, 709) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED, tie: hash2(htx2, hty2, 723) });
+          var minLaneDist2 = Infinity;
+          for (var li2 = 0; li2 < wghLaneOffsets.length; li2++) {
+            var ld2 = Math.hypot(hx2 - wghLaneOffsets[li2][0], hy2 - wghLaneOffsets[li2][1]);
+            if (ld2 < minLaneDist2) minLaneDist2 = ld2;
+          }
+          wghExtra.push({
+            htx: htx2, hty: hty2, door: door2,
+            bld: hash2(htx2, hty2, 709) < 0.45 ? BLD_ROOF_SLATE : BLD_ROOF_RED,
+            laneDist: minLaneDist2,
+            tie: hash2(htx2, hty2, 723 + iPass * 17),
+          });
         }
       }
-      wghExtra.sort(function (a, b) { return a.tie - b.tie; });
+      wghExtra.sort(function (a, b) {
+        return (Math.floor(a.laneDist / 2.2) - Math.floor(b.laneDist / 2.2)) || (a.tie - b.tie);
+      });
       for (var wei = 0; wei < wghExtra.length && wghPlacedInner < wghTargetRes; wei++) {
         var we = wghExtra[wei];
+        var nAdjIn = (candOccupied.has((we.htx + 1) + ',' + we.hty) ? 1 : 0) +
+          (candOccupied.has((we.htx - 1) + ',' + we.hty) ? 1 : 0) +
+          (candOccupied.has(we.htx + ',' + (we.hty + 1)) ? 1 : 0) +
+          (candOccupied.has(we.htx + ',' + (we.hty - 1)) ? 1 : 0);
+        // Pass 0 builds neat 2-wide terrace pairs (<=1 neighbor); Pass 1 finishes remaining 3-wide terraces (<=2 neighbors)
+        if (iPass === 0 && nAdjIn > 1) continue;
+        if (iPass === 1 && nAdjIn > 2) continue;
         candOccupied.add(we.htx + ',' + we.hty);
         setRec(we.htx, we.hty, { bld: we.bld, door: we.door });
         wghPlacedInner++;
       }
     }
-    // 8b. Population v6: Place exact town.outer_roof_count (86) houses OUTSIDE South Stone Wall across all 4 suburb districts (1-to-1 with outer households!)
+    // 8b. Leaner South Gate Suburb: place exact town.outer_roof_count (42) houses across the compact dy=18..26 grid (1-to-1 with remaining outer households!)
     decorProps.push(
       { key: 'campfire_wagon_yard', tx: cx - 10.5, ty: cy + 23.0, sizeTiles: 1.45, rot: 0.05, padX: 0.85, padY: 0.85 },
-      { key: 'boat_drydock', tx: cx + 13.0, ty: cy + 22.8, sizeTiles: 1.32, rot: 0.08, padX: 0.82, padY: 0.82 },
-      { key: 'fish_rack_yard', tx: cx + 13.0, ty: cy + 27.5, sizeTiles: 1.26, rot: -0.05, padX: 0.78, padY: 0.74 },
+      { key: 'boat_drydock', tx: cx + 13.0, ty: cy + 22.0, sizeTiles: 1.32, rot: 0.08, padX: 0.82, padY: 0.82 },
+      { key: 'fish_rack_yard', tx: cx + 13.0, ty: cy + 25.4, sizeTiles: 1.26, rot: -0.05, padX: 0.78, padY: 0.74 },
       { key: 'barrels_crates', tx: cx - 1.5, ty: cy + 19.5, sizeTiles: 0.90, rot: 0.08, padX: 0.55, padY: 0.55 }
     );
-    var wghOuterTarget = Math.max(0, town.outer_roof_count || 86);
+    var wghOuterTarget = Math.max(0, town.outer_roof_count || 42);
     var wghSuburbPlaced = 0;
     for (var sPass = 0; sPass < 3 && wghSuburbPlaced < wghOuterTarget; sPass++) {
       var wghSuburbCands = [];
-      for (var shy = 18; shy <= 34; shy++) {
+      for (var shy = 18; shy <= 26; shy++) {
         for (var shx = -14; shx <= 13; shx++) {
           var shtx = cx + shx, shty = cy + shy;
           if (candOccupied.has(shtx + ',' + shty)) continue;
@@ -877,7 +887,7 @@
     return {
       slug: town.slug, name: town.name,
       minTx: cx - 32, maxTx: cx + 25,
-      minTy: cy - 18, maxTy: cy + 37,
+      minTy: cy - 18, maxTy: cy + 29,
       tiles: tmap, labels: labels, permanentDoors: permanentDoors,
       houseSprites: houseSprites, decorProps: decorProps, houses: houses,
     };

@@ -391,18 +391,14 @@ fn population_v6_3000_residents_closed_loop_30_day_economy_and_prose_audit() {
     assert_eq!(delta.actors.len(), 3_000);
     assert_eq!(delta.conservation_diff(&doc), 0);
 
-    // 3. 核查所有 3,000 名居民靈魂種子唯一、白鷗港舊城牆內無新增塞、且 100% 新居民列傳通過文學守門員
+    // 3. 核查所有 3,000 名居民靈魂種子唯一、白鷗港城內連排增密與南關精簡配額精確一致、且 100% 新居民列傳通過文學守門員
     let mut seeds = std::collections::BTreeSet::new();
     let mut wgh_walled_count = 0usize;
     let mut wgh_suburb_count = 0usize;
     for a in delta.actors.values() {
         assert!(seeds.insert(a.soul_seed), "duplicate soul_seed {}", a.soul_seed);
         if a.home_node.starts_with("oi:white_gull_harbor:") {
-            if a.home_node.contains("south_suburb_h_")
-                || a.home_node.contains("wagon_wright_h_")
-                || a.home_node.contains("outer_shipyard_h_")
-                || a.home_node.contains("salt_kiln_h_")
-            {
+            if super::population_v6_nodes::wgh_is_outer_suburb_house(&a.home_node) {
                 wgh_suburb_count += 1;
             } else {
                 wgh_walled_count += 1;
@@ -425,10 +421,17 @@ fn population_v6_3000_residents_closed_loop_30_day_economy_and_prose_audit() {
         }
     }
     assert!(
-        wgh_walled_count <= 280,
-        "WGH walled inner town must stay <= 280 residents (got {wgh_walled_count})"
+        (515..=545).contains(&wgh_walled_count),
+        "WGH walled inner town must hold ~527 residents after 44-house infill (got {wgh_walled_count})"
     );
-    assert_eq!(wgh_suburb_count, 516, "WGH outer suburbs must hold 516 residents");
+    assert_eq!(
+        wgh_suburb_count, 252,
+        "WGH outer suburbs must hold exact 252 residents (42 houses x 6)"
+    );
+    // 驗證 wgh_infill_v1 遷移可重複執行且零銅幣漂移、列傳仍 100% 合規
+    let moved_infill = super::population_v6::apply_wgh_inner_infill_v1_upgrade(&doc, &mut delta, false);
+    assert_eq!(moved_infill, 264, "wgh_infill_v1 must touch exact 264 relocated residents (44 houses)");
+    assert_eq!(delta.conservation_diff(&doc), 0);
 
     // 4. 在 3,000 全真活人規模下連跑 30 個遊戲日（360 響鐘）實證經濟閉環穩定性
     let base_day = 6681i64;
