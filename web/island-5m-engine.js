@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r93';
+  var VER = '20261202r94';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -4806,18 +4806,12 @@
       }
       var isBarge = r.mode === 'barge';
       var isRidingThis = !!(liveState.transit && liveState.transit.vehicle_id && ve.id === liveState.transit.vehicle_id);
-      // Mortal sight boundary in main game: only show vehicles you are riding OR within 110m (22 tiles) at local zoom (ZERO island-wide God-Eye!)
+      // Visibility AOI is now enforced server-side before serialization (tread_paths.rs);
+      // frontend only applies display-scale fade when zoomed out to macro overview unless riding.
       var vehAlpha = 1.0;
       if (!isRidingThis) {
         if (s < 14) return;
-        var vDist = Math.hypot(tp[0] - liveState.x, tp[1] - liveState.y);
-        if (vDist > 22) return;
-        if (vDist > 14) {
-          var vt = (vDist - 14) / 8;
-          vehAlpha = 1 - (vt * vt * (3 - 2 * vt));
-        }
-        var zVeh = Math.min(1, (s - 14) / 8);
-        vehAlpha *= zVeh;
+        vehAlpha = Math.min(1, (s - 14) / 8);
         if (vehAlpha <= 0.02) return;
       }
       var ang = ve.heading || 0;
@@ -5046,6 +5040,7 @@
         })
         .catch(function () {});
     };
+    pull();
     shared.livePollTimer = setInterval(pull, 3200);
   }
 
@@ -5221,12 +5216,8 @@
         shared.worldTiles = shared.world.world_tiles;
         shared.lutSize = shared.world.lut_size;
         shared.macroImg = res[2];
-        // Initial non-blocking hydration of live tread traces + vehicles (continuous 3.2s polling starts only on non-atlas mounts!)
-        fetch('/api/island/tread_traces').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
-          if (!d) return;
-          if (Array.isArray(d.tread_traces)) setTreadTraces(d.tread_traces);
-          if (Array.isArray(d.vehicles)) setLiveVehicles(d.vehicles);
-        }).catch(function () {});
+        // Server-authoritative AOI tread traces + vehicles are hydrated only by non-atlas game mounts via startLiveLayerPolling()
+        // so /world_atlas.html stays strictly bound to its creator-gated /api/world_atlas/snapshot feed.
         var manifest = res[3];
         shared.handAtlas.buildingsImg = res[4] || null;
         shared.handAtlas.meta = res[5] || null;

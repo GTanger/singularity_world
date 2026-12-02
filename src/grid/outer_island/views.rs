@@ -649,7 +649,9 @@ pub fn build_view_json(
         "skirmish": skirmish_json,
         "transit": transit_json,
         "waiting_transit": waiting_transit_json,
-        "live_vehicles": super::tread_paths::build_live_transit_vehicles_json(doc, delta),
+        "live_vehicles": super::tread_paths::build_viewer_live_transit_vehicles_json(
+            doc, delta, viewer,
+        ),
     })
 }
 

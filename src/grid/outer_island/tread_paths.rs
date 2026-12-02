@@ -3,13 +3,15 @@
 //! - 城外野外預設零畫線，僅隨真實居民／玩家步行（+2）與陸路篷車滾壓（+14）累積踏痕熱度；
 //! - 無人車經過時，隨每日草木自然再生遞減（-max(1, heat/25)）直至歸零自動清除，還原純草地。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Value, json};
 
 use super::clock_and_lang::SolarClockSnapshot;
 use super::movement::{push_breath, take_clean_carry_items};
-use super::types::{IslandWorldDelta, SpatialNodeDef, WorldStaticDoc};
+use super::types::{
+    IslandWorldDelta, SpatialNodeDef, TransitVehicleState, UnifiedMindBody, WorldStaticDoc,
+};
 
 pub const TREAD_FOOT_STEP: u16 = 2;
 pub const TREAD_CART_ROLL: u16 = 14;
@@ -180,87 +182,187 @@ pub fn build_tread_traces_json(doc: &WorldStaticDoc, delta: &IslandWorldDelta) -
     out
 }
 
-/// 輸出全島即時實體車船（11 具陸路篷車／海駁）供 5m 地圖活體渲染與候乘檢視（嚴守零玩家個資外洩）。
+/// 輸出玩家已探索地塊內之可見踏痕陣列：`[[ax0, ay0, ax1, ay1, heat], ...]`（嚴禁洩漏迷霧外未探索區動態）。
+pub fn build_viewer_tread_traces_json(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    viewer: &UnifiedMindBody,
+) -> Vec<Value> {
+    let cur_cell = doc.nodes.get(&viewer.node_id).map(|n| n.cell_id);
+    let mut out: Vec<Value> = Vec::new();
+    for (key, &heat) in &delta.tread_heat {
+        if heat < TREAD_VISIBLE_MIN {
+            continue;
+        }
+        let Some((a_id, b_id)) = key.split_once('|') else {
+            continue;
+        };
+        let (Some(na), Some(nb)) = (doc.nodes.get(a_id), doc.nodes.get(b_id)) else {
+            continue;
+        };
+        if na.dungeon || nb.dungeon {
+            continue;
+        }
+        let seen_a =
+            Some(na.cell_id) == cur_cell || viewer.known_state_cells.contains(&na.cell_id);
+        let seen_b =
+            Some(nb.cell_id) == cur_cell || viewer.known_state_cells.contains(&nb.cell_id);
+        if !seen_a && !seen_b {
+            continue;
+        }
+        out.push(json!([
+            (na.pos[0] * 100.0).round() / 100.0,
+            (na.pos[1] * 100.0).round() / 100.0,
+            (nb.pos[0] * 100.0).round() / 100.0,
+            (nb.pos[1] * 100.0).round() / 100.0,
+            heat
+        ]));
+    }
+    out
+}
+
+fn serialize_live_vehicle_json(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    v: &TransitVehicleState,
+) -> Option<Value> {
+    let rlen = v.route_nodes.len();
+    if rlen == 0 {
+        return None;
+    }
+    let cur_idx = v.route_idx.min(rlen - 1);
+    let cur_nid = &v.route_nodes[cur_idx];
+    let cur_nd = doc.nodes.get(cur_nid)?;
+    let next_idx = if rlen <= 1 {
+        cur_idx
+    } else if v.forward {
+        if cur_idx + 1 < rlen {
+            cur_idx + 1
+        } else {
+            cur_idx.saturating_sub(1)
+        }
+    } else if cur_idx > 0 {
+        cur_idx - 1
+    } else {
+        (cur_idx + 1).min(rlen - 1)
+    };
+    let next_nid = &v.route_nodes[next_idx];
+    let next_nd = doc.nodes.get(next_nid).unwrap_or(cur_nd);
+    let dest_nid = if v.forward {
+        v.route_nodes.last().map_or(cur_nid.as_str(), String::as_str)
+    } else {
+        v.route_nodes.first().map_or(cur_nid.as_str(), String::as_str)
+    };
+    let dest_name = doc
+        .nodes
+        .get(dest_nid)
+        .map_or("終點", |n| n.name.split('・').next().unwrap_or(&n.name));
+
+    let mut cargo_counts: BTreeMap<&str, u32> = BTreeMap::new();
+    for c in &v.cargo_hold {
+        if c.count > 0 {
+            *cargo_counts.entry(c.name_zh.as_str()).or_insert(0) += c.count;
+        }
+    }
+    let cargo_summary: String = cargo_counts
+        .into_iter()
+        .take(2)
+        .map(|(nm, cnt)| format!("{nm}×{cnt}"))
+        .collect::<Vec<_>>()
+        .join("、");
+
+    let route_blocked = v.mode == "carriage"
+        && super::live_land::is_bridge_washed_out(delta, next_nd.cell_id);
+
+    Some(json!({
+        "vehicle_id": v.vehicle_id,
+        "line_id": v.line_id,
+        "name_zh": v.name_zh,
+        "mode": v.mode,
+        "fare_copper": v.fare_copper,
+        "node_id": cur_nd.id,
+        "node_name": cur_nd.name,
+        "pos": [
+            (cur_nd.pos[0] * 100.0).round() / 100.0,
+            (cur_nd.pos[1] * 100.0).round() / 100.0
+        ],
+        "next_node_id": next_nd.id,
+        "next_node_name": next_nd.name,
+        "next_pos": [
+            (next_nd.pos[0] * 100.0).round() / 100.0,
+            (next_nd.pos[1] * 100.0).round() / 100.0
+        ],
+        "dest_name": dest_name,
+        "cargo_crates": v.cargo_hold.len(),
+        "cargo_summary": cargo_summary,
+        "passenger_count": v.passengers.len(),
+        "route_blocked": route_blocked,
+    }))
+}
+
+/// 輸出全島即時實體車船（供上帝觀測台與測試用，絕不直接暴露於主遊戲玩家端點）。
 pub fn build_live_transit_vehicles_json(
     doc: &WorldStaticDoc,
     delta: &IslandWorldDelta,
 ) -> Vec<Value> {
-    let mut out = Vec::with_capacity(delta.transit_vehicles.len());
+    delta
+        .transit_vehicles
+        .iter()
+        .filter_map(|v| serialize_live_vehicle_json(doc, delta, v))
+        .collect()
+}
+
+/// 輸出主遊戲玩家「真實目視邊界內」之即時車船（伺服器端 AOI 裁切，視野外車船絕不離開伺服器）：
+/// - 玩家位於室內／地牢且未乘車時回傳空清單；
+/// - 玩家搭乘中之載具必保留；
+/// - 戶外僅下發位於當前節點或直接相連（1-hop）戶外節點之實體車船。
+pub fn build_viewer_live_transit_vehicles_json(
+    doc: &WorldStaticDoc,
+    delta: &IslandWorldDelta,
+    viewer: &UnifiedMindBody,
+) -> Vec<Value> {
+    let riding_vid = viewer
+        .active_transit
+        .as_ref()
+        .map(|t| t.vehicle_id.as_str());
+    let cur_node = doc.nodes.get(&viewer.node_id);
+    let in_enclosed = cur_node.is_none_or(|n| n.indoor || n.dungeon);
+    if in_enclosed && riding_vid.is_none() {
+        return Vec::new();
+    }
+
+    let mut visible_nodes: HashSet<&str> = HashSet::new();
+    if let Some(nd) = cur_node
+        && !nd.indoor
+        && !nd.dungeon
+    {
+        visible_nodes.insert(nd.id.as_str());
+        for ex in &nd.exits {
+            if let Some(adj) = doc.nodes.get(&ex.to)
+                && !adj.indoor
+                && !adj.dungeon
+            {
+                visible_nodes.insert(adj.id.as_str());
+            }
+        }
+    }
+
+    let mut out = Vec::new();
     for v in &delta.transit_vehicles {
-        let rlen = v.route_nodes.len();
-        if rlen == 0 {
+        let is_riding = riding_vid == Some(v.vehicle_id.as_str());
+        let in_sight = if is_riding {
+            true
+        } else {
+            v.route_nodes
+                .get(v.route_idx.min(v.route_nodes.len().saturating_sub(1)))
+                .is_some_and(|nid| visible_nodes.contains(nid.as_str()))
+        };
+        if !in_sight {
             continue;
         }
-        let cur_idx = v.route_idx.min(rlen - 1);
-        let cur_nid = &v.route_nodes[cur_idx];
-        let Some(cur_nd) = doc.nodes.get(cur_nid) else {
-            continue;
-        };
-        let next_idx = if rlen <= 1 {
-            cur_idx
-        } else if v.forward {
-            if cur_idx + 1 < rlen {
-                cur_idx + 1
-            } else {
-                cur_idx.saturating_sub(1)
-            }
-        } else if cur_idx > 0 {
-            cur_idx - 1
-        } else {
-            (cur_idx + 1).min(rlen - 1)
-        };
-        let next_nid = &v.route_nodes[next_idx];
-        let next_nd = doc.nodes.get(next_nid).unwrap_or(cur_nd);
-        let dest_nid = if v.forward {
-            v.route_nodes.last().map_or(cur_nid.as_str(), String::as_str)
-        } else {
-            v.route_nodes.first().map_or(cur_nid.as_str(), String::as_str)
-        };
-        let dest_name = doc
-            .nodes
-            .get(dest_nid)
-            .map_or("終點", |n| n.name.split('・').next().unwrap_or(&n.name));
-
-        let mut cargo_counts: BTreeMap<&str, u32> = BTreeMap::new();
-        for c in &v.cargo_hold {
-            if c.count > 0 {
-                *cargo_counts.entry(c.name_zh.as_str()).or_insert(0) += c.count;
-            }
+        if let Some(val) = serialize_live_vehicle_json(doc, delta, v) {
+            out.push(val);
         }
-        let cargo_summary: String = cargo_counts
-            .into_iter()
-            .take(2)
-            .map(|(nm, cnt)| format!("{nm}×{cnt}"))
-            .collect::<Vec<_>>()
-            .join("、");
-
-        let route_blocked = v.mode == "carriage"
-            && super::live_land::is_bridge_washed_out(delta, next_nd.cell_id);
-
-        out.push(json!({
-            "vehicle_id": v.vehicle_id,
-            "line_id": v.line_id,
-            "name_zh": v.name_zh,
-            "mode": v.mode,
-            "fare_copper": v.fare_copper,
-            "node_id": cur_nd.id,
-            "node_name": cur_nd.name,
-            "pos": [
-                (cur_nd.pos[0] * 100.0).round() / 100.0,
-                (cur_nd.pos[1] * 100.0).round() / 100.0
-            ],
-            "next_node_id": next_nd.id,
-            "next_node_name": next_nd.name,
-            "next_pos": [
-                (next_nd.pos[0] * 100.0).round() / 100.0,
-                (next_nd.pos[1] * 100.0).round() / 100.0
-            ],
-            "dest_name": dest_name,
-            "cargo_crates": v.cargo_hold.len(),
-            "cargo_summary": cargo_summary,
-            "passenger_count": v.passengers.len(),
-            "route_blocked": route_blocked,
-        }));
     }
     out
 }
@@ -798,5 +900,107 @@ mod tests {
             .expect("leeward rest without fuel should succeed");
         assert!(dry_msg.contains("背風"));
         assert_eq!(delta.actors.get("pl:camper_test").unwrap().fatigue, 20);
+    }
+
+    #[test]
+    fn viewer_packet_aoi_blocks_distant_vehicles_indoor_xray_and_unexplored_treads() {
+        let doc = load_static_world_doc();
+        let mut delta = IslandWorldDelta::default();
+        crate::grid::outer_island::transit_and_cargo::ensure_transit_vehicles_initialized(
+            &doc, &mut delta,
+        );
+        assert!(
+            delta.transit_vehicles.len() >= 4,
+            "expected multiple initialized island vehicles"
+        );
+
+        let all_vehicles = build_live_transit_vehicles_json(&doc, &delta);
+        assert_eq!(all_vehicles.len(), delta.transit_vehicles.len());
+
+        // 1. 室內無乘車：車船清單必須為空（嚴禁屋內透視屋外車船）
+        let indoor_node = doc
+            .nodes
+            .values()
+            .find(|n| n.indoor && !n.dungeon)
+            .expect("indoor node");
+        let mut viewer = UnifiedMindBody::default();
+        viewer.actor_id = "pl:aoi_probe".to_string();
+        viewer.node_id = indoor_node.id.clone();
+        assert!(
+            build_viewer_live_transit_vehicles_json(&doc, &delta, &viewer).is_empty(),
+            "indoor player must receive ZERO outdoor vehicles"
+        );
+
+        // 2. 戶外僅下發當前節點或直接 1-hop 鄰接節點之車船，絕不下發全島車船
+        let first_v = &delta.transit_vehicles[0];
+        let first_v_nid = first_v.route_nodes[first_v.route_idx].clone();
+        let first_vid = first_v.vehicle_id.clone();
+        viewer.node_id = first_v_nid;
+        let near_vehicles = build_viewer_live_transit_vehicles_json(&doc, &delta, &viewer);
+        assert!(
+            near_vehicles
+                .iter()
+                .any(|v| v["vehicle_id"].as_str() == Some(first_vid.as_str())),
+            "vehicle at player's own outdoor node must be visible"
+        );
+        assert!(
+            near_vehicles.len() < all_vehicles.len(),
+            "server AOI must strip distant island vehicles (got {} of {})",
+            near_vehicles.len(),
+            all_vehicles.len()
+        );
+
+        // 3. 乘車中必保留所乘載具
+        let far_v = delta
+            .transit_vehicles
+            .iter()
+            .find(|v| v.vehicle_id != first_vid)
+            .expect("second vehicle");
+        let far_vid = far_v.vehicle_id.clone();
+        viewer.node_id = indoor_node.id.clone();
+        viewer.active_transit = Some(crate::grid::outer_island::types::TransitState {
+            line_name: "test".to_string(),
+            route_nodes: far_v.route_nodes.clone(),
+            step_idx: far_v.route_idx,
+            started_unix: 1,
+            vehicle_id: far_vid.clone(),
+            alight_next_stop: false,
+            target_stop_node: None,
+        });
+        let riding_list = build_viewer_live_transit_vehicles_json(&doc, &delta, &viewer);
+        assert_eq!(riding_list.len(), 1);
+        assert_eq!(riding_list[0]["vehicle_id"].as_str(), Some(far_vid.as_str()));
+
+        // 4. 野外踏痕嚴格依玩家已探索地塊過濾（迷霧外絕不洩漏）
+        let (a_id, b_id, a_cell) = doc
+            .nodes
+            .values()
+            .find_map(|n| {
+                n.exits.iter().find_map(|e| {
+                    if is_wild_tread_segment(&doc, &n.id, &e.to) && n.cell_id != indoor_node.cell_id
+                    {
+                        let nb = doc.nodes.get(&e.to)?;
+                        (nb.cell_id != indoor_node.cell_id).then(|| {
+                            (n.id.clone(), e.to.clone(), n.cell_id)
+                        })
+                    } else {
+                        None
+                    }
+                })
+            })
+            .expect("distant wild tread segment");
+        record_tread_pass(&doc, &mut delta, &a_id, &b_id, 180);
+        viewer.node_id = indoor_node.id.clone();
+        viewer.known_state_cells.clear();
+        assert!(
+            build_viewer_tread_traces_json(&doc, &delta, &viewer).is_empty(),
+            "unexplored wild tread must NOT leak to player"
+        );
+        viewer.known_state_cells.insert(a_cell);
+        assert_eq!(
+            build_viewer_tread_traces_json(&doc, &delta, &viewer).len(),
+            1,
+            "explored cell tread must be returned once witnessed"
+        );
     }
 }

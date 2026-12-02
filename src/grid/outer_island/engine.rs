@@ -1055,14 +1055,17 @@ impl IslandEngine {
         build_view_json(&self.doc, &guard, viewer, &clock)
     }
 
-    pub fn build_tread_traces_payload(&self) -> Value {
+    pub fn build_tread_traces_payload(&self, pid: &str) -> Value {
         let Ok(guard) = self.delta.read() else {
             return json!({ "ok": false, "tread_traces": [], "vehicles": [] });
         };
+        let Some(viewer) = guard.actor_by_controller(pid) else {
+            return json!({ "ok": true, "tread_traces": [], "vehicles": [] });
+        };
         json!({
             "ok": true,
-            "tread_traces": super::tread_paths::build_tread_traces_json(&self.doc, &guard),
-            "vehicles": super::tread_paths::build_live_transit_vehicles_json(&self.doc, &guard),
+            "tread_traces": super::tread_paths::build_viewer_tread_traces_json(&self.doc, &guard, viewer),
+            "vehicles": super::tread_paths::build_viewer_live_transit_vehicles_json(&self.doc, &guard, viewer),
         })
     }
 

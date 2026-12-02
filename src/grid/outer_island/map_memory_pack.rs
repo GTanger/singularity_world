@@ -800,6 +800,6 @@ pub fn build_viewer_memory_substrate_json(
         "rumor_pins": overlays.rumor_pins,
         "building_hits": overlays.building_hits,
         "adjacent_exits": [],
-        "tread_traces": super::tread_paths::build_tread_traces_json(doc, delta),
+        "tread_traces": super::tread_paths::build_viewer_tread_traces_json(doc, delta, viewer),
     })
 }
