@@ -359,6 +359,120 @@ pub fn wgh_is_outer_suburb_house(home_node: &str) -> bool {
             || home_node.contains("salt_kiln_h_"))
 }
 
+/// 濱海三鎮（鷗尾漁港、西峽渡口、北岬燈塔）比照白鷗港之城內連排增密單一真相：
+/// - 鷗尾漁港：北門外 68 戶遷入 36 戶（216 人）進城內五條老巷，外坊精簡為 32 戶（192 人）
+/// - 西峽渡口：外圍三坊 58 戶遷入 30 戶（180 人）進核心三條老巷，外圍精簡為 28 戶（168 人）
+/// - 北岬燈塔：南門外 31 戶遷入 16 戶（96 人）進玄武岩城牆內兩條老巷，南門外精簡為 15 戶（90 人）
+/// 合計遷入 82 戶（492 人）。回傳 `(town_slug, cell_id, inner_street_id, inner_alley_name_zh, local_house_num)`。
+pub fn coastal_town_relocated_inner_alley_for_house(
+    house_id: &str,
+) -> Option<(&'static str, u32, &'static str, &'static str, usize)> {
+    if let Some(suffix) = house_id.strip_prefix("oi:gull_tail_port:") {
+        if let Some(n_str) = suffix.strip_prefix("south_cape_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+        {
+            return match idx {
+                10..=14 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:oyster_ln", "牡蠣殼巷", idx - 9)),
+                15..=18 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:net_drying_ln", "曬網巷", idx - 14)),
+                _ => None,
+            };
+        }
+        if let Some(n_str) = suffix.strip_prefix("salt_pan_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+        {
+            return match idx {
+                10..=12 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:net_drying_ln", "曬網巷", idx - 5)),
+                13..=18 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:kelp_ln", "海藻巷", idx - 12)),
+                _ => None,
+            };
+        }
+        if let Some(n_str) = suffix.strip_prefix("hull_repair_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+        {
+            return match idx {
+                8..=12 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:whalebone_ln", "鯨骨巷", idx - 7)),
+                13..=16 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:cliff_steps_ln", "石階巷", idx - 12)),
+                _ => None,
+            };
+        }
+        if let Some(n_str) = suffix.strip_prefix("outer_fishmarket_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+        {
+            return match idx {
+                8..=10 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:cliff_steps_ln", "石階巷", idx - 3)),
+                11..=12 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:whalebone_ln", "鯨骨巷", idx - 5)),
+                13..=14 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:oyster_ln", "牡蠣殼巷", idx - 7)),
+                15..=16 => Some(("gull_tail_port", 4613, "oi:gull_tail_port:kelp_ln", "海藻巷", idx - 8)),
+                _ => None,
+            };
+        }
+    }
+    if let Some(suffix) = house_id.strip_prefix("oi:west_strait_ferry:") {
+        if let Some(n_str) = suffix.strip_prefix("north_barge_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+            && (11..=20).contains(&idx)
+        {
+            return Some(("west_strait_ferry", 4321, "oi:west_strait_ferry:ferry_row", "渡頭木屋街", idx - 10));
+        }
+        if let Some(n_str) = suffix.strip_prefix("shallow_ferry_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+            && (11..=20).contains(&idx)
+        {
+            return Some(("west_strait_ferry", 4321, "oi:west_strait_ferry:rope_shed_ln", "纜繩寮巷", idx - 10));
+        }
+        if let Some(n_str) = suffix.strip_prefix("strait_wh_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+            && (9..=18).contains(&idx)
+        {
+            return Some(("west_strait_ferry", 4321, "oi:west_strait_ferry:star_watch_ln", "望海坡巷", idx - 8));
+        }
+    }
+    if let Some(suffix) = house_id.strip_prefix("oi:north_cape_beacon:") {
+        if let Some(n_str) = suffix.strip_prefix("leeward_cliff_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+            && (9..=16).contains(&idx)
+        {
+            return Some(("north_cape_beacon", 4073, "oi:north_cape_beacon:beacon_foot_ln", "塔下石屋巷", idx - 8));
+        }
+        if let Some(n_str) = suffix.strip_prefix("whale_oil_h_")
+            && let Ok(idx) = n_str.parse::<usize>()
+            && (8..=15).contains(&idx)
+        {
+            return Some(("north_cape_beacon", 4073, "oi:north_cape_beacon:driftwood_ln", "拾木灘巷", idx - 7));
+        }
+    }
+    None
+}
+
+/// 任一核心港鎮（白鷗港＋漁港＋渡口＋燈塔）已遷入城內／核心老巷之統一查詢入口。
+pub fn any_town_relocated_inner_alley_for_house(
+    house_id: &str,
+) -> Option<(&'static str, &'static str, usize)> {
+    if let Some(hit) = wgh_relocated_inner_alley_for_house(house_id) {
+        return Some(hit);
+    }
+    coastal_town_relocated_inner_alley_for_house(house_id)
+        .map(|(_, _, inner_st, alley_zh, num)| (inner_st, alley_zh, num))
+}
+
+/// 判斷鷗尾漁港、西峽渡口、北岬燈塔之民宅是否仍屬城外／外圍擴坊（已遷入核心老巷者回傳 false）。
+pub fn coastal_town_is_outer_suburb_house(home_node: &str) -> bool {
+    if coastal_town_relocated_inner_alley_for_house(home_node).is_some() {
+        return false;
+    }
+    (home_node.starts_with("oi:gull_tail_port:")
+        && (home_node.contains("south_cape_h_")
+            || home_node.contains("salt_pan_h_")
+            || home_node.contains("hull_repair_h_")
+            || home_node.contains("outer_fishmarket_h_")))
+        || (home_node.starts_with("oi:west_strait_ferry:")
+            && (home_node.contains("north_barge_h_")
+                || home_node.contains("shallow_ferry_h_")
+                || home_node.contains("strait_wh_h_")))
+        || (home_node.starts_with("oi:north_cape_beacon:")
+            && (home_node.contains("leeward_cliff_h_") || home_node.contains("whale_oil_h_")))
+}
+
 fn push_exit_unique(node: &mut SpatialNodeDef, exit: NodeExitDef) {
     if !node.exits.iter().any(|e| e.to == exit.to) {
         node.exits.push(exit);
@@ -398,16 +512,34 @@ pub fn augment_world_doc_for_population_v6(doc: &mut WorldStaticDoc) {
         for idx in 1..=spec.house_count {
             let hid = format!("oi:{}:{}_{idx:02}", spec.town_slug, spec.house_prefix);
             if let Some((inner_st_id, inner_alley_zh, local_num)) =
-                wgh_relocated_inner_alley_for_house(&hid)
+                any_town_relocated_inner_alley_for_house(&hid)
                 && let Some((inner_pos, inner_name)) = doc
                     .nodes
                     .get(inner_st_id)
                     .map(|n| (n.pos, n.name.clone()))
             {
-                let hname = format!("白鷗港・{inner_alley_zh}新宅{local_num}號");
+                let town_zh = town_title_zh(spec.town_slug);
+                let hname = format!("{town_zh}・{inner_alley_zh}新宅{local_num}號");
                 let side = if local_num % 2 == 0 { 1.0 } else { -1.0 };
                 let step = ((local_num - 1) / 2) as f64;
                 let hpos = [inner_pos[0] + side * 0.08, inner_pos[1] + step * 0.03];
+                let inner_desc = match spec.town_slug {
+                    "white_gull_harbor" => format!(
+                        "白鷗港石牆內{inner_alley_zh}連排擴建的防潮石木民宅，厚重松木板門緊貼街石，出門幾步便是市集、工坊與深水港埠。"
+                    ),
+                    "gull_tail_port" => format!(
+                        "鷗尾漁港石牆內{inner_alley_zh}連排加建的厚石漁宅，壓海石瓦頂擋風避潮，出門幾步便達魚市、晾網場與黑潮漁棧。"
+                    ),
+                    "west_strait_ferry" => format!(
+                        "西峽渡口老街核心{inner_alley_zh}連排增建的渡港木石商宅，臨街板門寬敞結實，出門轉角即見碼頭棧橋與南北貨行。"
+                    ),
+                    "north_cape_beacon" => format!(
+                        "北岬燈塔玄武岩石牆內{inner_alley_zh}連排築起的高厚避風石屋，厚壁低簷抗禦寒流海風，緊靠燈塔、望樓與避風內塢。"
+                    ),
+                    _ => format!(
+                        "{town_zh}核心老巷{inner_alley_zh}連排擴建的防潮石木民宅，厚重松木板門緊貼街石，鄰里相望煙火綿密。"
+                    ),
+                };
                 doc.nodes.insert(
                     hid.clone(),
                     SpatialNodeDef {
@@ -415,9 +547,7 @@ pub fn augment_world_doc_for_population_v6(doc: &mut WorldStaticDoc) {
                         cell_id: spec.cell_id,
                         name: hname.clone(),
                         kind: "house".to_string(),
-                        desc: format!(
-                            "白鷗港石牆內{inner_alley_zh}連排擴建的防潮石木民宅，厚重松木板門緊貼街石，出門幾步便是市集、工坊與深水港埠。"
-                        ),
+                        desc: inner_desc,
                         pos: hpos,
                         indoor: true,
                         dungeon: false,

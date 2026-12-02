@@ -9,7 +9,7 @@
 (function () {
   'use strict';
 
-  var VER = '20261202r87';
+  var VER = '20261202r88';
   var TILE_M = 5;
   var PERSON_DIAM_M = 1.0;
   var CHUNK_SIZE = 32;
@@ -211,17 +211,17 @@
   // Population v6 outer-town expansion lanes (strictly on real paved outer roads, ZERO wall/sea overlap!)
   var OUTER_TOWN_EXPANSION_OFFSETS = {
     'oi:gull_tail_port:outer_fishmarket_ln': [0, -15],
-    'oi:gull_tail_port:hull_repair_ln': [-11, -20],
-    'oi:gull_tail_port:salt_pan_ln': [11, -20],
-    'oi:gull_tail_port:south_cape_fishery_ln': [14, -25],
-    'oi:west_strait_ferry:north_barge_ln': [1, -16],
-    'oi:west_strait_ferry:shallow_ferry_ln': [1, 16],
-    'oi:west_strait_ferry:strait_warehouse_ln': [14, 0],
+    'oi:gull_tail_port:hull_repair_ln': [-8, -19],
+    'oi:gull_tail_port:salt_pan_ln': [8, -19],
+    'oi:gull_tail_port:south_cape_fishery_ln': [11, -15],
+    'oi:west_strait_ferry:north_barge_ln': [1, -15],
+    'oi:west_strait_ferry:shallow_ferry_ln': [1, 15],
+    'oi:west_strait_ferry:strait_warehouse_ln': [13, 0],
     'oi:greypine_post:relay_stable_ln': [0, 16],
     'oi:greypine_post:greypine_lumber_ln': [0, -16],
     'oi:greypine_post:warm_slope_herb_ln': [-16, 4],
-    'oi:north_cape_beacon:leeward_cliff_ln': [-6, 12],
-    'oi:north_cape_beacon:whale_oil_store_ln': [6, 12],
+    'oi:north_cape_beacon:leeward_cliff_ln': [-5, 12],
+    'oi:north_cape_beacon:whale_oil_store_ln': [5, 12],
   };
 
   // Permanent 1-tile (5m×5m) landmark shops in White Gull Harbor — NEVER jump houses or block cross-streets!
@@ -1099,6 +1099,8 @@
     b.carvePath([[0, -10], [0, -3], [0, 11]], OV_ROAD_STONE);
     b.carvePath([[-6, -6], [-6, 11]], OV_ROAD_STONE);
     b.carvePath([[6, -5], [6, 3], [7, 4], [7, 11]], OV_ROAD_STONE);
+    b.carvePath([[-11, 0], [-11, 9]], OV_ROAD_STONE);
+    b.carvePath([[11, 0], [11, 9]], OV_ROAD_STONE);
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
@@ -1153,41 +1155,36 @@
       'gtp_b_oct_fish_pavilion', 'gtp_b_rope_lashed_l', 'gtp_b_blue_awning_bakery', 'gtp_b_triple_gable_row',
       'gtp_b_flat_tar_deck', 'gtp_b_courtyard_salt_inn', 'gtp_b_moss_kelp_t', 'gtp_b_lantern_wharf_hall',
     ];
-    b.placeHouses(-13, 13, -9, 8, Math.max(1, town.roof_count || 61), gtpPool, null, function (dx, dy) {
+    b.placeHouses(-13, 13, -9, 8, Math.max(1, town.roof_count || 97), gtpPool, null, function (dx, dy) {
       var wallY = -10 + Math.round((dx * dx) / 26);
-      return dy > wallY + 1 && dy <= 8 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
+      return dy > wallY && dy <= 8 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
     });
-    // Population v6 North Gate Outer Suburb (strictly OUTSIDE the arched north stone wall — NEVER touches south beach/sea or clips old walls!)
-    for (var gdy = -31; gdy <= -11; gdy++) {
-      for (var gdx = -21; gdx <= 21; gdx++) {
+    // Compacted North Gate Outer Suburb (32 outer houses after 36-house inner-wall infill)
+    for (var gdy = -23; gdy <= -11; gdy++) {
+      for (var gdx = -16; gdx <= 16; gdx++) {
         var gWallY = Math.abs(gdx) <= 14 ? (-10 + Math.round((gdx * gdx) / 26)) : -2;
         if (gdy >= gWallY - 1) continue;
         var gCur = b.tmap.get((cx + gdx) + ',' + (cy + gdy));
         if (!gCur) b.setRec(cx + gdx, cy + gdy, { g: G_GRASS });
       }
     }
-    b.carvePath([[0, -10], [0, -29]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[-16, -15], [0, -15], [16, -15]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[-16, -20], [0, -20], [16, -20]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[-16, -25], [0, -25], [16, -25]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[-11, -29], [0, -29], [11, -29]], OV_ROAD_DIRT, G_GRASS);
-    [-16, 16].forEach(function (gxRim) {
-      b.carvePath([[gxRim, -15], [gxRim, -25]], OV_ROAD_DIRT, G_GRASS);
-    });
+    b.carvePath([[0, -10], [0, -20]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-13, -15], [0, -15], [13, -15]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[-11, -20], [0, -20], [11, -20]], OV_ROAD_DIRT, G_GRASS);
     [-11, -5, 5, 11].forEach(function (gxLane) {
-      b.carvePath([[gxLane, -15], [gxLane, -29]], OV_ROAD_DIRT, G_GRASS);
+      b.carvePath([[gxLane, -15], [gxLane, -20]], OV_ROAD_DIRT, G_GRASS);
     });
-    b.placeDecor(-13.2, -17.5, 'boat_drydock', 1.32, 0.08);
-    b.placeDecor(13.2, -17.5, 'fish_rack_yard', 1.32, -0.06);
-    b.placeDecor(2.4, -17.2, 'strait_canopy_stall', 1.24, 0.04);
-    b.placeDecor(-2.4, -17.2, 'barrels_crates', 0.92, -0.08);
+    b.placeDecor(-13.2, -17.5, 'boat_drydock', 1.24, 0.08);
+    b.placeDecor(13.2, -17.5, 'fish_rack_yard', 1.24, -0.06);
+    b.placeDecor(2.4, -17.2, 'strait_canopy_stall', 1.18, 0.04);
+    b.placeDecor(-2.4, -17.2, 'barrels_crates', 0.88, -0.08);
     // Keep Gull Tail Port North Gate throat open (dy = -11..-13 at |dx| <= 1) for welcoming arrival apron
-    b.placeHouses(-18, 18, -30, -12, Math.max(0, town.outer_roof_count || 68), gtpPool, null, function (dx, dy) {
+    b.placeHouses(-14, 14, -22, -12, Math.max(0, town.outer_roof_count || 32), gtpPool, null, function (dx, dy) {
       var gWallY2 = Math.abs(dx) <= 14 ? (-10 + Math.round((dx * dx) / 26)) : -2;
       if (Math.abs(dx) <= 1 && dy >= -14) return false;
-      return dy <= gWallY2 - 2 && dy >= -30;
+      return dy <= gWallY2 - 2 && dy >= -22;
     }, true);
-    return b.finalize(32);
+    return b.finalize(24);
   }
 
   // 3. 西峽渡口 — 西岸南北條帶狀海峽渡港（無方城牆、雙西向貨棧長堤、南北順岸商業大道與東坡民居）
@@ -1208,10 +1205,15 @@
       }
     }
     b.carvePath([[-5, -12], [-6, -6], [-6, 0], [-5, 6], [-4, 12]], OV_ROAD_STONE);
-    b.carvePath([[3, -10], [4, -4], [3, 2], [4, 9]], OV_ROAD_STONE);
-    b.carvePath([[-6, -7], [3, -7]], OV_ROAD_STONE);
-    b.carvePath([[-6, 0], [0, 0], [4, 1]], OV_ROAD_STONE);
-    b.carvePath([[-5, 7], [4, 7]], OV_ROAD_STONE);
+    b.carvePath([[-1, -11], [-1, -2]], OV_ROAD_STONE);
+    b.carvePath([[-1, 2], [-1, 11]], OV_ROAD_STONE);
+    b.carvePath([[3, -11], [4, -4], [3, 2], [4, 11]], OV_ROAD_STONE);
+    b.carvePath([[9, -11], [9, 11]], OV_ROAD_STONE);
+    b.carvePath([[-5, -11], [9, -11]], OV_ROAD_STONE);
+    b.carvePath([[-6, -7], [9, -7]], OV_ROAD_STONE);
+    b.carvePath([[-6, 0], [0, 0], [4, 1], [9, 1]], OV_ROAD_STONE);
+    b.carvePath([[-5, 7], [9, 7]], OV_ROAD_STONE);
+    b.carvePath([[-4, 11], [9, 11]], OV_ROAD_STONE);
     for (var py = -1; py <= 1; py++) {
       for (var px = -2; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
@@ -1259,10 +1261,10 @@
       'wsf_b_verdigris_hip_rotunda', 'wsf_b_customs_ring_depot', 'wsf_b_plum_balcony_house', 'wsf_b_checkered_tile_hall',
       'wsf_b_copper_u_guild', 'wsf_b_dormer_row_inn', 'wsf_b_amber_wing_manor', 'wsf_b_vaulted_copper_shed',
     ];
-    // Population v6 Outer Districts: North Barge Lane, South Shallow Ferry Lane & East Slope Strait Warehouses (paved BEFORE placing houses so roads NEVER clip a house!)
-    for (var wdy = -23; wdy <= 23; wdy++) {
+    // Compacted Outer Districts (28 outer houses after 30-house core infill — paved BEFORE placing houses so roads NEVER clip a house!)
+    for (var wdy = -17; wdy <= 17; wdy++) {
       var wShoreX = -7 + Math.round(Math.sin(wdy * 0.20) * 1.4);
-      for (var wdx = wShoreX + 2; wdx <= 21; wdx++) {
+      for (var wdx = wShoreX + 2; wdx <= 16; wdx++) {
         if (wdx <= 10 && wdy >= -13 && wdy <= 13) continue;
         var wCls = sampleTerrainAtTile(cx + wdx, cy + wdy).cls;
         if (wCls === LUT_SHALLOW_SEA || wCls === LUT_DEEP_SEA) continue;
@@ -1271,36 +1273,32 @@
         }
       }
     }
-    // North barge expansion roads (dy = -12..-22)
-    b.carvePath([[-5, -12], [-4, -16], [-4, -21], [14, -21]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[-4, -16], [14, -16]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[3, -10], [3, -21]], OV_ROAD_STONE, G_GRASS);
-    // South shallow ferry expansion roads (dy = 12..22)
-    b.carvePath([[-4, 12], [-3, 16], [-3, 21], [14, 21]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[-3, 16], [14, 16]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[4, 9], [4, 21]], OV_ROAD_STONE, G_GRASS);
-    // East slope strait warehouse avenues (cleanly closed perimeter loop, ZERO dangling stubs!)
-    b.carvePath([[10, -21], [10, 21]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[14, -21], [14, 21]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[19, -16], [19, 16]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[14, -16], [19, -16]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[14, 16], [19, 16]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[3, -7], [19, -7]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[4, 1], [19, 0]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[4, 7], [19, 7]], OV_ROAD_STONE, G_GRASS);
-    b.placeDecor(-1.5, -18.5, 'barrels_crates', 0.95, 0.12);
-    b.placeDecor(-0.5, 18.5, 'boat_drydock', 1.28, 1.48);
-    b.placeDecor(16.5, -3.5, 'harbor_crane_crates', 1.15, 0.25);
-    b.placeHouses(-7, 9, -11, 11, Math.max(1, town.roof_count || 31), wsfPool, null, function (dx, dy) {
-      return dx >= -5 && !(dx >= -2 && dx <= 1 && Math.abs(dy) <= 1);
+    // North barge expansion roads (dy = -12..-15)
+    b.carvePath([[-5, -12], [-4, -15], [14, -15]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[3, -11], [3, -15]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[9, -11], [9, -15]], OV_ROAD_STONE, G_GRASS);
+    // South shallow ferry expansion roads (dy = 12..15)
+    b.carvePath([[-4, 12], [-3, 15], [14, 15]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[4, 11], [4, 15]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[9, 11], [9, 15]], OV_ROAD_STONE, G_GRASS);
+    // East slope strait warehouse avenue (compact closed loop at dx = 14)
+    b.carvePath([[14, -15], [14, 15]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[9, -7], [14, -7]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[9, 1], [14, 0]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[9, 7], [14, 7]], OV_ROAD_STONE, G_GRASS);
+    b.placeDecor(-1.5, -13.2, 'barrels_crates', 0.90, 0.12);
+    b.placeDecor(-0.5, 13.4, 'boat_drydock', 1.22, 1.48);
+    b.placeDecor(12.2, -3.5, 'harbor_crane_crates', 1.12, 0.25);
+    b.placeHouses(-7, 10, -11, 11, Math.max(1, town.roof_count || 61), wsfPool, null, function (dx, dy) {
+      return dx >= -5 && dx <= 10 && !(dx >= -2 && dx <= 1 && Math.abs(dy) <= 1);
     });
-    b.placeHouses(-4, 20, -22, 22, Math.max(0, town.outer_roof_count || 58), wsfPool, null, function (dx, dy) {
-      var inOldCore = dx <= 9 && dy >= -11 && dy <= 11;
+    b.placeHouses(-4, 15, -16, 16, Math.max(0, town.outer_roof_count || 28), wsfPool, null, function (dx, dy) {
+      var inOldCore = dx <= 10 && dy >= -11 && dy <= 11;
       if (inOldCore) return false;
       var wCls2 = sampleTerrainAtTile(cx + dx, cy + dy).cls;
       return wCls2 !== LUT_SHALLOW_SEA && wCls2 !== LUT_DEEP_SEA && dx >= -3;
     }, true);
-    return b.finalize(26);
+    return b.finalize(20);
   }
 
   // 4. 灰松林驛 — 密林環抱的開闊林間大驛站（零石板井字格！溫潤夯土大院＋中央篝火馬車廣場＋原木松林驛舍＋天然古松環伺）
@@ -1448,10 +1446,10 @@
     }
     b.carvePath([[-7, -8], [0, -8], [7, -8]], OV_ROAD_STONE);
     b.carvePath([[-7, -2], [-4, -4], [0, -4], [4, -4], [7, -2]], OV_ROAD_STONE);
-    b.carvePath([[-6, 3], [0, 3], [6, 3]], OV_ROAD_STONE);
+    b.carvePath([[-7, 3], [0, 3], [7, 3]], OV_ROAD_STONE);
     b.carvePath([[0, -9], [0, 7]], OV_ROAD_STONE);
-    b.carvePath([[-6, -2], [-6, 3]], OV_ROAD_STONE);
-    b.carvePath([[6, -2], [6, 3]], OV_ROAD_STONE);
+    b.carvePath([[-7, -2], [-7, 6]], OV_ROAD_STONE);
+    b.carvePath([[7, -2], [7, 6]], OV_ROAD_STONE);
     for (var py = -1; py <= 1; py++) {
       for (var px = -1; px <= 1; px++) b.setRec(cx + px, cy + py, { g: G_COBBLE, ov: OV_ROAD_STONE });
     }
@@ -1496,35 +1494,33 @@
       'ncb_b_courtyard_fort_o', 'ncb_b_stepped_sod_l', 'ncb_b_iron_strap_barracks', 'ncb_b_rounded_granite_hall',
       'ncb_b_turf_u_shelter', 'ncb_b_split_slate_bunker', 'ncb_b_whalebone_drift_hut', 'ncb_b_brazier_parapet_hall',
     ];
-    b.placeHouses(-8, 8, -4, 6, Math.max(1, town.roof_count || 23), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
-      return Math.abs(dx) <= 8 && dy >= -4 && dy <= 6 && !(Math.abs(dx) <= 1 && Math.abs(dy) <= 1);
+    b.placeHouses(-8, 8, -7, 6, Math.max(1, town.roof_count || 39), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
+      if (Math.abs(dx) <= 1 && Math.abs(dy) <= 1) return false;
+      if (dy <= -5 && Math.abs(dx) <= 4) return false;
+      return Math.abs(dx) <= 8 && dy >= -7 && dy <= 6;
     });
-    // Population v6 South Leeward Suburb OUTSIDE South Stone Wall (dy = 8..22, strictly preserving basalt walls & north sea bay!)
-    for (var ndy2 = 8; ndy2 <= 22; ndy2++) {
-      for (var ndx2 = -15; ndx2 <= 15; ndx2++) {
+    // Compacted South Leeward Suburb OUTSIDE South Stone Wall (15 outer houses after 16-house inner-fort infill)
+    for (var ndy2 = 8; ndy2 <= 16; ndy2++) {
+      for (var ndx2 = -11; ndx2 <= 11; ndx2++) {
         if (!b.tmap.get((cx + ndx2) + ',' + (cy + ndy2))) {
-          b.setRec(cx + ndx2, cy + ndy2, { g: Math.abs(ndx2) <= 12 && ndy2 <= 20 ? G_GRASS : G_GRASS });
+          b.setRec(cx + ndx2, cy + ndy2, { g: G_GRASS });
         }
       }
     }
-    b.carvePath([[0, 7], [0, 20]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[-11, 12], [0, 12], [11, 12]], OV_ROAD_STONE, G_GRASS);
-    b.carvePath([[-11, 16], [0, 16], [11, 16]], OV_ROAD_DIRT, G_GRASS);
-    b.carvePath([[-6, 20], [0, 20], [6, 20]], OV_ROAD_DIRT, G_GRASS);
-    [-11, 11].forEach(function (nxRim) {
-      b.carvePath([[nxRim, 12], [nxRim, 16]], OV_ROAD_DIRT, G_GRASS);
+    b.carvePath([[0, 7], [0, 15]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[-9, 12], [0, 12], [9, 12]], OV_ROAD_STONE, G_GRASS);
+    b.carvePath([[-5, 15], [0, 15], [5, 15]], OV_ROAD_DIRT, G_GRASS);
+    [-5, 5].forEach(function (nxLane) {
+      b.carvePath([[nxLane, 12], [nxLane, 15]], OV_ROAD_DIRT, G_GRASS);
     });
-    [-6, 6].forEach(function (nxLane) {
-      b.carvePath([[nxLane, 12], [nxLane, 20]], OV_ROAD_DIRT, G_GRASS);
-    });
-    b.placeDecor(8.2, 14.0, 'barrels_crates', 0.96, 0.10);
-    b.placeDecor(-8.2, 14.0, 'well_stone', 0.94, 0);
+    b.placeDecor(7.6, 13.8, 'barrels_crates', 0.90, 0.10);
+    b.placeDecor(-7.6, 13.8, 'well_stone', 0.88, 0);
     // Keep North Cape Beacon South Gate throat open (dy = 8..10 at |dx| <= 1) so no cottage crowds the gatehouse
-    b.placeHouses(-14, 14, 10, 21, Math.max(0, town.outer_roof_count || 31), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
+    b.placeHouses(-10, 10, 10, 16, Math.max(0, town.outer_roof_count || 15), ncbPool, function () { return BLD_ROOF_SLATE; }, function (dx, dy) {
       if (Math.abs(dx) <= 1 && dy <= 10) return false;
-      return dy >= 10 && dy <= 21 && Math.abs(dx) <= 14;
+      return dy >= 10 && dy <= 16 && Math.abs(dx) <= 10;
     }, true);
-    return b.finalize(24);
+    return b.finalize(18);
   }
 
   // 6. 29 座鄉野聚落全數去方格化 — 依 5 大地域原型與各村種子長出獨有有機骨架與屋舍風格

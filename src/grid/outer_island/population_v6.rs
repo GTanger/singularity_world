@@ -21,6 +21,7 @@ use super::movement::add_carry_item;
 use super::population_v6_history::generate_family_member_name;
 use super::population_v6_nodes::{
     CORE_EXPANSION_DISTRICTS, RURAL_EXPANSION_HOUSES_PER_BURG,
+    any_town_relocated_inner_alley_for_house, coastal_town_relocated_inner_alley_for_house,
     wgh_relocated_inner_alley_for_house,
 };
 use super::sim_tick::default_tool_for_role;
@@ -368,7 +369,7 @@ pub fn apply_population_v6_upgrade(
             if !doc.nodes.contains_key(&house_id) {
                 continue;
             }
-            let effective_street_id = wgh_relocated_inner_alley_for_house(&house_id)
+            let effective_street_id = any_town_relocated_inner_alley_for_house(&house_id)
                 .map(|(inner_st, _, _)| inner_st)
                 .unwrap_or(street_id.as_str());
             let hh_id = format!("hh:{}:v6_{}_{h_idx:02}", spec.town_slug, spec.house_prefix);
@@ -750,6 +751,139 @@ pub fn apply_wgh_inner_infill_v1_upgrade(
     // 重鑄這 264 名遷入戶之人物列傳，使宅院門牌與城內老巷完全對齊並通過文學守門員
     let (_all_arcs, arcs_by_actor) = super::causal_arcs::generate_island_canonical_arcs(doc, delta);
     for (aid, _, _) in &moved_ids {
+        let upgraded_bio = {
+            let Some(ro) = delta.actors.get(aid) else {
+                continue;
+            };
+            let my_arcs = arcs_by_actor.get(aid).map_or(&[][..], Vec::as_slice);
+            super::population_v6_history::build_enriched_fallback_bio(doc, ro, my_arcs)
+        };
+        if let Some(act) = delta.actors.get_mut(aid) {
+            act.bio_core_zh = upgraded_bio.clone();
+            act.personal_bio_zh = upgraded_bio;
+            act.mark_mutated();
+        }
+    }
+
+    delta.rebuild_indexes();
+    delta.extras_dirty = true;
+    moved_ids.len()
+}
+
+fn is_coastal_town_outer_suburb_street(nid: &str) -> bool {
+    matches!(
+        nid,
+        "oi:gull_tail_port:south_cape_fishery_ln"
+            | "oi:gull_tail_port:salt_pan_ln"
+            | "oi:gull_tail_port:hull_repair_ln"
+            | "oi:gull_tail_port:outer_fishmarket_ln"
+            | "oi:west_strait_ferry:shallow_ferry_ln"
+            | "oi:west_strait_ferry:north_barge_ln"
+            | "oi:west_strait_ferry:strait_warehouse_ln"
+            | "oi:north_cape_beacon:leeward_cliff_ln"
+            | "oi:north_cape_beacon:whale_oil_store_ln"
+    )
+}
+
+/// 冪等線上熱遷移（`coastal_infill_v1`）：比照白鷗港邏輯，將鷗尾漁港（36 戶／216 人）、
+/// 西峽渡口（30 戶／180 人）、北岬燈塔（16 戶／96 人）合計 82 戶（492 人）遷入各鎮城內／核心老巷，
+/// 同步更新其工作節點、城內路徑記憶、家世註記與人物列傳，零銅幣漂移且完整保留既有物件與人際關係。
+pub fn apply_coastal_towns_infill_v1_upgrade(
+    doc: &WorldStaticDoc,
+    delta: &mut IslandWorldDelta,
+    is_night: bool,
+) -> usize {
+    let mut public_nodes_by_cell: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for (nid, nd) in &doc.nodes {
+        if matches!(nd.cell_id, 4613 | 4321 | 4073) && !nd.indoor && !nd.dungeon {
+            public_nodes_by_cell
+                .entry(nd.cell_id)
+                .or_default()
+                .push(nid.clone());
+        }
+    }
+
+    let mut head_by_hh: BTreeMap<String, String> = BTreeMap::new();
+    for a in delta.actors.values() {
+        if a.controller_id.is_some() || a.actor_id.starts_with("pl:") || !a.alive {
+            continue;
+        }
+        if a.household_bond == "當家屋主" || a.household_bond == "一家之主" {
+            head_by_hh.insert(a.household_id.clone(), a.display_name.clone());
+        } else {
+            head_by_hh
+                .entry(a.household_id.clone())
+                .or_insert_with(|| a.display_name.clone());
+        }
+    }
+
+    let moved_ids: Vec<(String, &'static str, u32, &'static str, &'static str)> = delta
+        .actors
+        .iter()
+        .filter_map(|(aid, a)| {
+            if a.controller_id.is_some() || aid.starts_with("pl:") || !a.alive {
+                return None;
+            }
+            let (town_slug, cell_id, inner_st, inner_alley_zh, _) =
+                coastal_town_relocated_inner_alley_for_house(&a.home_node)?;
+            Some((aid.clone(), town_slug, cell_id, inner_st, inner_alley_zh))
+        })
+        .collect();
+
+    if moved_ids.is_empty() {
+        return 0;
+    }
+
+    for (aid, town_slug, cell_id, inner_st, inner_alley_zh) in &moved_ids {
+        let Some(act) = delta.actors.get_mut(aid) else {
+            continue;
+        };
+        if is_coastal_town_outer_suburb_street(&act.work_node) {
+            act.work_node = work_node_for_new_actor(doc, town_slug, inner_st, &act.role);
+        }
+        if is_coastal_town_outer_suburb_street(&act.node_id) {
+            act.node_id = if is_night {
+                act.home_node.clone()
+            } else {
+                (*inner_st).to_string()
+            };
+        }
+        let head_name = head_by_hh
+            .get(&act.household_id)
+            .cloned()
+            .unwrap_or_else(|| act.display_name.clone());
+        act.ancestor_note_zh = match *town_slug {
+            "gull_tail_port" => format!(
+                "{head_name}一門原居鷗尾漁港北門外坊，後隨漁港增密遷入石牆內{inner_alley_zh}連排厚石漁宅安身立業"
+            ),
+            "west_strait_ferry" => format!(
+                "{head_name}一門原居西峽渡口外圍坊巷，後隨渡口老街增密遷入核心{inner_alley_zh}連排商宅安身立業"
+            ),
+            "north_cape_beacon" => format!(
+                "{head_name}一門原居北岬燈塔南門外塢，後隨石堡增密遷入玄武岩城牆內{inner_alley_zh}避風石屋安身立業"
+            ),
+            _ => format!("{head_name}一門後遷入核心老巷{inner_alley_zh}連排民宅安身立業"),
+        };
+        let home_clone = act.home_node.clone();
+        let work_clone = act.work_node.clone();
+        let cur_clone = act.node_id.clone();
+        let locals = public_nodes_by_cell
+            .get(cell_id)
+            .map_or(&[][..], Vec::as_slice);
+        act.mind.seed_local_map_knowledge(
+            &home_clone,
+            &work_clone,
+            *cell_id,
+            locals.iter().map(String::as_str),
+        );
+        act.mind.record_footstep(&cur_clone, *cell_id);
+        let next_ltm_rev = act.mind.ltm.rev().saturating_add(1);
+        act.mind.ltm.set_rev(next_ltm_rev);
+        act.mark_mutated();
+    }
+
+    let (_all_arcs, arcs_by_actor) = super::causal_arcs::generate_island_canonical_arcs(doc, delta);
+    for (aid, _, _, _, _) in &moved_ids {
         let upgraded_bio = {
             let Some(ro) = delta.actors.get(aid) else {
                 continue;

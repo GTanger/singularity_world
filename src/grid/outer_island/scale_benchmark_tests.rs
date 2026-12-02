@@ -391,10 +391,16 @@ fn population_v6_3000_residents_closed_loop_30_day_economy_and_prose_audit() {
     assert_eq!(delta.actors.len(), 3_000);
     assert_eq!(delta.conservation_diff(&doc), 0);
 
-    // 3. 核查所有 3,000 名居民靈魂種子唯一、白鷗港城內連排增密與南關精簡配額精確一致、且 100% 新居民列傳通過文學守門員
+    // 3. 核查所有 3,000 名居民靈魂種子唯一、白鷗港與濱海三鎮城內連排增密與外坊精簡配額精確一致、且 100% 新居民列傳通過文學守門員
     let mut seeds = std::collections::BTreeSet::new();
     let mut wgh_walled_count = 0usize;
     let mut wgh_suburb_count = 0usize;
+    let mut gtp_inner_count = 0usize;
+    let mut gtp_outer_count = 0usize;
+    let mut wsf_inner_count = 0usize;
+    let mut wsf_outer_count = 0usize;
+    let mut ncb_inner_count = 0usize;
+    let mut ncb_outer_count = 0usize;
     for a in delta.actors.values() {
         assert!(seeds.insert(a.soul_seed), "duplicate soul_seed {}", a.soul_seed);
         if a.home_node.starts_with("oi:white_gull_harbor:") {
@@ -402,6 +408,24 @@ fn population_v6_3000_residents_closed_loop_30_day_economy_and_prose_audit() {
                 wgh_suburb_count += 1;
             } else {
                 wgh_walled_count += 1;
+            }
+        } else if a.home_node.starts_with("oi:gull_tail_port:") {
+            if super::population_v6_nodes::coastal_town_is_outer_suburb_house(&a.home_node) {
+                gtp_outer_count += 1;
+            } else {
+                gtp_inner_count += 1;
+            }
+        } else if a.home_node.starts_with("oi:west_strait_ferry:") {
+            if super::population_v6_nodes::coastal_town_is_outer_suburb_house(&a.home_node) {
+                wsf_outer_count += 1;
+            } else {
+                wsf_inner_count += 1;
+            }
+        } else if a.home_node.starts_with("oi:north_cape_beacon:") {
+            if super::population_v6_nodes::coastal_town_is_outer_suburb_house(&a.home_node) {
+                ncb_outer_count += 1;
+            } else {
+                ncb_inner_count += 1;
             }
         }
         if a.origin_pack == "island_v6_expansion" {
@@ -428,9 +452,39 @@ fn population_v6_3000_residents_closed_loop_30_day_economy_and_prose_audit() {
         wgh_suburb_count, 252,
         "WGH outer suburbs must hold exact 252 residents (42 houses x 6)"
     );
-    // 驗證 wgh_infill_v1 遷移可重複執行且零銅幣漂移、列傳仍 100% 合規
+    assert!(
+        (375..=405).contains(&gtp_inner_count),
+        "Gull Tail Port inner walled town must hold ~390 residents after 36-house infill (got {gtp_inner_count})"
+    );
+    assert_eq!(
+        gtp_outer_count, 192,
+        "Gull Tail Port outer suburb must hold exact 192 residents (32 houses x 6)"
+    );
+    assert!(
+        (255..=285).contains(&wsf_inner_count),
+        "West Strait Ferry inner core must hold ~268 residents after 30-house infill (got {wsf_inner_count})"
+    );
+    assert_eq!(
+        wsf_outer_count, 168,
+        "West Strait Ferry outer districts must hold exact 168 residents (28 houses x 6)"
+    );
+    assert!(
+        (160..=185).contains(&ncb_inner_count),
+        "North Cape Beacon inner fort must hold ~171 residents after 16-house infill (got {ncb_inner_count})"
+    );
+    assert_eq!(
+        ncb_outer_count, 90,
+        "North Cape Beacon outer suburb must hold exact 90 residents (15 houses x 6)"
+    );
+    // 驗證 wgh_infill_v1 與 coastal_infill_v1 遷移均可重複執行且零銅幣漂移、列傳仍 100% 合規
     let moved_infill = super::population_v6::apply_wgh_inner_infill_v1_upgrade(&doc, &mut delta, false);
     assert_eq!(moved_infill, 264, "wgh_infill_v1 must touch exact 264 relocated residents (44 houses)");
+    let moved_coastal =
+        super::population_v6::apply_coastal_towns_infill_v1_upgrade(&doc, &mut delta, false);
+    assert_eq!(
+        moved_coastal, 492,
+        "coastal_infill_v1 must touch exact 492 relocated residents (82 houses across 3 coastal towns)"
+    );
     assert_eq!(delta.conservation_diff(&doc), 0);
 
     // 4. 在 3,000 全真活人規模下連跑 30 個遊戲日（360 響鐘）實證經濟閉環穩定性

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS oi_world_globals (
     population_v6 BOOLEAN NOT NULL DEFAULT false,
     population_v6_history BOOLEAN NOT NULL DEFAULT false,
     wgh_infill_v1 BOOLEAN NOT NULL DEFAULT false,
+    coastal_infill_v1 BOOLEAN NOT NULL DEFAULT false,
     genesis_total_copper BIGINT NOT NULL DEFAULT 0,
     extras_json TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -47,6 +48,7 @@ ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS rural_v5 BOOLEAN NOT NULL 
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS population_v6 BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS population_v6_history BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS wgh_infill_v1 BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS coastal_infill_v1 BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE oi_world_globals ADD COLUMN IF NOT EXISTS genesis_total_copper BIGINT NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS oi_actors (
     actor_id TEXT PRIMARY KEY,

@@ -45,7 +45,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         "SELECT persist_seq, last_settled_bell, municipal_treasury_copper, silver_bank_reserve_copper,
                 mainland_clearing_copper, ledger_seq_counter, genesis_initialized, unified_v2,
                 genesis_total_copper, extras_json, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3,
-                living_chronicler_v4, rural_v5, population_v6, population_v6_history, wgh_infill_v1
+                living_chronicler_v4, rural_v5, population_v6, population_v6_history, wgh_infill_v1, coastal_infill_v1
          FROM oi_world_globals WHERE singleton = 1",
         &[],
     ) {
@@ -78,6 +78,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
     let population_v6: bool = g_row.get(15);
     let population_v6_history: bool = g_row.get(16);
     let wgh_infill_v1: bool = g_row.get(17);
+    let coastal_infill_v1: bool = g_row.get(18);
 
     let extras: WorldExtrasBlob = match serde_json::from_str(&extras_raw) {
         Ok(ex) => ex,
@@ -343,6 +344,7 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
         || !population_v6
         || !population_v6_history
         || !wgh_infill_v1
+        || !coastal_infill_v1
     {
         if !harbor_history_v1 {
             let touched = super::harbor_history::apply_island_history_backfill(doc, &mut delta);
@@ -423,12 +425,25 @@ pub fn load_or_migrate_from_pg(doc: &WorldStaticDoc, pool: &DbPool) -> Normalize
                 delta.conservation_diff(doc)
             );
         }
+        if !coastal_infill_v1 {
+            let clk = super::clock_and_lang::current_solar_clock();
+            let moved = super::population_v6::apply_coastal_towns_infill_v1_upgrade(
+                doc,
+                &mut delta,
+                clk.is_night,
+            );
+            tracing::info!(
+                "[outer_island] upgraded coastal_infill_v1 (relocated {moved} coastal-town residents into inner/core alleys, conservation_diff={})",
+                delta.conservation_diff(doc)
+            );
+        }
         let flush_all = !unified_v2
             || !harbor_history_v1
             || !world_lineage_v2
             || !chronicle_gazetteer_v3
             || !population_v6_history
-            || !wgh_infill_v1;
+            || !wgh_infill_v1
+            || !coastal_infill_v1;
         if let Err(err) = commit_delta_atomic(doc, pool, &mut delta, flush_all) {
             tracing::error!("[outer_island] atomic lineage/v5/v6 upgrade commit failed: {err}");
             return NormalizedLoadOutcome::Unavailable;
@@ -697,8 +712,8 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
             "INSERT INTO oi_world_globals (
                 singleton, persist_seq, last_settled_bell, municipal_treasury_copper,
                 silver_bank_reserve_copper, mainland_clearing_copper, ledger_seq_counter,
-                genesis_initialized, unified_v2, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3, living_chronicler_v4, rural_v5, population_v6, population_v6_history, wgh_infill_v1, genesis_total_copper, extras_json, updated_at
-            ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, true, true, true, true, true, true, true, true, true, $8, $9, now())
+                genesis_initialized, unified_v2, harbor_history_v1, world_lineage_v2, chronicle_gazetteer_v3, living_chronicler_v4, rural_v5, population_v6, population_v6_history, wgh_infill_v1, coastal_infill_v1, genesis_total_copper, extras_json, updated_at
+            ) VALUES (1, $1, $2, $3, $4, $5, $6, $7, true, true, true, true, true, true, true, true, true, true, $8, $9, now())
             ON CONFLICT (singleton) DO UPDATE SET
                 persist_seq = EXCLUDED.persist_seq,
                 last_settled_bell = EXCLUDED.last_settled_bell,
@@ -716,6 +731,7 @@ pub fn execute_commit_batch_pg(pool: &DbPool, batch: &CommitBatch) -> Result<(),
                 population_v6 = true,
                 population_v6_history = true,
                 wgh_infill_v1 = true,
+                coastal_infill_v1 = true,
                 genesis_total_copper = EXCLUDED.genesis_total_copper,
                 extras_json = EXCLUDED.extras_json,
                 updated_at = now()
